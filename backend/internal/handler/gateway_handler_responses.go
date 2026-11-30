@@ -96,6 +96,10 @@ func (h *GatewayHandler) Responses(c *gin.Context) {
 		h.responsesErrorResponse(c, http.StatusBadRequest, "invalid_request_error", invalidStreamFieldTypeMessage)
 		return
 	}
+	// 兼容转发依赖入口登记请求起点，才会启用占位和下游首字计时。
+	if reqStream && service.IsTextStreamPlaceholderEligible("/v1/responses", reqModel, body) {
+		service.SetTextStreamRequestStart(c, requestStart, reqModel)
+	}
 	reqLog = reqLog.With(zap.String("model", reqModel), zap.Bool("stream", reqStream))
 
 	setOpsRequestContext(c, reqModel, reqStream)
@@ -401,6 +405,14 @@ func (h *GatewayHandler) Responses(c *gin.Context) {
 
 // responsesErrorResponse writes an error in OpenAI Responses API format.
 func (h *GatewayHandler) responsesErrorResponse(c *gin.Context, status int, code, message string) {
+	if service.TextStreamAwaitingOutput(c) {
+		if c.Writer.Written() {
+			service.MarkOpsStreamError(c, code, message, status)
+			writeResponsesFailedSSE(c, code, "", message)
+			return
+		}
+		c.Writer.Header().Del("Content-Type")
+	}
 	c.JSON(status, gin.H{
 		"error": gin.H{
 			"code":    code,
@@ -439,7 +451,7 @@ func (h *GatewayHandler) handleResponsesFailoverExhausted(c *gin.Context, lastEr
 		// official terminal bytes exist, preserve them without appending a second
 		// generic response.failed.
 		service.MarkOpsStreamError(c, code, message, status)
-		if c != nil && c.Writer != nil && (c.Writer.Size() <= 0 || gatewayStreamHasOnlyHeartbeats(c)) {
+		if c != nil && c.Writer != nil && (c.Writer.Size() <= 0 || gatewayStreamHasOnlyHeartbeats(c) || service.TextStreamAwaitingOutput(c)) {
 			writeResponsesFailedSSE(c, code, "", message)
 		}
 		return

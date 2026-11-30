@@ -80,6 +80,36 @@ func TestOpenAIGatewayServiceForward_DisabledGroupAllowsTextOnlyResponses(t *tes
 	require.NotNil(t, upstream.lastReq)
 }
 
+func TestOpenAIResponsesPassiveImageNamespaceKeepsTextTimingAcrossFailover(t *testing.T) {
+	upstream := &ccTextTimingHeaderUpstream{httpUpstreamRecorder{resp: newOpenAIRejectedFieldTestResponse(http.StatusBadGateway, `{"error":{"message":"unavailable"}}`)}}
+	svc := newOpenAIImageGenerationControlTestService(&upstream.httpUpstreamRecorder)
+	svc.httpUpstream = upstream
+	c, recorder := newOpenAIImageGenerationControlTestContext(false, "codex_cli_rs/0.144.1")
+	SetOpenAIClientTransport(c, OpenAIClientTransportHTTP)
+	SetTextStreamRequestStart(c, time.Now(), "gpt-6.2-sol")
+	// 使用入口已判定的图片意图，以隔离文本占位的独立资格判断。
+	SetOpenAIImageIntentHint(c, false)
+	body := []byte(`{"model":"gpt-6.2-sol","stream":true,"input":"hi","tools":[{"type":"namespace","name":"image_gen","tools":[{"type":"function","name":"imagegen"}]}]}`)
+	account := newOpenAIImageGenerationControlTestAccount()
+	_, err := svc.Forward(context.Background(), c, account, body)
+	var retry *UpstreamFailoverError
+	require.ErrorAs(t, err, &retry)
+	firstPacket := TextStreamFirstPacketMs(c)
+	require.NotNil(t, firstPacket)
+	require.True(t, TextStreamAwaitingOutput(c))
+	require.Contains(t, recorder.Body.String(), `"delta":" "`)
+
+	svc.httpUpstream = &httpUpstreamRecorder{resp: newOpenAIRejectedFieldTestResponse(http.StatusOK, openAITextSuccessDelta+`data: {"type":"response.completed","response":{"id":"resp_ok","status":"completed","usage":{"input_tokens":1,"output_tokens":1}}}`+"\n\n")}
+	account = newOpenAIImageGenerationControlTestAccount()
+	account.ID++
+	result, err := svc.Forward(context.Background(), c, account, body)
+	require.NoError(t, err)
+	require.Equal(t, firstPacket, result.FirstPacketMs)
+	require.NotNil(t, result.FirstTokenMs)
+	require.Equal(t, 1, strings.Count(recorder.Body.String(), `"delta":" "`))
+	require.Contains(t, recorder.Body.String(), `"delta":"OK"`)
+}
+
 func TestOpenAIGatewayServiceForward_CodexImageInjectionRespectsGroupCapability(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 

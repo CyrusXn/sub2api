@@ -16,7 +16,100 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/pkg/tlsfingerprint"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
+	"github.com/tidwall/gjson"
 )
+
+func TestGeminiChatCompatFirstPacketTracksFlushedPlaceholder(t *testing.T) {
+	for _, headerWait := range []bool{true, false} {
+		t.Run(fmt.Sprint(headerWait), func(t *testing.T) {
+			t.Parallel()
+			const model = "gemini-4-carbon"
+			const semantic = `data: {"candidates":[{"content":{"parts":[{"text":"hello"}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":2,"candidatesTokenCount":1}}` + "\n\n"
+			resp := &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {"text/event-stream"}}}
+			var upstream HTTPUpstream = &ccTextTimingHeaderUpstream{httpUpstreamRecorder{resp: resp}}
+			if headerWait {
+				resp.Body = io.NopCloser(strings.NewReader(semantic))
+			} else {
+				reader, writer := io.Pipe()
+				defer reader.Close()
+				resp.Body = reader
+				upstream = &geminiCompatHTTPUpstreamStub{response: resp}
+				go func() {
+					defer writer.Close()
+					_, _ = io.WriteString(writer, "data: {\"usageMetadata\":{\"promptTokenCount\":2}}\n\n")
+					time.Sleep(TextStreamPlaceholderDelay + 150*time.Millisecond)
+					_, _ = io.WriteString(writer, semantic)
+				}()
+			}
+			svc := &GeminiMessagesCompatService{httpUpstream: upstream, cfg: &config.Config{}}
+			account := &Account{ID: 1, Platform: PlatformGemini, Type: AccountTypeAPIKey, Credentials: map[string]any{"api_key": "test-key"}}
+			recorder := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(recorder)
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+			SetTextStreamRequestStart(c, time.Now(), model)
+			body := []byte(`{"model":"gemini-4-carbon","stream":true,"messages":[{"role":"user","content":"hi"}]}`)
+			result, err := svc.ForwardAsChatCompletions(context.Background(), c, account, body)
+			require.NoError(t, err)
+			require.NotNil(t, result.FirstPacketMs)
+			require.NotNil(t, result.FirstTokenMs)
+			require.GreaterOrEqual(t, *result.FirstPacketMs, int(TextStreamPlaceholderDelay.Milliseconds()))
+			require.Less(t, *result.FirstPacketMs, *result.FirstTokenMs)
+			output := recorder.Body.String()
+			require.Equal(t, 1, strings.Count(output, `"content":" "`))
+			require.Greater(t, strings.Index(output, `"content":"hello"`), strings.Index(output, `"content":" "`))
+			require.True(t, recorder.Flushed)
+			require.Equal(t, 1, result.Usage.OutputTokens)
+			var completionID string
+			for _, line := range strings.Split(output, "\n") {
+				id := gjson.Get(strings.TrimPrefix(line, "data: "), "id").String()
+				if id == "" {
+					continue
+				}
+				if completionID == "" {
+					completionID = id
+				}
+				require.Equal(t, completionID, id)
+			}
+		})
+	}
+}
+
+func TestGeminiChatCompatFailoverAfterPlaceholder(t *testing.T) {
+	c, rec := newPassthroughKeepaliveTestContext(t)
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+	started := time.Now()
+	SetTextStreamRequestStart(c, started, "gemini-4-carbon")
+	ensureTextStreamTimingForRequest(c, started)
+	require.True(t, writeTextStreamPlaceholder(c, c.Writer))
+	firstPacket := TextStreamFirstPacketMs(c)
+	before := rec.Body.String()
+	svc := &GeminiMessagesCompatService{}
+	bad := &http.Response{Body: io.NopCloser(strings.NewReader("data: {\"usageMetadata\":{\"promptTokenCount\":2}}\n\ndata: {\"error\":{\"code\":503}}\n\n"))}
+	_, err := svc.handleChatCompletionsStreamingResponseFromGemini(c, bad, started, "gemini-4-carbon", false, true)
+	var failover *UpstreamFailoverError
+	require.ErrorAs(t, err, &failover)
+	require.Equal(t, before, rec.Body.String(), "失败尝试不能交付 role、正文或结束块")
+	good := &http.Response{Body: io.NopCloser(strings.NewReader("data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"ok\"}]},\"finishReason\":\"STOP\"}]}\n\n"))}
+	_, err = svc.handleChatCompletionsStreamingResponseFromGemini(c, good, started, "gemini-4-carbon", false, true)
+	require.NoError(t, err)
+	require.Equal(t, firstPacket, TextStreamFirstPacketMs(c))
+	require.False(t, TextStreamAwaitingOutput(c))
+	require.Contains(t, rec.Body.String(), `"content":"ok"`)
+}
+
+func TestGeminiChatCompatHTTPErrorAfterPlaceholderStaysSSE(t *testing.T) {
+	c, rec := newPassthroughKeepaliveTestContext(t)
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+	started := time.Now()
+	SetTextStreamRequestStart(c, started, "gemini-4-carbon")
+	ensureTextStreamTimingForRequest(c, started)
+	require.True(t, writeTextStreamPlaceholder(c, c.Writer))
+	err := (&GeminiMessagesCompatService{}).writeChatCompletionsError(c, http.StatusBadRequest, "invalid_request_error", "invalid request")
+	require.Error(t, err)
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.Contains(t, rec.Body.String(), `data: {"error":`)
+	require.NotContains(t, rec.Body.String(), "\n{\"error\"")
+}
 
 type geminiCompatHTTPUpstreamStub struct {
 	response *http.Response

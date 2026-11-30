@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/tlsfingerprint"
@@ -29,6 +30,12 @@ type compatStreamUsageUpstream struct {
 func (u *compatStreamUsageUpstream) DoWithTLS(*http.Request, string, int64, int, *tlsfingerprint.Profile) (*http.Response, error) {
 	u.calls++
 	return u.response, nil
+}
+
+type compatStreamUsageAccountRepo struct{ service.AccountRepository }
+
+func (compatStreamUsageAccountRepo) SetTempUnschedulable(context.Context, int64, time.Time, string) error {
+	return nil
 }
 
 type compatStreamUsageBillingRepo struct {
@@ -66,16 +73,19 @@ type compatStreamUsageRun struct {
 }
 
 // runCompatStreamUsageHandler 经 GatewayHandler 转发一次流式请求；上游写完 upstreamStream 后，
-// closeUpstream 为 false 时保持连接不再发送数据。
-func runCompatStreamUsageHandler(t *testing.T, endpoint, upstreamStream string, closeUpstream bool) compatStreamUsageRun {
+// closeUpstream 为 false 时保持连接不再发送数据，upstreamDelay 模拟等待上游正文。
+func runCompatStreamUsageHandler(t *testing.T, endpoint, upstreamStream string, closeUpstream bool, upstreamDelay time.Duration) compatStreamUsageRun {
 	t.Helper()
 	cfg := &config.Config{Gateway: config.GatewayConfig{StreamDataIntervalTimeout: 1}}
+	if upstreamDelay > 0 {
+		cfg.Gateway.StreamDataIntervalTimeout = 10
+	}
 	groupID := int64(9300)
 	group := &service.Group{ID: groupID, Hydrated: true, Platform: service.PlatformAnthropic, Status: service.StatusActive, RateMultiplier: 1}
 	account := &service.Account{
 		ID: 9301, Platform: service.PlatformAnthropic, Type: service.AccountTypeAPIKey,
 		Status: service.StatusActive, Schedulable: true, Concurrency: 1,
-		Credentials:   map[string]any{"api_key": "test-key"},
+		Credentials:   map[string]any{"api_key": "test-key", "pool_mode": true, "pool_mode_retry_count": 0},
 		AccountGroups: []service.AccountGroup{{AccountID: 9301, GroupID: groupID}},
 	}
 	snapshot := service.NewSchedulerSnapshotService(&fakeSchedulerCache{accounts: []*service.Account{account}}, nil, nil, nil, nil)
@@ -90,6 +100,9 @@ func runCompatStreamUsageHandler(t *testing.T, endpoint, upstreamStream string, 
 	pr, pw := io.Pipe()
 	t.Cleanup(func() { _ = pr.Close(); _ = pw.Close() })
 	go func() {
+		if upstreamDelay > 0 {
+			time.Sleep(upstreamDelay)
+		}
 		_, _ = io.WriteString(pw, upstreamStream)
 		if closeUpstream {
 			_ = pw.Close()
@@ -100,7 +113,7 @@ func runCompatStreamUsageHandler(t *testing.T, endpoint, upstreamStream string, 
 		Header: http.Header{"X-Request-Id": []string{"compat-stream-usage"}},
 	}}
 	gw := service.NewGatewayService(
-		nil, &fakeGroupRepo{group: group}, run.usageRepo, run.billingRepo, nil, nil, nil, nil, cfg,
+		compatStreamUsageAccountRepo{}, &fakeGroupRepo{group: group}, run.usageRepo, run.billingRepo, nil, nil, nil, nil, cfg,
 		snapshot, nil, service.NewBillingService(cfg, nil), nil, nil, nil, run.upstream,
 		&service.DeferredService{}, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil,
 	)
@@ -126,6 +139,31 @@ func runCompatStreamUsageHandler(t *testing.T, endpoint, upstreamStream string, 
 		h.Responses(c)
 	}
 	return run
+}
+
+func TestGatewayCompatibilityHandlers_RecordPlaceholderBeforeClaudeOutput(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	for _, tc := range []struct{ endpoint, placeholder string }{
+		{"chat/completions", `"content":" "`},
+		{"responses", `"delta":" "`},
+	} {
+		t.Run(tc.endpoint, func(t *testing.T) {
+			run := runCompatStreamUsageHandler(t, tc.endpoint, compatStreamUsagePartialStream+compatStreamUsageCompletion, true, service.TextStreamPlaceholderDelay+350*time.Millisecond)
+			out := run.rec.Body.String()
+			require.Equal(t, 1, strings.Count(out, tc.placeholder), "必须发送一个协议内空格占位")
+			require.Contains(t, out, "partial")
+			require.Less(t, strings.Index(out, tc.placeholder), strings.Index(out, "partial"))
+			successMarker, _ := compatStreamUsageMarkers(tc.endpoint)
+			require.Equal(t, 1, strings.Count(out, successMarker))
+			require.Len(t, run.usageRepo.created, 1)
+			usage := <-run.usageRepo.created
+			require.NotNil(t, usage.FirstPacketMs)
+			require.NotNil(t, usage.FirstTokenMs)
+			require.GreaterOrEqual(t, *usage.FirstPacketMs, int(service.TextStreamPlaceholderDelay.Milliseconds()))
+			require.Less(t, *usage.FirstPacketMs, *usage.FirstTokenMs)
+			require.Equal(t, 7, usage.OutputTokens)
+		})
+	}
 }
 
 // compatStreamUsageMarkers 返回成功收尾与终止错误的标记。
@@ -154,7 +192,7 @@ func TestGatewayCompatibilityHandlers_StreamUsageRecordedOnceWithTerminalEvent(t
 					wantMarker, denyMarker = failureMarker, successMarker
 				}
 
-				run := runCompatStreamUsageHandler(t, endpoint, compatStreamUsagePartialStream+tc.completion, tc.completion != "")
+				run := runCompatStreamUsageHandler(t, endpoint, compatStreamUsagePartialStream+tc.completion, tc.completion != "", 0)
 
 				require.Equal(t, 1, run.upstream.calls)
 				out := run.rec.Body.String()
@@ -178,26 +216,47 @@ func TestGatewayCompatibilityHandlers_StreamUsageRecordedOnceWithTerminalEvent(t
 	}
 }
 
-func TestGatewayCompatibilityHandlers_IdleBeforeAnyEventWritesStreamError(t *testing.T) {
+func TestGatewayCompatibilityHandlers_IdleBeforeAnyEventFailsOverWithoutUsage(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	for _, endpoint := range []string{"chat/completions", "responses"} {
 		t.Run(endpoint, func(t *testing.T) {
 			successMarker, failureMarker := compatStreamUsageMarkers(endpoint)
 
-			run := runCompatStreamUsageHandler(t, endpoint, "", false)
+			run := runCompatStreamUsageHandler(t, endpoint, "", false, 0)
 
 			require.Equal(t, 1, run.upstream.calls)
-			require.Equal(t, http.StatusOK, run.rec.Code)
-			require.Equal(t, "text/event-stream", run.rec.Header().Get("Content-Type"))
+			require.Equal(t, http.StatusBadGateway, run.rec.Code)
+			require.Contains(t, run.rec.Header().Get("Content-Type"), "application/json")
 			out := run.rec.Body.String()
-			require.Equal(t, 1, strings.Count(out, failureMarker), "exactly one terminal event")
-			require.NotContains(t, out, `data: {"type":"error"`, "the handler must not append a fallback frame")
-			require.Contains(t, out, "stream_timeout")
+			require.Contains(t, out, "All available accounts exhausted")
+			require.NotContains(t, out, failureMarker)
 			require.NotContains(t, out, successMarker)
 
 			run.billingRepo.mu.Lock()
 			defer run.billingRepo.mu.Unlock()
 			require.Empty(t, run.billingRepo.commands, "no usage was observed")
+			require.Empty(t, run.usageRepo.created)
+		})
+	}
+}
+
+func TestGatewayCompatibilityHandlers_ExhaustedAfterPlaceholderWritesStreamError(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	upstreamError := "event: error\n" + `data: {"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}` + "\n\n"
+	for _, tc := range []struct{ endpoint, placeholder string }{
+		{"chat/completions", `"content":" "`},
+		{"responses", `"delta":" "`},
+	} {
+		t.Run(tc.endpoint, func(t *testing.T) {
+			run := runCompatStreamUsageHandler(t, tc.endpoint, upstreamError, true, service.TextStreamPlaceholderDelay+350*time.Millisecond)
+			require.Equal(t, 1, run.upstream.calls)
+			require.Equal(t, http.StatusOK, run.rec.Code)
+			require.Equal(t, "text/event-stream", run.rec.Result().Header.Get("Content-Type"))
+			out := run.rec.Body.String()
+			_, failureMarker := compatStreamUsageMarkers(tc.endpoint)
+			require.Equal(t, 1, strings.Count(out, tc.placeholder))
+			require.Equal(t, 1, strings.Count(out, failureMarker))
+			require.Contains(t, out, "All available accounts exhausted")
 			require.Empty(t, run.usageRepo.created)
 		})
 	}
@@ -210,7 +269,7 @@ func TestGatewayCompatibilityHandlers_UpstreamErrorEventAfterOutputIsNotBilled(t
 		t.Run(endpoint, func(t *testing.T) {
 			successMarker, failureMarker := compatStreamUsageMarkers(endpoint)
 
-			run := runCompatStreamUsageHandler(t, endpoint, compatStreamUsagePartialStream+upstreamError, true)
+			run := runCompatStreamUsageHandler(t, endpoint, compatStreamUsagePartialStream+upstreamError, true, 0)
 
 			require.Equal(t, 1, run.upstream.calls)
 			out := run.rec.Body.String()

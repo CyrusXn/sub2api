@@ -188,7 +188,7 @@ func (k *openAICompactSSEKeepalive) beat() bool {
 		return false
 	}
 	k.writer.Flush()
-	if placeholder && !k.timing.protocolWriter {
+	if placeholder && n == len(frame) && !k.timing.protocolWriter {
 		k.timing.recordPacket()
 	}
 	return true

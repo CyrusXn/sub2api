@@ -13,7 +13,6 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/apicompat"
-	"github.com/Wei-Shaw/sub2api/internal/pkg/tlsfingerprint"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 )
@@ -82,26 +81,13 @@ func TestCCTextTimingBodyWaitSendsPlaceholder(t *testing.T) {
 	require.False(t, TextStreamAwaitingOutput(c))
 }
 
-type ccTextTimingHeaderUpstream struct {
-	httpUpstreamRecorder
-}
-
-func (u *ccTextTimingHeaderUpstream) Do(req *http.Request, proxyURL string, accountID int64, concurrency int) (*http.Response, error) {
-	time.Sleep(TextStreamPlaceholderDelay + 150*time.Millisecond)
-	return u.httpUpstreamRecorder.Do(req, proxyURL, accountID, concurrency)
-}
-
-func (u *ccTextTimingHeaderUpstream) DoWithTLS(req *http.Request, proxyURL string, accountID int64, concurrency int, _ *tlsfingerprint.Profile) (*http.Response, error) {
-	return u.Do(req, proxyURL, accountID, concurrency)
-}
-
 func TestCCTextTimingHeaderWaitSendsPlaceholder(t *testing.T) {
-	for _, path := range []string{"/v1/responses", "/v1/messages", "grok"} {
+	for _, path := range []string{"/v1/responses", "/v1/messages", "grok", "deepseek"} {
 		t.Run(path, func(t *testing.T) {
 			t.Parallel()
 			body := []byte(`{"model":"model","input":"hi","messages":[{"role":"user","content":"hi"}],"max_tokens":8,"stream":true}`)
 			endpoint := path
-			if path == "grok" {
+			if path == "grok" || path == "deepseek" {
 				endpoint = "/v1/responses"
 			}
 			c, _ := gin.CreateTestContext(httptest.NewRecorder())
@@ -113,6 +99,10 @@ func TestCCTextTimingHeaderWaitSendsPlaceholder(t *testing.T) {
 			if path == "grok" {
 				account = &Account{ID: 53, Platform: PlatformGrok, Type: AccountTypeAPIKey, Credentials: map[string]any{"api_key": "test-key", "base_url": "https://api.x.ai/v1"}}
 				upstreamBody = "data: {\"type\":\"response.output_text.delta\",\"delta\":\"ok\"}\n\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_headers\",\"status\":\"completed\",\"usage\":{\"input_tokens\":1,\"output_tokens\":1}}}\n\n"
+			} else if path == "deepseek" {
+				account = deepSeekNativeResponsesImageAccount()
+				body = []byte(`{"model":"deepseek-flash","input":"hi","stream":true}`)
+				upstreamBody = openAITextSuccessDelta + `data: {"type":"response.completed","response":{"id":"resp_headers","status":"completed","usage":{"input_tokens":1,"output_tokens":1}}}` + "\n\n"
 			}
 			upstream := &ccTextTimingHeaderUpstream{httpUpstreamRecorder{resp: &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {"text/event-stream"}}, Body: io.NopCloser(strings.NewReader(upstreamBody))}}}
 			svc := &OpenAIGatewayService{cfg: rawChatCompletionsTestConfig(), httpUpstream: upstream}
@@ -123,6 +113,8 @@ func TestCCTextTimingHeaderWaitSendsPlaceholder(t *testing.T) {
 				result, err = svc.forwardAnthropicViaRawChatCompletions(context.Background(), c, account, body, "")
 			case "grok":
 				result, err = svc.forwardGrokResponses(context.Background(), c, account, body, "grok", true, started)
+			case "deepseek":
+				result, err = svc.Forward(context.Background(), c, account, body)
 			default:
 				result, err = svc.forwardResponsesViaRawChatCompletions(context.Background(), c, account, body, started)
 			}

@@ -12,12 +12,35 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/tlsfingerprint"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 	"github.com/tidwall/gjson"
 )
 
 const openAITextSuccessDelta = "data: {\"type\":\"response.output_text.delta\",\"delta\":\"OK\",\"output_index\":0,\"content_index\":0}\n\n"
+
+type ccTextTimingHeaderUpstream struct{ httpUpstreamRecorder }
+
+func (u *ccTextTimingHeaderUpstream) Do(req *http.Request, proxyURL string, accountID int64, concurrency int) (*http.Response, error) {
+	time.Sleep(TextStreamPlaceholderDelay + 150*time.Millisecond)
+	return u.httpUpstreamRecorder.Do(req, proxyURL, accountID, concurrency)
+}
+
+func (u *ccTextTimingHeaderUpstream) DoWithTLS(req *http.Request, proxyURL string, accountID int64, concurrency int, _ *tlsfingerprint.Profile) (*http.Response, error) {
+	return u.Do(req, proxyURL, accountID, concurrency)
+}
+
+func TestTextStreamEligibilityExcludesExplicitMultimodalOutput(t *testing.T) {
+	for _, body := range []string{
+		`{"tools":[{"type":"image_generation"}]}`,
+		`{"tool_choice":{"type":"function","namespace":"image_gen","name":"imagegen"}}`,
+		`{"audio":{"format":"wav"}}`,
+		`{"modalities":["text","audio"]}`,
+	} {
+		require.False(t, textStreamRequestEligible("/v1/responses", "model", []byte(body)), body)
+	}
+}
 
 func TestTextStreamPlaceholderWaitsThreeSeconds(t *testing.T) {
 	c, _ := newPassthroughKeepaliveTestContext(t)

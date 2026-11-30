@@ -2,6 +2,7 @@ package handler
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"strconv"
@@ -99,6 +100,10 @@ func (h *GatewayHandler) ChatCompletions(c *gin.Context) {
 	if service.IsGPTImageGenerationModel(reqModel) {
 		h.chatCompletionsErrorResponse(c, http.StatusBadRequest, "invalid_request_error", "This model is not supported on the Chat Completions endpoint")
 		return
+	}
+	// 兼容转发依赖入口登记请求起点，才会启用占位和下游首字计时。
+	if reqStream && service.IsTextStreamPlaceholderEligible("/v1/chat/completions", reqModel, body) {
+		service.SetTextStreamRequestStart(c, requestStart, reqModel)
 	}
 	reqLog = reqLog.With(zap.String("model", reqModel), zap.Bool("stream", reqStream))
 
@@ -413,17 +418,24 @@ func (h *GatewayHandler) ChatCompletions(c *gin.Context) {
 
 // chatCompletionsErrorResponse writes an error in OpenAI Chat Completions format.
 func (h *GatewayHandler) chatCompletionsErrorResponse(c *gin.Context, status int, errType, message string) {
-	c.JSON(status, gin.H{
-		"error": gin.H{
-			"type":    errType,
-			"message": message,
-		},
-	})
+	payload := gin.H{"error": gin.H{"type": errType, "message": message}}
+	if service.TextStreamAwaitingOutput(c) {
+		if c.Writer.Written() {
+			// 占位已提交 HTTP 200，切号耗尽后只能用流内错误收尾。
+			service.MarkOpsStreamError(c, errType, message, status)
+			frame, _ := json.Marshal(payload)
+			_, _ = c.Writer.WriteString("data: " + string(frame) + "\n\n")
+			c.Writer.Flush()
+			return
+		}
+		c.Writer.Header().Del("Content-Type")
+	}
+	c.JSON(status, payload)
 }
 
 // handleCCFailoverExhausted writes a failover-exhausted error in CC format.
 func (h *GatewayHandler) handleCCFailoverExhausted(c *gin.Context, lastErr *service.UpstreamFailoverError, streamStarted bool) {
-	if streamStarted {
+	if streamStarted && !service.TextStreamAwaitingOutput(c) {
 		return
 	}
 	if lastErr != nil {

@@ -86,6 +86,36 @@ func TestSpeedFenjueClaudeConversionsPlaceholderThenError(t *testing.T) {
 	}
 }
 
+func TestSpeedFenjueClaudeConversionsHTTPErrorAfterPlaceholder(t *testing.T) {
+	for _, tc := range []struct {
+		path, terminal string
+		writeError     func(*gin.Context, int, string, string)
+	}{
+		{"/v1/chat/completions", `data: {"error":`, writeGatewayCCError},
+		{"/v1/responses", "event: response.failed", writeResponsesError},
+	} {
+		t.Run(tc.path, func(t *testing.T) {
+			rec := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(rec)
+			c.Request = httptest.NewRequest("POST", tc.path, nil)
+			SetTextStreamRequestStart(c, time.Now(), "claude-test")
+			ensureTextStreamTimingForRequest(c, time.Now())
+			require.True(t, writeTextStreamPlaceholder(c, c.Writer))
+
+			tc.writeError(c, http.StatusBadRequest, "invalid_request_error", "invalid input")
+
+			require.Equal(t, http.StatusOK, rec.Code)
+			require.Equal(t, "text/event-stream", rec.Header().Get("Content-Type"))
+			require.Equal(t, 1, strings.Count(rec.Body.String(), tc.terminal))
+			require.Contains(t, rec.Body.String(), "invalid input")
+			require.True(t, IsResponseCommitted(c))
+			streamErr, ok := GetOpsStreamError(c)
+			require.True(t, ok)
+			require.Equal(t, http.StatusBadRequest, streamErr.IntendedStatus)
+		})
+	}
+}
+
 func TestSpeedFenjueResponsesLifecycleAcrossAttempts(t *testing.T) {
 	rec := httptest.NewRecorder()
 	c, _ := gin.CreateTestContext(rec)

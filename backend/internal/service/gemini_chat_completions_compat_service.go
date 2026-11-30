@@ -143,7 +143,13 @@ func (s *GeminiMessagesCompatService) forwardClaudeBodyAsChatCompletions(
 		}
 		requestIDHeader = idHeader
 
-		resp, err = s.httpUpstream.Do(upstreamReq, proxyURL, account.ID, account.Concurrency)
+		if clientStream && textStreamRequestEligible("/v1/chat/completions", mappedModel, claudeBody) &&
+			!isGeminiImageGenerationIntent(geminiReq, originalModel, mappedModel) {
+			ensureTextStreamTimingForRequest(c, startTime)
+		}
+		resp, err = withTextStreamHeaderKeepalive(c, func() (*http.Response, error) {
+			return s.httpUpstream.Do(upstreamReq, proxyURL, account.ID, account.Concurrency)
+		})
 		if err != nil {
 			return nil, s.handleUpstreamTransportError(ctx, c, account, err)
 		}
@@ -314,6 +320,7 @@ func (s *GeminiMessagesCompatService) forwardClaudeBodyAsChatCompletions(
 		Stream:           clientStream,
 		Duration:         time.Since(startTime),
 		FirstTokenMs:     firstTokenMs,
+		FirstPacketMs:    TextStreamFirstPacketMs(c),
 		ReasoningEffort:  reasoningEffort,
 		ImageEndpoint:    imageCount > 0,
 		ImageCount:       imageCount,
@@ -557,21 +564,60 @@ func (s *GeminiMessagesCompatService) handleChatCompletionsStreamingResponseFrom
 
 	var usage ClaudeUsage
 	var firstTokenMs *int
-	firstChunk := true
+	var roleChunk *apicompat.ChatCompletionsChunk
+	timing := textStreamTimingFromContext(c)
 	finishReason := ""
 	clientDisconnect := false
 	streamResult := func() *geminiStreamResult {
 		return &geminiStreamResult{usage: &usage, firstTokenMs: firstTokenMs, clientDisconnect: clientDisconnect, finished: finishReason != ""}
 	}
 
-	writeChatChunk := func(chunk apicompat.ChatCompletionsChunk) bool {
+	writeChunk := func(chunk apicompat.ChatCompletionsChunk) bool {
+		if timing != nil && textStreamPlaceholderCommitted(c) {
+			// 占位是同一条客户端流的前缀，切号后的分片也沿用它的身份。
+			chunk.ID, chunk.Created = timing.chatPlaceholderID, timing.started.Unix()
+			chunk.Model = c.GetString(textStreamRequestModelKey)
+		}
 		sse, err := apicompat.ChatChunkToSSE(chunk)
 		if err != nil {
 			return false
 		}
-		if _, err := io.WriteString(c.Writer, sse); err != nil {
+		if n, err := io.WriteString(c.Writer, sse); err != nil || n != len(sse) {
 			clientDisconnect = true
 			return true
+		}
+		return false
+	}
+	writeChatChunk := func(chunk apicompat.ChatCompletionsChunk) bool {
+		semantic := false
+		if TextStreamAwaitingOutput(c) && len(chunk.Choices) > 0 {
+			choice := chunk.Choices[0]
+			if choice.Delta.Role != "" {
+				// 空格提交前不能绑定某次尝试的 role 分片或标识。
+				roleChunk = &chunk
+				return false
+			}
+			semantic = len(choice.Delta.ToolCalls) > 0
+			for _, text := range []*string{choice.Delta.Content, choice.Delta.ReasoningContent, choice.Delta.Reasoning} {
+				semantic = semantic || (text != nil && strings.TrimSpace(*text) != "")
+			}
+			if !semantic && choice.FinishReason == nil {
+				return false
+			}
+		}
+		if roleChunk != nil {
+			if writeChunk(*roleChunk) {
+				return true
+			}
+			roleChunk = nil
+		}
+		if writeChunk(chunk) {
+			return true
+		}
+		if semantic {
+			flusher.Flush()
+			markTextStreamRealOutput(c)
+			recordTextStreamPacket(c)
 		}
 		return false
 	}
@@ -586,7 +632,9 @@ func (s *GeminiMessagesCompatService) handleChatCompletionsStreamingResponseFrom
 				}
 			}
 		}
-		flusher.Flush()
+		if c.Writer.Written() && roleChunk == nil {
+			flusher.Flush()
+		}
 		return false
 	}
 
@@ -639,9 +687,44 @@ func (s *GeminiMessagesCompatService) handleChatCompletionsStreamingResponseFrom
 	}
 
 	reader := newBoundedSSELineReader(resp.Body, s.cfg)
+	readLine := reader.ReadLineString
+	if timer, placeholder := textStreamPlaceholderTimer(c); timer != nil {
+		defer timer.Stop()
+		type lineResult struct {
+			line string
+			err  error
+		}
+		lines := make(chan lineResult)
+		stop := make(chan struct{})
+		defer close(stop)
+		go func() {
+			for {
+				line, err := reader.ReadLineString()
+				select {
+				case lines <- lineResult{line, err}:
+				case <-stop:
+					return
+				}
+				if err != nil {
+					return
+				}
+			}
+		}()
+		readLine = func() (string, error) {
+			for {
+				select {
+				case result := <-lines:
+					return result.line, result.err
+				case <-placeholder:
+					writeTextStreamPlaceholder(c, c.Writer)
+					placeholder = nil
+				}
+			}
+		}
+	}
 	for {
-		line, err := reader.ReadLineString()
-		if len(line) > 0 {
+		line, err := readLine()
+		if len(line) > 0 && (err == nil || errors.Is(err, io.EOF)) {
 			trimmed := strings.TrimRight(line, "\r\n")
 			if strings.HasPrefix(trimmed, "data:") {
 				payload := strings.TrimSpace(strings.TrimPrefix(trimmed, "data:"))
@@ -655,8 +738,14 @@ func (s *GeminiMessagesCompatService) handleChatCompletionsStreamingResponseFrom
 
 					var geminiResp map[string]any
 					if err := json.Unmarshal(rawBytes, &geminiResp); err == nil {
-						if firstChunk {
-							firstChunk = false
+						if geminiResp["error"] != nil && timing != nil {
+							err := errors.New("Gemini 流返回错误事件")
+							if TextStreamAwaitingOutput(c) {
+								return nil, newTextStreamReadFailoverError(err)
+							}
+							return nil, s.writeChatCompletionsError(c, http.StatusBadGateway, "upstream_error", err.Error())
+						}
+						if firstTokenMs == nil && geminiPayloadHasSemanticOutput(rawBytes) {
 							ms := int(time.Since(startTime).Milliseconds())
 							firstTokenMs = &ms
 						}
@@ -806,8 +895,17 @@ func (s *GeminiMessagesCompatService) handleChatCompletionsStreamingResponseFrom
 				clientDisconnect = true
 				return streamResult(), nil
 			}
+			if timing != nil && (c.Request == nil || c.Request.Context().Err() == nil) && !errors.Is(err, context.Canceled) {
+				if TextStreamAwaitingOutput(c) {
+					return nil, newTextStreamReadFailoverError(err)
+				}
+				return nil, s.writeChatCompletionsError(c, http.StatusBadGateway, "upstream_error", "Gemini 流读取中断")
+			}
 			return nil, fmt.Errorf("stream read error: %w", err)
 		}
+	}
+	if finishReason == "" && TextStreamAwaitingOutput(c) && firstTokenMs == nil && (c.Request == nil || c.Request.Context().Err() == nil) {
+		return nil, newTextStreamReadFailoverError(io.EOF)
 	}
 
 	if closeOpenBlock() {
@@ -960,6 +1058,10 @@ func (s *GeminiMessagesCompatService) writeGeminiChatCompletionsMappedError(
 }
 
 func (s *GeminiMessagesCompatService) writeChatCompletionsError(c *gin.Context, status int, errType, message string) error {
+	if textStreamPlaceholderCommitted(c) || textStreamHasRealOutput(c) {
+		writeAnthropicCompatCCStreamError(c, status, errType, message)
+		return fmt.Errorf("%s", message)
+	}
 	c.JSON(status, gin.H{
 		"error": gin.H{
 			"type":    errType,

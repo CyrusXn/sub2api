@@ -28,6 +28,7 @@ type textStreamTiming struct {
 	started            time.Time
 	generationStarted  time.Time
 	placeholderFrame   string
+	chatPlaceholderID  string
 	placeholderEnabled bool
 	placeholder        bool
 	realOutput         bool
@@ -88,8 +89,9 @@ func ensureTextStreamTiming(c *gin.Context, started time.Time) *textStreamTiming
 	if c.Request != nil && strings.HasSuffix(c.Request.URL.Path, "/chat/completions") {
 		model := c.GetString(textStreamRequestModelKey)
 		// 使用请求级标识，避免把占位绑定到随后可能被排除的上游账号。
+		state.chatPlaceholderID = "chatcmpl-placeholder-" + uuid.NewString()
 		payload, _ := json.Marshal(map[string]any{
-			"id": "chatcmpl-placeholder-" + uuid.NewString(), "object": "chat.completion.chunk",
+			"id": state.chatPlaceholderID, "object": "chat.completion.chunk",
 			"created": state.started.Unix(), "model": model,
 			"choices": []any{map[string]any{"index": 0, "delta": map[string]string{"content": " "}, "finish_reason": nil}},
 		})
@@ -104,7 +106,8 @@ func ensureTextStreamTiming(c *gin.Context, started time.Time) *textStreamTiming
 }
 
 func textStreamRequestEligible(endpoint, model string, body []byte) bool {
-	if IsImageGenerationIntent(endpoint, model, body) || gjson.GetBytes(body, "audio").Exists() {
+	// Codex 会在普通 Responses 文本请求内被动声明 image_gen；只有真正的生图请求应跳过占位。
+	if IsExplicitImageGenerationIntent(endpoint, model, body) || gjson.GetBytes(body, "audio").Exists() {
 		return false
 	}
 	for _, modality := range gjson.GetBytes(body, "modalities").Array() {

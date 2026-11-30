@@ -254,13 +254,17 @@ func finishAnthropicCompatStreamFailure(c *gin.Context, writerSizeBeforeStream i
 // writeAnthropicCompatCCStreamFailure 向 Chat Completions 流写出终止错误帧，
 // 并标记响应已提交，handler 不再追加兜底错误。
 func writeAnthropicCompatCCStreamFailure(c *gin.Context, failure *anthropicCompatStreamFailure) {
+	writeAnthropicCompatCCStreamError(c, http.StatusBadGateway, failure.errType, failure.message)
+}
+
+func writeAnthropicCompatCCStreamError(c *gin.Context, status int, errType, message string) {
 	payload, _ := json.Marshal(map[string]any{
 		"error": map[string]string{
-			"type":    failure.errType,
-			"message": failure.message,
+			"type":    errType,
+			"message": message,
 		},
 	})
-	commitAnthropicCompatStreamFailure(c, failure, "data: "+string(payload)+"\n\n")
+	commitAnthropicCompatStreamError(c, status, errType, message, "data: "+string(payload)+"\n\n")
 }
 
 // writeAnthropicCompatResponsesStreamFailure 向 Responses 流写出 response.failed
@@ -297,11 +301,11 @@ func writeAnthropicCompatResponsesStreamFailure(c *gin.Context, state *apicompat
 	for _, restored := range payloads {
 		fmt.Fprintf(&frames, "event: %s\ndata: %s\n\n", gjson.GetBytes(restored, "type").String(), restored)
 	}
-	commitAnthropicCompatStreamFailure(c, failure, frames.String())
+	commitAnthropicCompatStreamError(c, http.StatusBadGateway, failure.errType, failure.message, frames.String())
 }
 
-func commitAnthropicCompatStreamFailure(c *gin.Context, failure *anthropicCompatStreamFailure, frame string) {
-	MarkOpsStreamError(c, failure.errType, failure.message, http.StatusBadGateway)
+func commitAnthropicCompatStreamError(c *gin.Context, status int, errType, message, frame string) {
+	MarkOpsStreamError(c, errType, message, status)
 	MarkResponseCommitted(c)
 	if _, err := io.WriteString(c.Writer, frame); err != nil {
 		return
