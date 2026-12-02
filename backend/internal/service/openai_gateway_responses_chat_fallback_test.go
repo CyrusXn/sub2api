@@ -14,11 +14,48 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/pkg/apicompat"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/openai_compat"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 	"github.com/tidwall/gjson"
 )
+
+func TestChatFallbackZeroOutputBilledTerminal(t *testing.T) {
+	const finish = `data: {"choices":[{"index":0,"delta":{},"finish_reason":"content_filter"}],"usage":{"prompt_tokens":8,"completion_tokens":0}}` + "\n\n"
+	const usageOnly = `data: {"choices":[],"usage":{"prompt_tokens":8,"completion_tokens":0,"prompt_tokens_details":{"cached_tokens":3}}}` + "\n\n"
+	const progressive = `data: {"choices":[{"index":0,"delta":{},"finish_reason":null}],"usage":{"prompt_tokens":8,"completion_tokens":0}}` + "\n\n"
+	for _, tt := range []struct {
+		name, stream string
+		status       int
+		wantUsage    OpenAIUsage
+	}{
+		{"done", finish + "data: [DONE]\n\n", http.StatusOK, OpenAIUsage{InputTokens: 8}},
+		{"finish_reason", finish, http.StatusOK, OpenAIUsage{InputTokens: 8}},
+		{"final_usage_chunk", usageOnly, http.StatusOK, OpenAIUsage{InputTokens: 8, CacheReadInputTokens: 3}},
+		{"progressive_usage_without_terminal", progressive, http.StatusOK, OpenAIUsage{}},
+		{"done_without_usage", "data: [DONE]\n\n", http.StatusOK, OpenAIUsage{}},
+		{"upstream_error_status", finish, http.StatusBadGateway, OpenAIUsage{}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
+			started := time.Now()
+			ensureTextStreamTiming(c, started)
+			svc := &OpenAIGatewayService{cfg: rawChatCompletionsTestConfig()}
+			resp := &http.Response{StatusCode: tt.status, Body: io.NopCloser(strings.NewReader(tt.stream))}
+			result := svc.scanCCStream(c, resp, "test", "", started, func(*apicompat.ChatCompletionsChunk) {})
+			if tt.wantUsage == (OpenAIUsage{}) {
+				var failover *UpstreamFailoverError
+				require.ErrorAs(t, result.Err, &failover)
+				return
+			}
+			require.NoError(t, result.Err)
+			require.Equal(t, tt.wantUsage, result.Usage)
+			require.Nil(t, result.FirstTokenMs)
+		})
+	}
+}
 
 func TestForwardResponses_ChatFallbackPreservesProvidedStartTime(t *testing.T) {
 	for _, stream := range []bool{false, true} {

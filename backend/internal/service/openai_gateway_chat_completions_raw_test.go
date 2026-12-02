@@ -850,8 +850,33 @@ func TestForwardAsRawChatCompletions_StreamReadErrorAfterOutputFailsRequest(t *t
 	require.Contains(t, rec.Body.String(), `"content":"partial"`)
 }
 
-// 边界：缺 [DONE] 但收到了 usage 帧 —— 生成已完整，只是尾巴丢失。必须继续按成功
-// 计费，否则会误伤那些跑完就直接 EOF 的兼容上游并白送 token。
+func TestRawChatCompletionsZeroOutputBilledTerminal(t *testing.T) {
+	for _, usage := range []string{`{"prompt_tokens":8,"completion_tokens":0,"prompt_tokens_details":{"cached_tokens":3}}`, `{}`} {
+		t.Run(usage, func(t *testing.T) {
+			rec := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(rec)
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+			resp := &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(
+				`data: {"choices":[{"index":0,"delta":{},"finish_reason":"content_filter"}]}` + "\n\n" +
+					`data: {"choices":[],"usage":` + usage + `}` + "\n\ndata: [DONE]\n\n"))}
+			svc := &OpenAIGatewayService{cfg: rawChatCompletionsTestConfig()}
+			result, err := svc.streamRawChatCompletions(c, resp, rawChatCompletionsTestAccount(), "gpt-5.4", "gpt-5.4", "gpt-5.4", nil, nil, time.Now(), 0)
+			if usage == `{}` {
+				var failover *UpstreamFailoverError
+				require.ErrorAs(t, err, &failover)
+				require.Empty(t, rec.Body.String())
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, OpenAIUsage{InputTokens: 8, CacheReadInputTokens: 3}, result.Usage)
+			require.Nil(t, result.FirstTokenMs)
+			require.Contains(t, rec.Body.String(), `"finish_reason":"content_filter"`)
+			require.Contains(t, rec.Body.String(), "data: [DONE]")
+		})
+	}
+}
+
+// 缺 [DONE] 但收到末尾 usage 帧，仍应保留上游已计量的用量。
 func TestForwardAsRawChatCompletions_MissingDoneWithUsageStillSucceeds(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 

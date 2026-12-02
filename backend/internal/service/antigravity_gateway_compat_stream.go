@@ -111,6 +111,7 @@ type antigravityCompatStreamSession struct {
 	adapter                     antigravityCompatStreamAdapter
 	writer                      *antigravityClientWriter
 	usage                       *ClaudeUsage
+	usageTerminal               geminiUsageTerminal
 	pendingEvents               []apicompat.AnthropicStreamEvent
 	firstTokenMs                *int
 	startTime                   time.Time
@@ -142,6 +143,9 @@ func newAntigravityCompatStreamSession(
 }
 
 func (s *antigravityCompatStreamSession) consume(line string) {
+	if payload, ok := extractOpenAISSEDataLine(line); ok {
+		s.usageTerminal.observe([]byte(payload))
+	}
 	claudeEvents := s.processor.ProcessLine(strings.TrimRight(line, "\r\n"))
 	if len(claudeEvents) == 0 {
 		return
@@ -164,16 +168,18 @@ func (s *antigravityCompatStreamSession) writePreContentKeepalive(now time.Time)
 	}
 }
 
-func (s *antigravityCompatStreamSession) finish() (*antigravityStreamResult, error) {
+func (s *antigravityCompatStreamSession) finish(c *gin.Context, upstreamStatus int) (*antigravityStreamResult, error) {
 	finalEvents, usage := s.processor.Finish()
 	mergeAntigravityCompatUsage(s.usage, usage)
 	s.consumeClaudeEvents(finalEvents)
 	if !s.hasMeaningfulData() && !s.writer.Disconnected() {
-		if s.preContentKeepaliveSent {
-			s.adapter.WriteError(s.writer, "empty_stream")
-			return s.result(false), newAntigravityCompatCommittedNoContentError("empty Antigravity compatibility stream after keepalive")
+		if !s.usageTerminal.hasBillableInputOnly(upstreamStatus, s.usage) {
+			return handleAntigravityCompatEmptyStream(c, s)
 		}
-		return nil, antigravityCompatEmptyStreamError()
+		// 仅交付终态，不把已计量但没有正文的请求标成有上游首字。
+		for i := range s.pendingEvents {
+			s.adapter.Emit(&s.pendingEvents[i], s.writer)
+		}
 	}
 	s.adapter.Finalize(s.writer)
 	return s.result(s.writer.Disconnected()), nil
@@ -400,13 +406,7 @@ func (s *AntigravityGatewayService) handleAntigravityCompatStreamWithTiming(
 				return preContentTimeout()
 			}
 			if !open {
-				if !session.hasMeaningfulData() && !writer.Disconnected() {
-					if TextStreamAwaitingOutput(c) {
-						return nil, newTextStreamReadFailoverError(io.EOF)
-					}
-					return handleAntigravityCompatEmptyStream(c, session)
-				}
-				return session.finish()
+				return session.finish(c, resp.StatusCode)
 			}
 			if event.err != nil {
 				return s.handleAntigravityCompatReadError(c, session, event.err, maxLineSize, prefix)

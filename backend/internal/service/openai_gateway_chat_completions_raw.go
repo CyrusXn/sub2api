@@ -512,7 +512,7 @@ func (s *OpenAIGatewayService) streamRawChatCompletions(
 		if refusalDetector.IsSilentRefusal() {
 			return nil, newOpenAISilentRefusalFailoverError(c, account, requestID)
 		}
-		if textStreamTimingFromContext(c) != nil && !semanticOutputSeen {
+		if textStreamTimingFromContext(c) != nil && !semanticOutputSeen && !terminal.hasBillableInputOnly(resp.StatusCode, &usage) {
 			return nil, newOpenAIRawStreamTruncatedFailoverError(c, account, requestID, errors.New("上游终止但未产生真实输出"))
 		}
 		if len(pendingLines) > 0 {

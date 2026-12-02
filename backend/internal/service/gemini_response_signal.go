@@ -40,6 +40,32 @@ type geminiResponseSignal struct {
 	Detail string
 }
 
+// 只有带有效用量的 HTTP 200 终态才允许零正文收尾；中间 usage 帧不能替代终态。
+func geminiHasBillableInputOnly(status int, finished bool, signal geminiResponseSignal, usage *ClaudeUsage) bool {
+	return status == http.StatusOK && signal.Kind < geminiSignalAbnormalStop &&
+		(finished || signal.Kind == geminiSignalPromptBlocked || signal.Kind == geminiSignalContentFilter) &&
+		usage.hasObservedTokens() && usage.OutputTokens == 0 && usage.ImageOutputTokens == 0
+}
+
+type geminiUsageTerminal struct {
+	finished bool
+	signal   geminiResponseSignal
+}
+
+func (t *geminiUsageTerminal) observe(payload []byte) {
+	if sig, ok := detectGeminiResponseSignal(payload); ok && sig.Kind > t.signal.Kind {
+		t.signal = sig
+	}
+	if inner := gjson.GetBytes(payload, "response"); inner.IsObject() {
+		payload = []byte(inner.Raw)
+	}
+	t.finished = t.finished || geminiPrimaryCandidate(payload).Get("finishReason").String() != ""
+}
+
+func (t geminiUsageTerminal) hasBillableInputOnly(status int, usage *ClaudeUsage) bool {
+	return geminiHasBillableInputOnly(status, t.finished, t.signal, usage)
+}
+
 const (
 	geminiSignalEmptyStreamReason   = "EMPTY_STREAM"
 	geminiSignalEmptyResponseReason = "EMPTY_RESPONSE"

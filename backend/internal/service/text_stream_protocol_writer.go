@@ -115,7 +115,7 @@ func (w *textStreamProtocolWriter) Flush() {
 			}
 		}
 		semantic := textStreamProtocolSemantic(payload, kind)
-		terminal := kind == "message_stop" || kind == "response.completed" || kind == "response.done" || kind == "response.failed" || kind == "error" || strings.TrimSpace(payload) == "[DONE]"
+		terminal := kind == "message_stop" || kind == "response.completed" || kind == "response.done" || kind == "response.incomplete" || kind == "response.failed" || kind == "error" || strings.TrimSpace(payload) == "[DONE]"
 		if !w.real && !semantic && !terminal {
 			w.metadata = append(w.metadata, frame)
 			w.metadataBytes += len(frame)
@@ -145,7 +145,14 @@ func textStreamProtocolSemantic(payload, kind string) bool {
 		return real
 	}
 	if strings.HasPrefix(kind, "response.") {
-		return !openAIStreamEventIsMetadata(kind) && kind != "response.failed" && kind != "response.completed" && openAIStreamDataStartsClientOutput(payload, kind)
+		switch kind {
+		case "response.failed", "response.completed":
+			return false
+		case "response.done", "response.incomplete":
+			// 单有终态或用量不算真实正文；终态携带的正文仍正常交付。
+			return textStreamTerminalHasOutput(payload)
+		}
+		return !openAIStreamEventIsMetadata(kind) && openAIStreamDataStartsClientOutput(payload, kind)
 	}
 	switch kind {
 	case "content_block_start":

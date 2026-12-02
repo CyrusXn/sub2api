@@ -996,14 +996,8 @@ func (s *OpenAIGatewayService) handleChatStreamingResponse(
 		isTerminalEvent := isOpenAICompatResponsesTerminalEvent(event.Type)
 		if isTerminalEvent {
 			terminalEventType = strings.TrimSpace(event.Type)
-			if event.Usage != nil {
-				usage = copyOpenAIUsageFromResponsesUsage(event.Usage)
-			}
-			if event.Response != nil && event.Response.Usage != nil {
-				usage = copyOpenAIUsageFromResponsesUsage(event.Response.Usage)
-			}
 		}
-		if message, retry, failed := openAIResponsesUnsuccessfulTerminal([]byte(payload), event.Type); failed {
+		if message, retry, failed := openAIResponsesUnsuccessfulTerminal(c, []byte(payload), event.Type, openAIHasBillableInputOnly(resp.StatusCode, &usage)); failed {
 			if retry && !clientOutputStarted {
 				streamFailoverErr = s.newOpenAIResponsesCompletionFailover(c, account, false, resp, upstreamModel, []byte(payload), message)
 			} else {
@@ -1172,7 +1166,7 @@ func (s *OpenAIGatewayService) handleChatStreamingResponse(
 		if streamNonFailoverErr != nil {
 			return resultWithUsage(), streamNonFailoverErr
 		}
-		if !clientDisconnected && textStreamTimingFromContext(c) != nil && !semanticOutputSeen {
+		if !clientDisconnected && textStreamTimingFromContext(c) != nil && !semanticOutputSeen && !openAIHasBillableInputOnly(resp.StatusCode, &usage) {
 			return nil, s.newOpenAIResponsesCompletionFailover(c, account, false, resp, upstreamModel, nil, "上游终止但未产生真实输出")
 		}
 		if finalChunks := apicompat.FinalizeResponsesChatStream(state); len(finalChunks) > 0 && !clientDisconnected {

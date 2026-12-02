@@ -2574,8 +2574,12 @@ func (s *OpenAIGatewayService) handleStreamingResponsePassthrough(
 				_ = s.writeOpenAIResponsesReadFailure(ctx, c, account, true, resp, responseID, originalModel, mappedModel, createdAtTracker.Value(), ErrOpenAIUpstreamStreamTruncated)
 				return resultWithUsage(), newOpenAIUpstreamStreamReadError(ErrOpenAIUpstreamStreamTruncated)
 			}
-			if message, retry, failed := openAIResponsesUnsuccessfulTerminal(dataBytes, eventType); failed {
+			terminal := openAIStreamEventTypeIsTerminal(eventType)
+			if terminal {
 				s.parseSSEUsageBytesWithType(dataBytes, eventType, usage)
+			}
+			billableInputOnly := terminal && openAIHasBillableInputOnly(resp.StatusCode, usage)
+			if message, retry, failed := openAIResponsesUnsuccessfulTerminal(c, dataBytes, eventType, billableInputOnly); failed {
 				sawFailedEvent = true
 				failedMessage = message
 				if retry && !openAIStreamClientOutputStarted(c, clientOutputStarted) {
@@ -2719,17 +2723,20 @@ func (s *OpenAIGatewayService) handleStreamingResponsePassthrough(
 			// to the client) are silent upstream refusals: fail over instead of
 			// recording a successful 0/0 usage turn (issue #5009).
 			if (eventType == "response.completed" || eventType == "response.done") &&
-				!sawFailedEvent && !semanticOutputSeen && !clientOutputStarted &&
+				!sawFailedEvent && !semanticOutputSeen && !clientOutputStarted && !billableInputOnly &&
 				(openAIResponsesCompletedEventIsEmpty(dataBytes, usage) || (textStreamTimingFromContext(c) != nil && !textStreamTerminalHasOutput(trimmedData)) || (requireTerminal && placeholderSeen && !openAIStreamDataStartsVisibleOutput(trimmedData, eventType))) {
 				failoverErr := newOpenAIResponsesEmptyCompletedFailoverError(c, account, upstreamRequestID)
 				failoverErr.ExhaustBeforeFirstOutput = requireTerminal && placeholderSeen
 				return resultWithUsage(), failoverErr
 			}
-			if firstTokenMs == nil && openAIStreamDataStartsTTFT(trimmedData, eventType, forceFlushFailedEvent, ttftMode) {
+			if firstTokenMs == nil && (!billableInputOnly || sawFailedEvent || openAIStreamDataStartsVisibleOutput(trimmedData, eventType)) &&
+				openAIStreamDataStartsTTFT(trimmedData, eventType, forceFlushFailedEvent, ttftMode) {
 				ms := int(time.Since(startTime).Milliseconds())
 				firstTokenMs = &ms
 			}
-			s.parseSSEUsageBytesWithType(dataBytes, eventType, usage)
+			if !terminal {
+				s.parseSSEUsageBytesWithType(dataBytes, eventType, usage)
+			}
 		}
 		if line == "" {
 			pendingSSEEventType = ""

@@ -311,6 +311,10 @@ func (s *OpenAIGatewayService) scanCCStream(
 	emit func(*apicompat.ChatCompletionsChunk),
 ) ccStreamScanState {
 	var st ccStreamScanState
+	var terminal openAIRawStreamTerminalState
+	needsOutput := func() bool {
+		return !st.RealOutput && textStreamTimingFromContext(c) != nil
+	}
 
 	scanner := s.newUpstreamSSEScanner(resp.Body)
 	pump := newAnthropicNativeLinePump(scanner, 0, s.cfg)
@@ -337,7 +341,7 @@ func (s *OpenAIGatewayService) scanCCStream(
 						logger.L().Warn(logPrefix+": stream read error", zap.Error(readErr), zap.String("request_id", requestID))
 					}
 				}
-				if !st.RealOutput && textStreamTimingFromContext(c) != nil {
+				if needsOutput() && (readErr != io.EOF || !terminal.hasBillableInputOnly(resp.StatusCode, &st.Usage)) {
 					st.Err = newTextStreamReadFailoverError(readErr)
 				}
 				return st
@@ -367,9 +371,12 @@ func (s *OpenAIGatewayService) scanCCStream(
 		if payload == "" {
 			continue
 		}
+		if needsOutput() {
+			terminal.ObserveDataLine(payload)
+		}
 		if payload == "[DONE]" {
 			st.SawDone = true
-			if !st.RealOutput && textStreamTimingFromContext(c) != nil {
+			if needsOutput() && !terminal.hasBillableInputOnly(resp.StatusCode, &st.Usage) {
 				st.Err = newTextStreamReadFailoverError(io.EOF)
 			}
 			return st

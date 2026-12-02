@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/gin-gonic/gin"
@@ -189,6 +190,7 @@ func TestGeminiForwardNative_StreamPromptBlockedWithOnlyCachedTokensKeepsInputNo
 `
 	svc := newGeminiSignalService("text/event-stream", body)
 	c, rec := newGeminiNativeTestContext(t)
+	ensureTextStreamTiming(c, time.Now())
 
 	result, err := svc.ForwardNative(context.Background(), c, geminiSignalTestAccount(),
 		"gemini-3.5-flash-lite", "streamGenerateContent", true, geminiSignalTestRequest())

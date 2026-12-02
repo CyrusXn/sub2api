@@ -1049,7 +1049,7 @@ func (s *GeminiMessagesCompatService) Forward(ctx context.Context, c *gin.Contex
 			claudeResp, usageObj2 := convertGeminiToClaudeMessage(collected, originalModel, collectedBytes, false)
 			c.JSON(http.StatusOK, claudeResp)
 			usage = usageObj2
-			if usageObj != nil && (usageObj.InputTokens > 0 || usageObj.OutputTokens > 0) {
+			if usageObj.hasObservedTokens() {
 				usage = usageObj
 			}
 		} else {
@@ -2262,6 +2262,7 @@ func (s *GeminiMessagesCompatService) handleStreamingResponse(c *gin.Context, re
 	var firstTokenMs *int
 	var usage ClaudeUsage
 	finishReason := ""
+	var responseSignal geminiResponseSignal
 	sawToolUse := false
 
 	nextBlockIndex := 0
@@ -2359,6 +2360,9 @@ func (s *GeminiMessagesCompatService) handleStreamingResponse(c *gin.Context, re
 
 		if fr := extractGeminiFinishReason(geminiResp); fr != "" {
 			finishReason = fr
+		}
+		if sig, ok := detectGeminiResponseSignal(unwrappedBytes); ok && sig.Kind > responseSignal.Kind {
+			responseSignal = sig
 		}
 
 		parts := extractGeminiParts(geminiResp)
@@ -2567,7 +2571,7 @@ func (s *GeminiMessagesCompatService) handleStreamingResponse(c *gin.Context, re
 			break
 		}
 	}
-	if TextStreamAwaitingOutput(c) {
+	if TextStreamAwaitingOutput(c) && !geminiHasBillableInputOnly(resp.StatusCode, finishReason != "", responseSignal, &usage) {
 		return nil, newTextStreamReadFailoverError(io.EOF)
 	}
 	if !messageStarted {
@@ -2597,6 +2601,9 @@ func (s *GeminiMessagesCompatService) handleStreamingResponse(c *gin.Context, re
 	}
 	if usage.InputTokens > 0 {
 		usageObj["input_tokens"] = usage.InputTokens
+	}
+	if usage.CacheReadInputTokens > 0 {
+		usageObj["cache_read_input_tokens"] = usage.CacheReadInputTokens
 	}
 	writeSSE(c.Writer, "message_delta", map[string]any{
 		"type": "message_delta",
@@ -3151,7 +3158,7 @@ func (s *GeminiMessagesCompatService) handleNativeStreamingResponse(c *gin.Conte
 			break
 		}
 	}
-	if TextStreamAwaitingOutput(c) {
+	if TextStreamAwaitingOutput(c) && !geminiHasBillableInputOnly(resp.StatusCode, finished, best, usage) {
 		return nil, newTextStreamReadFailoverError(io.EOF)
 	}
 

@@ -35,6 +35,7 @@ type openAIRawStreamTerminalState struct {
 	sawDataLine     bool
 	sawDone         bool
 	sawUsage        bool
+	sawFinalUsage   bool
 	sawFinishReason bool
 }
 
@@ -50,6 +51,7 @@ func (t *openAIRawStreamTerminalState) ObserveDataLine(payload string) {
 	}
 	if usage := gjson.Get(payload, "usage"); usage.Exists() && usage.IsObject() {
 		t.sawUsage = true
+		t.sawFinalUsage = t.sawFinalUsage || isOpenAIChatUsageOnlyStreamChunk(payload)
 	}
 	if t.sawFinishReason {
 		return
@@ -61,6 +63,11 @@ func (t *openAIRawStreamTerminalState) ObserveDataLine(payload string) {
 			return
 		}
 	}
+}
+
+// 零正文流要有明确的结束信号；带 choices 的中间用量帧不代表结束。
+func (t openAIRawStreamTerminalState) hasBillableInputOnly(status int, usage *OpenAIUsage) bool {
+	return (t.sawDone || t.sawFinishReason || t.sawFinalUsage) && openAIHasBillableInputOnly(status, usage)
 }
 
 // Terminated 表示上游给出过终止信号。

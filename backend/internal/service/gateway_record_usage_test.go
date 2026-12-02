@@ -231,6 +231,30 @@ func TestGatewayServiceRecordUsage_GeminiFlashThinkingTierUsesCatalogPrice(t *te
 	}
 }
 
+func TestGatewayServiceRecordUsage_ZeroOutputChargesCacheOnly(t *testing.T) {
+	usageRepo := &openAIRecordUsageLogRepoStub{inserted: true}
+	billingRepo := &openAIRecordUsageBillingRepoStub{}
+	svc := newGatewayRecordUsageServiceWithBillingRepoForTest(usageRepo, billingRepo, &openAIRecordUsageUserRepoStub{}, &openAIRecordUsageSubRepoStub{})
+	const model = "gemini-3.7-flash"
+	svc.billingService = NewBillingService(svc.cfg, &PricingService{pricingData: map[string]*LiteLLMModelPricing{
+		model: {InputCostPerToken: 0.75e-6, OutputCostPerToken: 3.75e-6, CacheReadInputTokenCost: 0.075e-6},
+	}})
+	svc.resolver = NewModelPricingResolver(nil, svc.billingService)
+	group := &Group{ID: 4, Platform: PlatformGemini, RateMultiplier: 0.5}
+	err := svc.RecordUsage(context.Background(), &RecordUsageInput{
+		Result:  &ForwardResult{RequestID: "resp_cache_only", Model: model, Usage: ClaudeUsage{CacheReadInputTokens: 100}, Stream: true},
+		APIKey:  &APIKey{ID: 1, GroupID: &group.ID, Group: group},
+		User:    &User{ID: 2},
+		Account: &Account{ID: 3, Platform: PlatformGemini, Type: AccountTypeAPIKey},
+	})
+	require.NoError(t, err)
+	require.Equal(t, 1, billingRepo.calls)
+	require.Zero(t, usageRepo.lastLog.InputTokens)
+	require.Zero(t, usageRepo.lastLog.OutputTokens)
+	require.Equal(t, 100, usageRepo.lastLog.CacheReadTokens)
+	require.InDelta(t, 100*0.075e-6*group.RateMultiplier, billingRepo.lastCmd.BalanceCost, 1e-12)
+}
+
 func TestGatewayServiceRecordUsage_PreservesChannelMappedUpstreamModel(t *testing.T) {
 	usageRepo := &openAIRecordUsageLogRepoStub{inserted: true}
 	svc := newGatewayRecordUsageServiceForTest(usageRepo, &openAIRecordUsageUserRepoStub{}, &openAIRecordUsageSubRepoStub{})

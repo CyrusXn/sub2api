@@ -16,7 +16,7 @@ func requireOpenAIResponsesTerminal(account *Account) bool {
 }
 
 // 保留已知的请求级截断原因，其余未知 incomplete / 上游取消按临时故障恢复。
-func openAIResponsesUnsuccessfulTerminal(data []byte, eventType string) (message string, retry bool, failed bool) {
+func openAIResponsesUnsuccessfulTerminal(c *gin.Context, data []byte, eventType string, billableInputOnly bool) (message string, retry bool, failed bool) {
 	status := strings.TrimSpace(gjson.GetBytes(data, "response.status").String())
 	switch eventType {
 	case "response.incomplete", "response.cancelled", "response.canceled":
@@ -35,10 +35,28 @@ func openAIResponsesUnsuccessfulTerminal(data []byte, eventType string) (message
 			message += ": " + reason
 		}
 	}
+	// content_filter 仍按请求级拒绝监控；上游已报告输入用量时按原协议交付并入账。
+	if billableInputOnly && reason == "content_filter" &&
+		(eventType == "response.incomplete" && (status == "" || status == "incomplete") ||
+			(eventType == "response.completed" || eventType == "response.done") && status == "incomplete") &&
+		!gjson.GetBytes(data, "error").IsObject() && !gjson.GetBytes(data, "response.error").IsObject() {
+		markOpenAIResponsesUnsuccessfulTerminal(c, message, false)
+		return "", false, false
+	}
 	if reason == "max_output_tokens" || reason == "content_filter" {
 		return message, false, true
 	}
 	return message, openAIStreamFailedEventShouldFailover(data, message), true
+}
+
+// 只按上游明确回传的 token 放行，不把占位、空 usage 或 HTTP 错误当成可计费用量。
+func openAIHasBillableInputOnly(status int, usage *OpenAIUsage) bool {
+	if status != http.StatusOK || usage == nil || usage.OutputTokens != 0 || usage.ImageOutputTokens != 0 {
+		return false
+	}
+	tokens := usage.billingUsageTokens()
+	return tokens.InputTokens > 0 || tokens.CacheReadTokens > 0 || tokens.CacheCreationTokens > 0 ||
+		tokens.ImageInputTokens > 0 || tokens.ImageCacheReadTokens > 0
 }
 
 func markOpenAIResponsesUnsuccessfulTerminal(c *gin.Context, message string, retry bool) {

@@ -344,6 +344,30 @@ func TestOpenAIGatewayServiceRecordUsage_ZeroUsageStillWritesUsageLog(t *testing
 	require.Zero(t, billingRepo.lastCmd.AccountQuotaCost)
 }
 
+func TestOpenAIGatewayServiceRecordUsage_ZeroOutputChargesInputAndCache(t *testing.T) {
+	usageRepo := &openAIRecordUsageLogRepoStub{inserted: true}
+	billingRepo := &openAIRecordUsageBillingRepoStub{}
+	svc := newOpenAIRecordUsageServiceWithBillingRepoForTest(usageRepo, billingRepo, &openAIRecordUsageUserRepoStub{}, &openAIRecordUsageSubRepoStub{}, nil)
+	usage := OpenAIUsage{InputTokens: 120, CacheReadInputTokens: 40, CacheCreationInputTokens: 30}
+	const model = "gpt-5.1"
+	err := svc.RecordUsage(context.Background(), &OpenAIRecordUsageInput{
+		Result:  &OpenAIForwardResult{RequestID: "resp_input_only", Model: model, Usage: usage, Stream: true},
+		APIKey:  &APIKey{ID: 1},
+		User:    &User{ID: 2},
+		Account: &Account{ID: 3, Platform: PlatformOpenAI, Type: AccountTypeAPIKey},
+	})
+	require.NoError(t, err)
+	require.Equal(t, 1, billingRepo.calls)
+	require.Equal(t, 50, usageRepo.lastLog.InputTokens)
+	require.Equal(t, 40, usageRepo.lastLog.CacheReadTokens)
+	require.Equal(t, 30, usageRepo.lastLog.CacheCreationTokens)
+	require.Zero(t, usageRepo.lastLog.OutputTokens)
+	require.Zero(t, usageRepo.lastLog.OutputCost)
+	want := expectedOpenAICost(t, svc, model, usage, svc.cfg.Default.RateMultiplier)
+	require.Positive(t, want.ActualCost)
+	require.InDelta(t, want.ActualCost, billingRepo.lastCmd.BalanceCost, 1e-12)
+}
+
 func TestOpenAIGatewayServiceRecordUsage_MissingPricingRecordsZeroCostUsageLog(t *testing.T) {
 	usageRepo := &openAIRecordUsageLogRepoStub{inserted: true}
 	billingRepo := &openAIRecordUsageBillingRepoStub{result: &UsageBillingApplyResult{Applied: true}}

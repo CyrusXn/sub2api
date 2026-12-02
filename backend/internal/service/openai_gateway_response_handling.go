@@ -284,6 +284,7 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 	eventInProgress := false
 	eventStartsClientOutput := false
 	eventStartsTTFTOutput := false
+	eventBillableTerminalWithoutOutput := false
 	eventShouldFlush := false
 	handlePendingWriteError := func(err error) {
 		if firstOutputStage != nil && !firstOutputStage.closed {
@@ -316,7 +317,7 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 					logger.LegacyPrintf("service.openai_gateway", "Client disconnected during streaming flush, continuing to drain upstream for billing")
 				} else {
 					clientOutputStarted = true
-					if completedProgressEvent {
+					if completedProgressEvent && !eventBillableTerminalWithoutOutput {
 						markTextStreamRealOutput(c)
 					}
 					lastDownstreamWriteAt = time.Now()
@@ -334,6 +335,7 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 		}
 		eventStartsClientOutput = false
 		eventStartsTTFTOutput = false
+		eventBillableTerminalWithoutOutput = false
 		eventShouldFlush = false
 	}
 	sendErrorEvent := func(code, message string) {
@@ -604,8 +606,12 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 				}
 				return
 			}
-			if message, retry, failed := openAIResponsesUnsuccessfulTerminal(dataBytes, eventType); failed {
+			terminal := openAIStreamEventTypeIsTerminal(eventType)
+			if terminal {
 				s.parseSSEUsageBytesWithType(dataBytes, eventType, usage)
+			}
+			billableInputOnly := terminal && openAIHasBillableInputOnly(resp.StatusCode, usage)
+			if message, retry, failed := openAIResponsesUnsuccessfulTerminal(c, dataBytes, eventType, billableInputOnly); failed {
 				sawFailedEvent = true
 				failedMessage = message
 				if retry && !openAIStreamClientOutputStarted(c, clientOutputStarted) {
@@ -619,7 +625,7 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 				markOpenAIResponsesUnsuccessfulTerminal(c, message, retry)
 			}
 			// 初始上游 data 的 type 只解析一次：原始值保持终止事件的精确匹配，规范化值供后续分支复用。
-			if openAIStreamEventIsTerminalWithType(data, eventType) {
+			if terminal || strings.TrimSpace(data) == "[DONE]" {
 				sawTerminalEvent = true
 				terminalEventType = eventType
 				if strings.TrimSpace(data) == "[DONE]" {
@@ -810,9 +816,13 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 			}
 			startsVisibleOutput := openAIStreamDataStartsVisibleOutput(data, eventType)
 			startsTTFTOutput := openAIStreamDataStartsTTFT(data, eventType, forceFlushFailedEvent, ttftMode)
+			if billableInputOnly && !startsVisibleOutput && !sawFailedEvent {
+				startsTTFTOutput = false
+			}
 			if stageFirstOutput {
 				eventStartsClientOutput = eventStartsClientOutput || startsClientOutput
 				eventStartsTTFTOutput = eventStartsTTFTOutput || startsTTFTOutput
+				eventBillableTerminalWithoutOutput = billableInputOnly && !startsVisibleOutput && !sawFailedEvent
 				if startsClientOutput {
 					firstOutputScanGuard.Store(false)
 				}
@@ -830,7 +840,7 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 			// is already unconditional.
 			if account != nil && (account.Platform == PlatformOpenAI || account.Platform == PlatformGrok) &&
 				(eventType == "response.completed" || eventType == "response.done") &&
-				!sawFailedEvent && !responsesSemanticOutputSeen && !clientOutputStarted &&
+				!sawFailedEvent && !responsesSemanticOutputSeen && !clientOutputStarted && !billableInputOnly &&
 				(openAIResponsesCompletedEventIsEmpty(dataBytes, usage) || (textStreamTimingFromContext(c) != nil && !textStreamTerminalHasOutput(data)) || (requireTerminal && placeholderSeen && !openAIStreamDataStartsVisibleOutput(data, eventType))) {
 				sawTerminalEvent = true
 				failoverErr := newOpenAIResponsesEmptyCompletedFailoverError(c, account, upstreamRequestID)
@@ -869,7 +879,9 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 				firstTokenMs = &ms
 				stopFirstOutputTimer()
 			}
-			s.parseSSEUsageBytesWithType(dataBytes, eventType, usage)
+			if !terminal {
+				s.parseSSEUsageBytesWithType(dataBytes, eventType, usage)
+			}
 			return
 		}
 
@@ -893,6 +905,7 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 				eventInProgress = false
 				eventStartsClientOutput = false
 				eventStartsTTFTOutput = false
+				eventBillableTerminalWithoutOutput = false
 				eventShouldFlush = false
 				return
 			}
@@ -901,6 +914,7 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 				eventInProgress = false
 				eventStartsClientOutput = false
 				eventStartsTTFTOutput = false
+				eventBillableTerminalWithoutOutput = false
 				eventShouldFlush = false
 				return
 			}

@@ -930,6 +930,44 @@ func TestAntigravityCompatEmptyStreamTriggersFailover(t *testing.T) {
 	}
 }
 
+func TestAntigravityZeroOutputBilledTerminal(t *testing.T) {
+	for _, path := range []string{"chat", "responses", "messages", "gemini", "buffered"} {
+		t.Run(path, func(t *testing.T) {
+			svc := newAntigravityCompatService(config.GatewayConfig{MaxLineSize: defaultMaxLineSize}, nil)
+			c, rec := newAntigravityCompatContext(http.MethodPost, "/", nil)
+			started := time.Now()
+			ensureTextStreamTiming(c, started)
+			resp := &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(
+				`data: {"response":{"responseId":"resp_usage","promptFeedback":{"blockReason":"SAFETY"},"usageMetadata":{"promptTokenCount":8,"cachedContentTokenCount":3}}}` + "\n\n"))}
+			const model = "gemini-3.1-pro-high"
+			var result *antigravityStreamResult
+			var err error
+			switch path {
+			case "chat":
+				result, err = svc.handleChatCompletionsStreamingFromAntigravity(c, resp, started, model, true)
+				require.Contains(t, rec.Body.String(), `"prompt_tokens":8`)
+			case "responses":
+				result, err = svc.handleResponsesStreamingFromAntigravity(c, resp, started, model)
+				require.Contains(t, rec.Body.String(), "response.completed")
+			case "messages":
+				result, err = svc.handleClaudeStreamingResponse(c, resp, started, model)
+				require.Contains(t, rec.Body.String(), "message_stop")
+			case "gemini":
+				result, err = svc.handleGeminiStreamingResponse(c, resp, started)
+				require.Contains(t, rec.Body.String(), "promptFeedback")
+			case "buffered":
+				result, err = svc.handleResponsesNonStreamingFromAntigravity(c, resp, started, model)
+				require.Contains(t, rec.Body.String(), `"input_tokens":8`)
+			}
+			require.NoError(t, err)
+			require.Equal(t, 5, result.usage.InputTokens)
+			require.Equal(t, 3, result.usage.CacheReadInputTokens)
+			require.Zero(t, result.usage.OutputTokens)
+			require.Nil(t, result.firstTokenMs)
+		})
+	}
+}
+
 func TestAntigravityCompatUsageOnlyStreamTriggersFailover(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 

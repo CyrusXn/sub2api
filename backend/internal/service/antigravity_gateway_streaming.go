@@ -267,6 +267,7 @@ func (s *AntigravityGatewayService) handleGeminiStreamingResponse(c *gin.Context
 	}
 
 	var needsEventSeparator bool
+	var usageTerminal geminiUsageTerminal
 	for {
 		select {
 		case ev, ok := <-events:
@@ -274,7 +275,7 @@ func (s *AntigravityGatewayService) handleGeminiStreamingResponse(c *gin.Context
 				queueBudget.release(len(ev.line))
 			}
 			if !ok {
-				if !cw.Disconnected() && TextStreamAwaitingOutput(c) {
+				if !cw.Disconnected() && TextStreamAwaitingOutput(c) && !usageTerminal.hasBillableInputOnly(resp.StatusCode, usage) {
 					return nil, newTextStreamReadFailoverError(io.EOF)
 				}
 				return &antigravityStreamResult{usage: usage, firstTokenMs: firstTokenMs, clientDisconnect: cw.Disconnected()}, nil
@@ -316,6 +317,7 @@ func (s *AntigravityGatewayService) handleGeminiStreamingResponse(c *gin.Context
 				if parseErr == nil && inner != nil {
 					payload = string(inner)
 				}
+				usageTerminal.observe([]byte(payload))
 
 				// 解析 usage
 				if u := extractGeminiUsage(inner); u != nil {
@@ -842,6 +844,9 @@ func (s *AntigravityGatewayService) collectClaudeStreamResponse(c *gin.Context, 
 	var lastWithParts map[string]any
 	var collectedParts []map[string]any // 收集所有 parts（包括 text、thinking、functionCall、inlineData 等）
 	var meaningfulResponse bool
+	var usageTerminal geminiUsageTerminal
+	var reportedUsage *ClaudeUsage
+	var reportedUsageMetadata any
 
 	type scanEvent struct {
 		line string
@@ -944,6 +949,11 @@ func (s *AntigravityGatewayService) collectClaudeStreamResponse(c *gin.Context, 
 			}
 
 			last = parsed
+			usageTerminal.observe(inner)
+			if u := extractGeminiUsage(inner); u != nil {
+				reportedUsage = u
+				reportedUsageMetadata = parsed["usageMetadata"]
+			}
 
 			// 保留最后一个有 parts 的响应，并收集所有 parts
 			parts := extractGeminiParts(parsed)
@@ -973,7 +983,8 @@ func (s *AntigravityGatewayService) collectClaudeStreamResponse(c *gin.Context, 
 
 returnResponse:
 	// 处理空响应情况 — 触发同账号重试 + failover 切换账号
-	if !meaningfulResponse {
+	billableInputOnly := !meaningfulResponse && usageTerminal.hasBillableInputOnly(resp.StatusCode, reportedUsage)
+	if !meaningfulResponse && !billableInputOnly {
 		logger.LegacyPrintf("service.antigravity_gateway", "[antigravity-Forward] warning: empty stream response (claude non-stream), triggering failover")
 		return nil, nil, &UpstreamFailoverError{
 			StatusCode:             http.StatusBadGateway,
@@ -984,6 +995,10 @@ returnResponse:
 
 	// 选择最后一个有效响应
 	finalResponse := pickGeminiCollectResult(last, lastWithParts)
+	if billableInputOnly {
+		// 拦截终态和 usage 可能分帧，到下游与落账时仍使用同一份用量。
+		finalResponse["usageMetadata"] = reportedUsageMetadata
+	}
 
 	// 将收集的所有 parts 合并到最终响应中
 	if len(collectedParts) > 0 {
@@ -1011,7 +1026,6 @@ returnResponse:
 		CacheReadInputTokens:     agUsage.CacheReadInputTokens,
 		ImageOutputTokens:        agUsage.ImageOutputTokens,
 	}
-
 	return claudeResp, &antigravityStreamResult{usage: usage, firstTokenMs: firstTokenMs}, nil
 }
 
@@ -1156,6 +1170,7 @@ func (s *AntigravityGatewayService) handleClaudeStreamingResponse(c *gin.Context
 	lastDataAt := time.Now()
 
 	cw := newAntigravityClientWriter(c.Writer, flusher, "antigravity claude")
+	var usageTerminal geminiUsageTerminal
 
 	// 仅发送一次错误事件，避免多次写入导致协议混乱
 	errorEventSent := false
@@ -1181,11 +1196,12 @@ func (s *AntigravityGatewayService) handleClaudeStreamingResponse(c *gin.Context
 				queueBudget.release(len(ev.line))
 			}
 			if !ok {
-				if TextStreamAwaitingOutput(c) {
-					return nil, newTextStreamReadFailoverError(io.EOF)
-				}
 				// 上游完成，发送结束事件
 				finalEvents, agUsage := processor.Finish()
+				usage := convertUsage(agUsage)
+				if TextStreamAwaitingOutput(c) && !usageTerminal.hasBillableInputOnly(resp.StatusCode, usage) {
+					return nil, newTextStreamReadFailoverError(io.EOF)
+				}
 				if len(finalEvents) > 0 {
 					cw.Write(finalEvents)
 				} else if !processor.MessageStartSent() && !cw.Disconnected() {
@@ -1198,7 +1214,7 @@ func (s *AntigravityGatewayService) handleClaudeStreamingResponse(c *gin.Context
 						RetryableOnSameAccount: true,
 					}
 				}
-				return &antigravityStreamResult{usage: convertUsage(agUsage), firstTokenMs: firstTokenMs, clientDisconnect: cw.Disconnected()}, nil
+				return &antigravityStreamResult{usage: usage, firstTokenMs: firstTokenMs, clientDisconnect: cw.Disconnected()}, nil
 			}
 			if ev.err != nil {
 				if disconnect, handled := handleStreamReadError(ev.err, cw.Disconnected(), "antigravity claude"); handled {
@@ -1218,6 +1234,9 @@ func (s *AntigravityGatewayService) handleClaudeStreamingResponse(c *gin.Context
 
 			lastDataAt = time.Now()
 			s.observeAntigravityGeminiSSELine(c, ev.line)
+			if payload, ok := extractOpenAISSEDataLine(ev.line); ok {
+				usageTerminal.observe([]byte(payload))
+			}
 
 			// 处理 SSE 行，转换为 Claude 格式
 			claudeEvents := processor.ProcessLine(strings.TrimRight(ev.line, "\r\n"))

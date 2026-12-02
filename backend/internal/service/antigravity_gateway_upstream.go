@@ -170,6 +170,7 @@ func (s *AntigravityGatewayService) streamUpstreamResponseWithFailover(c *gin.Co
 	ensureTextStreamTimingForRequest(c, startTime)
 	usage := &ClaudeUsage{}
 	var firstTokenMs *int
+	sawTerminal := false
 
 	scanner := bufio.NewScanner(resp.Body)
 	maxLineSize := defaultMaxLineSize
@@ -258,7 +259,8 @@ func (s *AntigravityGatewayService) streamUpstreamResponseWithFailover(c *gin.Co
 				queueBudget.release(len(ev.line))
 			}
 			if !ok {
-				if TextStreamAwaitingOutput(c) && !cw.Disconnected() {
+				billableInputOnly := resp.StatusCode == http.StatusOK && sawTerminal && usage.hasObservedTokens() && usage.OutputTokens == 0 && usage.ImageOutputTokens == 0
+				if TextStreamAwaitingOutput(c) && !cw.Disconnected() && !billableInputOnly {
 					return nil, newTextStreamReadFailoverError(io.EOF)
 				}
 				return &antigravityStreamResult{usage: usage, firstTokenMs: firstTokenMs, clientDisconnect: cw.Disconnected()}, nil
@@ -282,6 +284,7 @@ func (s *AntigravityGatewayService) streamUpstreamResponseWithFailover(c *gin.Co
 			}
 			if data, ok := extractAnthropicSSEDataLine(line); ok {
 				upstreamResponseModelObserverFromContext(c).ObserveAnthropic([]byte(strings.TrimSpace(data)))
+				sawTerminal = sawTerminal || anthropicStreamEventIsTerminal("", data)
 			}
 
 			// 记录首 token 时间

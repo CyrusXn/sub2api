@@ -567,6 +567,7 @@ func (s *GeminiMessagesCompatService) handleChatCompletionsStreamingResponseFrom
 	var roleChunk *apicompat.ChatCompletionsChunk
 	timing := textStreamTimingFromContext(c)
 	finishReason := ""
+	var responseSignal geminiResponseSignal
 	clientDisconnect := false
 	streamResult := func() *geminiStreamResult {
 		return &geminiStreamResult{usage: &usage, firstTokenMs: firstTokenMs, clientDisconnect: clientDisconnect, finished: finishReason != ""}
@@ -752,6 +753,9 @@ func (s *GeminiMessagesCompatService) handleChatCompletionsStreamingResponseFrom
 						if fr := extractGeminiFinishReason(geminiResp); fr != "" {
 							finishReason = fr
 						}
+						if sig, ok := detectGeminiResponseSignal(rawBytes); ok && sig.Kind > responseSignal.Kind {
+							responseSignal = sig
+						}
 						if u := extractGeminiUsage(rawBytes); u != nil {
 							usage = *u
 						}
@@ -904,7 +908,8 @@ func (s *GeminiMessagesCompatService) handleChatCompletionsStreamingResponseFrom
 			return nil, fmt.Errorf("stream read error: %w", err)
 		}
 	}
-	if finishReason == "" && TextStreamAwaitingOutput(c) && firstTokenMs == nil && (c.Request == nil || c.Request.Context().Err() == nil) {
+	if finishReason == "" && TextStreamAwaitingOutput(c) && firstTokenMs == nil && (c.Request == nil || c.Request.Context().Err() == nil) &&
+		!geminiHasBillableInputOnly(resp.StatusCode, false, responseSignal, &usage) {
 		return nil, newTextStreamReadFailoverError(io.EOF)
 	}
 
