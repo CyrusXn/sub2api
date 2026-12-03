@@ -75,12 +75,30 @@ func sanitizeOpenAIJSONValue(value any, requestedModel, upstreamModel string, pa
 	changed := false
 	switch current := value.(type) {
 	case map[string]any:
+		if len(path) == 0 && current["type"] == codexResponseMetadataEventType {
+			if headers, ok := current["headers"].(map[string]any); ok {
+				// 保留 Codex 客户端实际读取的协议头。目录 ETag 在写出时按分组改写或删除。
+				for key := range headers {
+					switch strings.ToLower(key) {
+					case codexModelsETagHeader, "x-codex-safety-buffering-enabled":
+					default:
+						delete(headers, key)
+						changed = true
+					}
+				}
+			}
+		}
 		for key, child := range current {
 			lowerKey := strings.ToLower(strings.TrimSpace(key))
 			if shouldDropOpenAIJSONKey(lowerKey) {
 				delete(current, key)
 				changed = true
 				continue
+			}
+			if key == "headers" && len(path) == 0 && current["type"] == codexResponseMetadataEventType {
+				if _, ok := child.(map[string]any); ok {
+					continue
+				}
 			}
 			if lowerKey == "model" {
 				if model, ok := child.(string); !ok || model != requestedModel {

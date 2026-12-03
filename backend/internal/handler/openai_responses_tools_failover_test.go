@@ -76,7 +76,7 @@ func TestResponsesSolToolsFailoverExhausted(t *testing.T) {
 		{"json", false, false, 10, 3},
 		{"stream_not_started", true, false, 10, 3},
 		{"stream_keepalive", true, true, 10, 3},
-		{"bounded", false, false, 0, 1},
+		{"bounded", false, false, 0, 3},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			upstream := newAstraProCapturedUpstream()

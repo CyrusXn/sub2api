@@ -842,6 +842,10 @@ func (s *OpenAIGatewayService) handleErrorResponse(
 		errMsg = sanitizeOpenAIErrorMessage(upstreamMsg, requestedClientModel, upstreamModel)
 	}
 
+	// Explicit upstream rate limits are the only status where the provider's
+	// own cooldown hint is safe to forward (see UpstreamRateLimitRetryAfterSeconds).
+	SetUpstreamRateLimitRetryAfter(c, resp.StatusCode, resp.Header, body, s.cfg)
+
 	writeOpenAIErrorJSON(c, statusCode, gin.H{
 		"error": gin.H{
 			"type":    errType,
@@ -1013,6 +1017,7 @@ func (s *OpenAIGatewayService) handleCompatErrorResponse(
 		errType = "api_error"
 	}
 
+	SetUpstreamRateLimitRetryAfter(c, resp.StatusCode, resp.Header, body, s.cfg)
 	writeError(c, resp.StatusCode, errType, upstreamMsg)
 	return nil, fmt.Errorf("upstream error: %d %s", resp.StatusCode, upstreamMsg)
 }

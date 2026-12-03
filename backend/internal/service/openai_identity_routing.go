@@ -89,7 +89,7 @@ func (s *OpenAIGatewayService) selectOpenAIIdentityAccount(
 	candidates := make([]*Account, 0, len(accounts))
 	for i := range accounts {
 		account := &accounts[i]
-		if account.IsOpenAIApiKey() && openAIStickyAccountMatchesGroup(account, groupID) {
+		if account.IsOpenAIApiKey() && account.matchesSchedulingGroup(groupID) {
 			candidates = append(candidates, account)
 		}
 	}
@@ -127,7 +127,7 @@ func (s *OpenAIGatewayService) selectOpenAIIdentityAccount(
 		// 先标记，再查询/跟随配置：不存在、禁用或成环的目标本轮也只检查一次。
 		state.visited[id] = struct{}{}
 		current, err = s.getSchedulableAccount(ctx, id)
-		if err != nil || current == nil || !current.IsOpenAIApiKey() || !openAIStickyAccountMatchesGroup(current, groupID) {
+		if err != nil || current == nil || !current.IsOpenAIApiKey() || !current.matchesSchedulingGroup(groupID) {
 			current = nil
 			continue
 		}
@@ -146,7 +146,7 @@ func (s *OpenAIGatewayService) selectOpenAIIdentityAccount(
 			continue
 		}
 		fresh := selection.Account
-		if !fresh.IsOpenAIApiKey() || !openAIStickyAccountMatchesGroup(fresh, groupID) || identityAccountID(fresh) > 0 {
+		if !fresh.IsOpenAIApiKey() || !fresh.matchesSchedulingGroup(groupID) || identityAccountID(fresh) > 0 {
 			if selection.ReleaseFunc != nil {
 				selection.ReleaseFunc()
 			}

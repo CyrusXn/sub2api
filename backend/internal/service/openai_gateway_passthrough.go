@@ -1230,7 +1230,10 @@ func (s *OpenAIGatewayService) handleErrorResponsePassthrough(
 	// （shouldFailoverOpenAIPassthroughResponse 已保证不切号），客户端需要其
 	// error.code/param/message 做明确处理（如丢弃失效加密思考块或触发自动压缩）；
 	// 在净化信封内仅保留标准字段并脱敏，不暴露上游额外字段与敏感头。
-	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
+	// 密文校验只在 400 时保留结构化字段，避免把非 400 鉴权失败误报成密文过期。
+	requestForbidden := resp.StatusCode == http.StatusForbidden && requestError &&
+		!isOpenAIInvalidEncryptedContentError(extractUpstreamErrorCode(body), upstreamMsg)
+	if resp.StatusCode == http.StatusUnauthorized || (resp.StatusCode == http.StatusForbidden && !requestForbidden) {
 		writeSanitizedOpenAIPassthroughError(c, resp.StatusCode, resp.Header)
 	} else if isOpenAIPassthroughEncryptedContentBadRequest(resp.StatusCode, upstreamMsg, body) {
 		writeOpenAIPassthroughStructuredErrorEnvelope(

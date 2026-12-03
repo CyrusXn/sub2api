@@ -75,6 +75,11 @@ func (w *openAIPassthroughKeepaliveWriter) Write(p []byte) (int, error) {
 	return n, err
 }
 
+func (w *openAIPassthroughKeepaliveWriter) WriteString(s string) (int, error) {
+	// 协议包装器通过 io.WriteString 写入完整帧，测试仍需观察该路径。
+	return w.Write([]byte(s))
+}
+
 func newOpenAIPassthroughKeepaliveHandler(t *testing.T, upstream service.HTTPUpstream) *OpenAIGatewayHandler {
 	t.Helper()
 	newAccount := func(id int64, priority int) service.Account {
@@ -128,6 +133,8 @@ func newOpenAIPassthroughKeepaliveContext(t *testing.T) (*gin.Context, *httptest
 
 func TestOpenAIGatewayHandlerResponsesPassthroughKeepaliveFailoverAcrossAttempts(t *testing.T) {
 	firstBody, firstWriter := io.Pipe()
+	t.Cleanup(func() { _ = firstBody.Close() })
+	t.Cleanup(func() { _ = firstWriter.Close() })
 	sseHeader := func() http.Header { return http.Header{"Content-Type": []string{"text/event-stream"}} }
 	upstream := &openAIPassthroughKeepaliveUpstream{responses: []*http.Response{
 		{StatusCode: http.StatusOK, Header: sseHeader(), Body: firstBody},
