@@ -7,12 +7,13 @@ import zhBusinessHistory from '@/i18n/locales/zh/admin/businessHistory'
 import enBusinessHistory from '@/i18n/locales/en/admin/businessHistory'
 
 const getBusinessSummary = vi.hoisted(() => vi.fn())
+const getBusinessUserEntries = vi.hoisted(() => vi.fn())
 const assets = vi.hoisted(() => vi.fn())
 const rechargeSummary = vi.hoisted(() => vi.fn())
 const refreshBusinessBalances = vi.hoisted(() => vi.fn())
 const notifications = vi.hoisted(() => ({ showError: vi.fn() }))
 
-vi.mock('@/api/admin', () => ({ adminAPI: { dashboard: { getBusinessSummary }, accounts: { refreshBusinessBalances } } }))
+vi.mock('@/api/admin', () => ({ adminAPI: { dashboard: { getBusinessSummary, getBusinessUserEntries }, accounts: { refreshBusinessBalances } } }))
 vi.mock('@/api/admin/balanceCenter', () => ({ balanceCenterAPI: { assets, rechargeSummary } }))
 vi.mock('@/stores/app', () => ({ useAppStore: () => notifications }))
 vi.mock('vue-i18n', async () => ({
@@ -140,6 +141,23 @@ describe('BusinessHistoryView', () => {
 
   afterEach(() => vi.useRealTimers())
 
+  it('凭据失效提示不自动消失，重进仍显示，成功后清除', async () => {
+    getBusinessSummary.mockResolvedValue({ ...response, withdrawal_sync_status: 'auth_failed' })
+    const wrapper = await mountView()
+    const selector = '[data-test="withdrawal-sync-message"]'
+    expect(wrapper.get(selector).text()).toBe('admin.businessHistory.withdrawalSync.auth_failed')
+    vi.advanceTimersByTime(60_000)
+    expect(wrapper.find(selector).exists()).toBe(true)
+    wrapper.unmount()
+    const reopened = await mountView()
+    expect(reopened.find(selector).exists()).toBe(true)
+    getBusinessSummary.mockResolvedValue({ ...response, withdrawal_sync_status: 'ok' })
+    await reopened.get('[data-test="history-all"]').trigger('click')
+    await flushPromises()
+    expect(reopened.find(selector).exists()).toBe(false)
+    reopened.unmount()
+  })
+
   it('默认恢复原日期范围并复用使用记录的日期控件', async () => {
     const wrapper = await mountView()
     expect(getBusinessSummary).toHaveBeenCalledWith({ start_date: '2026-07-09', end_date: '2026-08-17' })
@@ -149,50 +167,31 @@ describe('BusinessHistoryView', () => {
     expect(wrapper.get('[data-test="applied-range"]').text()).toBe('2026-07-09 ～ 2026-08-17')
   })
 
-  it('仅在经营历史页面排除 2026-11-08 的 5000 元充值', async () => {
-    vi.setSystemTime(new Date('2026-11-09T10:00:00+08:00'))
-    const targetDay = { ...response.daily[0], bucket_date: '2026-11-08', recharge_amount: 5215.79 }
-    const history = {
-      ...response,
-      lifetime: { ...response.lifetime, recharge_amount: 75496.87 },
-      range: { ...response.range, recharge_amount: 75496.87 },
-      daily: [
-        { ...response.daily[0], bucket_date: '2026-11-07', recharge_amount: 343.59 },
-        targetDay,
-        { ...response.daily[0], bucket_date: '2026-11-09', recharge_amount: 656.77 }
-      ]
-    }
-    const nov9Only = {
-      ...history,
-      range: { ...history.range, recharge_amount: 656.77 },
-      daily: [{ ...history.daily[2] }]
-    }
-    getBusinessSummary.mockImplementation((range?: { start_date: string; end_date: string }) =>
-      Promise.resolve(range?.start_date === '2026-11-09' ? nov9Only : history))
-
-    const wrapper = await mountView()
-    expect(wrapper.get('[data-test="user-total-recharge"]').text()).toBe('¥70,496.87')
-    expect(wrapper.findAll('[data-test="history-daily-row"]').map(row => row.findAll('td')[10].text())).toEqual([
-      '¥656.77', '¥215.79', '¥343.59'
-    ])
-    expect(wrapper.get('[data-test="history-total-row"]').findAll('td')[10].text()).toBe('¥1,216.15')
-    expect(wrapper.get('[data-test="recharge-difference"]').text()).toBe('¥61,563.90')
-
-    await wrapper.get('[data-test="history-all"]').trigger('click')
+  it('充值明细按选定日期读取，并单独标记已打款提现', async () => {
+    getBusinessUserEntries.mockResolvedValue({ count: 1, total: 300, items: [{
+      id: 13, email: 'external@example.net', username: '', source: 'merchant_withdrawal', occurred_at: '2026-08-17T09:00:00+08:00', amount: 300
+    }] })
+    const wrapper = await mountRangeView()
+    await wrapper.get('[data-test="user-total-recharge"]').trigger('click')
     await flushPromises()
-    expect(wrapper.get('[data-test="user-total-recharge"]').text()).toBe('¥70,496.87')
-    expect(wrapper.get('[data-test="history-total-row"]').findAll('td')[10].text()).toBe('¥1,216.15')
-    expect(wrapper.get('[data-test="upstream-recharge-total"]').text()).toBe('¥8,932.97')
-    expect(wrapper.get('[data-test="user-balance-total"]').text()).toBe('¥-4,678.55')
-    expect(history.range.recharge_amount).toBe(75496.87)
-    expect(targetDay.recharge_amount).toBe(5215.79)
+    expect(getBusinessUserEntries).toHaveBeenLastCalledWith('recharge', 1, { start_date: '2026-08-01', end_date: '2026-08-17' })
+    expect(wrapper.get('[data-test="user-entry-row"]').text()).toContain('admin.businessHistory.merchantWithdrawal')
+    expect(wrapper.get('[data-test="user-entry-row"]').text()).toContain('¥300.00')
+    getBusinessUserEntries.mockResolvedValue({ count: 1, total: 90, items: [{ id: 1, email: 'customer@example.net', source: 'balance', occurred_at: null, amount: 90 }] })
+    await wrapper.get('[data-test="user-balance-total"]').trigger('click')
+    await flushPromises()
+    expect(getBusinessUserEntries).toHaveBeenLastCalledWith('balance', 1, { start_date: '2026-08-01', end_date: '2026-08-17' })
+    expect(wrapper.get('[data-test="user-entry-row"]').text()).toContain('¥90.00')
+  })
 
-    await applyDates(wrapper, '2026-11-08', '2026-11-08')
-    expect(wrapper.get('[data-test="user-balance-total"]').text()).toBe('¥-4,678.55')
-
+  it('直接使用后端充值与余额，不按授信日期重复扣减', async () => {
+    vi.setSystemTime(new Date('2026-11-09T10:00:00+08:00'))
+    const targetDay = { ...response.daily[0], bucket_date: '2026-11-08', recharge_amount: 215.79 }
+    getBusinessSummary.mockResolvedValue({ ...response, range: { ...response.range, recharge_amount: 215.79 }, daily: [targetDay] })
+    const wrapper = await mountView()
+    expect(wrapper.get('[data-test="user-total-recharge"]').text()).toBe('¥215.79')
+    expect(wrapper.get('[data-test="user-balance-total"]').text()).toBe('¥321.45')
     await applyDates(wrapper, '2026-11-09', '2026-11-09')
-    expect(wrapper.get('[data-test="user-total-recharge"]').text()).toBe('¥656.77')
-    expect(wrapper.get('[data-test="history-total-row"]').findAll('td')[10].text()).toBe('¥656.77')
     expect(wrapper.get('[data-test="user-balance-total"]').text()).toBe('¥321.45')
   })
 
@@ -213,11 +212,12 @@ describe('BusinessHistoryView', () => {
     expect(wrapper.get('[data-test="upstream-total-consumption"]').text()).toBe('¥8,604.97')
   })
 
-  it('从建站日开始但提前结束的历史区间仍使用区间估值', async () => {
+  it('历史日期范围使用期初余额加区间充值减期末余额，不使用请求成本估算', async () => {
     const wrapper = await mountView()
     await applyDates(wrapper, '2026-07-09', '2026-08-10')
-    expect(wrapper.get('[data-test="upstream-total-consumption"]').text()).toBe('¥8.00')
-    expect(wrapper.text()).toContain('admin.businessHistory.upstreamTotalConsumption')
+    expect(wrapper.get('[data-test="upstream-total-consumption"]').text()).toBe('¥1,174.31')
+    expect(wrapper.get('[data-test="total-profit"]').text()).toBe('¥-1,154.31')
+    expect(wrapper.text()).toContain('admin.businessHistory.upstreamTotalConsumptionFormula')
     expect(wrapper.get('[data-test="upstream-recharge-total"]').text()).toBe('¥1,234.56')
   })
 
@@ -226,8 +226,8 @@ describe('BusinessHistoryView', () => {
     vi.setSystemTime(new Date('2026-08-18T00:01:00+08:00'))
     await wrapper.get('[data-test="refresh-upstream-balance"]').trigger('click')
     await flushPromises()
-    expect(wrapper.get('[data-test="upstream-total-consumption"]').text()).toBe('¥8.00')
-    expect(wrapper.get('[data-test="ledger-status"]').text()).toBe('admin.businessHistory.requestCostNotice')
+    expect(wrapper.get('[data-test="upstream-total-consumption"]').text()).toBe('¥1,174.31')
+    expect(wrapper.get('[data-test="ledger-status"]').text()).toBe('admin.businessHistory.ledgerInexactBoundary')
   })
 
   it('日期快捷项仅在应用后查询，经营历史仍按整天核算', async () => {
@@ -272,7 +272,7 @@ describe('BusinessHistoryView', () => {
     const total = wrapper.get('[data-test="history-total-row"]')
     expect(total.text()).toContain('123')
     expect(total.text()).toContain('¥20.00')
-    expect(total.text()).toContain('¥12.00')
+    expect(total.findAll('td')[7].text()).toBe('--')
     expect(total.get('[data-test="history-total-cumulative"]').text()).toBe('¥13,581.93')
   })
 
@@ -290,7 +290,7 @@ describe('BusinessHistoryView', () => {
     expect(rows[0].text()).toContain('¥0.00')
     expect(rows[0].text()).toContain('admin.businessHistory.balanceAccountsFailed')
     expect(rows[1].text()).toContain('¥18.00')
-    expect(wrapper.get('[data-test="upstream-total-consumption"]').text()).toBe('¥8.00')
+    expect(wrapper.get('[data-test="upstream-total-consumption"]').text()).toBe('¥1,174.31')
     await wrapper.get('[data-test="history-all"]').trigger('click')
     await flushPromises()
     expect(wrapper.get('[data-test="upstream-balance-total"]').text()).toBe('¥18.00')
@@ -365,7 +365,7 @@ describe('BusinessHistoryView', () => {
     await flushPromises()
     expect(wrapper.get('[data-test="upstream-balance-total"]').text()).toBe('¥200.00')
     expect(wrapper.get('[data-test="applied-range"]').text()).toBe('2026-08-01 ～ 2026-08-10')
-    expect(wrapper.get('[data-test="upstream-total-consumption"]').text()).toBe('¥8.00')
+    expect(wrapper.get('[data-test="upstream-total-consumption"]').text()).toBe('¥1,174.31')
   })
 
   it('只读预览使用快照时间和提示，不把已有余额标成实时获取', async () => {
@@ -396,7 +396,7 @@ describe('BusinessHistoryView', () => {
     wrapper.unmount()
   })
 
-  it('选定区间消费与使用记录一致，余额独立使用全维度账号汇总', async () => {
+  it('日内资产边界估值按余额口径计算消费收益', async () => {
     const wrapper = await mountRangeView()
     await flushPromises()
 
@@ -409,21 +409,21 @@ describe('BusinessHistoryView', () => {
     expect(wrapper.get('[data-test="user-balance-total"]').text()).toBe('¥321.45')
     expect(wrapper.get('[data-test="upstream-recharge-total"]').text()).toBe('¥1,234.56')
     expect(wrapper.get('[data-test="upstream-balance-total"]').text()).toBe('¥328.00')
-    expect(wrapper.get('[data-test="upstream-total-consumption"]').text()).toBe('¥8.00')
-    expect(wrapper.get('[data-test="total-profit"]').text()).toBe('¥12.00')
+    expect(wrapper.get('[data-test="upstream-total-consumption"]').text()).toBe('¥1,174.31')
+    expect(wrapper.get('[data-test="total-profit"]').text()).toBe('¥-1,154.31')
     expect(wrapper.get('[data-test="recharge-difference"]').text()).toBe('¥-1,114.56')
     expect(wrapper.get('[data-test="user-balance-snapshot-hint"]').text()).toBe('admin.businessHistory.asOfNow')
     expect(wrapper.get('[data-test="upstream-balance-snapshot-hint"]').text()).toBe('admin.businessHistory.balanceRefreshedAt')
-    expect(wrapper.get('[data-test="ledger-status"]').text()).toContain('admin.businessHistory.requestCostNotice')
+    expect(wrapper.get('[data-test="ledger-status"]').text()).toContain('admin.businessHistory.ledgerInexactBoundary')
     expect(wrapper.get('[data-test="token-breakdown"]').text()).toContain('1.00K')
     expect(wrapper.get('[data-test="token-breakdown"]').text()).toContain('700')
   })
 
-  it('选定日期即使存在资产区间估值，也优先使用请求记录上游消费', async () => {
+  it('选定日期存在资产区间估值时使用余额账本，不使用请求成本', async () => {
     const wrapper = await mountRangeView()
     await flushPromises()
-    expect(wrapper.get('[data-test="upstream-total-consumption"]').text()).toBe('¥8.00')
-    expect(wrapper.get('[data-test="total-profit"]').text()).toBe('¥12.00')
+    expect(wrapper.get('[data-test="upstream-total-consumption"]').text()).toBe('¥1,174.31')
+    expect(wrapper.get('[data-test="total-profit"]').text()).toBe('¥-1,154.31')
   })
 
   it('明确标注排除管理员后的消费口径', () => {
@@ -498,7 +498,7 @@ describe('BusinessHistoryView', () => {
     expect(wrapper.get('[data-test="details-dialog"]').text()).toContain('站点甲')
   })
 
-  it('总收益弹窗保留已有累计值，缺失当天收益使用每日请求估算', async () => {
+  it('总收益弹窗保留已有累计值，缺失当天收益不使用每日请求估算', async () => {
     const wrapper = await mountRangeView()
     await flushPromises()
     await wrapper.get('[data-test="open-profit-details"]').trigger('click')
@@ -507,10 +507,10 @@ describe('BusinessHistoryView', () => {
     expect(rows[0].text()).toContain('2026-08-17')
     expect(rows[0].text()).toContain('¥500.00')
     expect(rows[0].text()).toContain('¥13,581.93')
-    expect(rows[1].text()).toContain('¥5.00')
+    expect(rows[1].text()).toContain('--')
   })
 
-  it('历史边界缺失用每日请求估算补消费收益，不用当前余额冒充历史余额', async () => {
+  it('历史边界缺失时不以请求成本或当前余额兜底', async () => {
     getBusinessSummary.mockResolvedValue({
       ...response,
       range_user_balance_total: null,
@@ -521,14 +521,14 @@ describe('BusinessHistoryView', () => {
     const wrapper = await mountRangeView()
     await flushPromises()
 
-    expect(wrapper.get('[data-test="upstream-total-consumption"]').text()).toBe('¥8.00')
-    expect(wrapper.get('[data-test="total-profit"]').text()).toBe('¥12.00')
+    expect(wrapper.get('[data-test="upstream-total-consumption"]').text()).toBe('--')
+    expect(wrapper.get('[data-test="total-profit"]').text()).toBe('--')
     expect(wrapper.get('[data-test="user-balance-total"]').text()).toBe('¥321.45')
     expect(wrapper.get('[data-test="upstream-balance-total"]').text()).toBe('¥328.00')
     expect(wrapper.get('[data-test="user-balance-snapshot-hint"]').text()).toBe('admin.businessHistory.asOfNow')
   })
 
-  it('截图中的请求估算超过充值时改用充值减期末余额，收益同步重算', async () => {
+  it('缺少期初余额时即使本站消费超过上游充值也不改用请求估算', async () => {
     getBusinessSummary.mockResolvedValue({
       ...response,
       range_upstream_recharge_total: 33712.97,
@@ -537,52 +537,52 @@ describe('BusinessHistoryView', () => {
       ledger: { ...response.ledger, opening_balance: null, closing_balance: 458.77, range_consumption_estimate: null, range_profit_estimate: null, range_status: 'missing_boundary' }
     })
     const wrapper = await mountRangeView()
-    expect(wrapper.get('[data-test="upstream-total-consumption"]').text()).toBe('¥33,254.20')
-    expect(wrapper.get('[data-test="total-profit"]').text()).toBe('¥25,580.11')
-    expect(wrapper.get('[data-test="ledger-status"]').text()).toBe('admin.businessHistory.rechargeBalanceFallbackNotice')
-    // 原请求估算仅作明细参考，不篡改已有记录。
+    expect(wrapper.get('[data-test="upstream-total-consumption"]').text()).toBe('--')
+    expect(wrapper.get('[data-test="total-profit"]').text()).toBe('--')
+    expect(wrapper.get('[data-test="ledger-status"]').text()).toBe('admin.businessHistory.ledgerMissingBoundary')
+    // 使用记录明细保留原始字段，但不参与总消费或收益计算。
     expect(wrapper.get('[data-test="history-daily-row"]').text()).toContain('¥39,984.81')
   })
 
-  it.each(['range_consumption_estimate', 'range_consumption'] as const)('资产区间 %s 超过充值时也采用同一差额公式', async field => {
+  it.each(['range_consumption_estimate', 'range_consumption'] as const)('资产区间 %s 字段存在时使用余额账本计算', async field => {
     getBusinessSummary.mockResolvedValue({ ...response, ledger: {
-      ...response.ledger, range_consumption_estimate: null, [field]: 1300
+      ...response.ledger, range_status: field === 'range_consumption' ? 'available' : 'inexact_boundary', range_consumption_estimate: null, [field]: 1300
     }, range: { ...response.range, upstream_cost: 1300 } })
     const wrapper = await mountRangeView()
-    expect(wrapper.get('[data-test="upstream-total-consumption"]').text()).toBe('¥574.31')
-    expect(wrapper.get('[data-test="total-profit"]').text()).toBe('¥-554.31')
+    expect(wrapper.get('[data-test="upstream-total-consumption"]').text()).toBe('¥1,300.00')
+    expect(wrapper.get('[data-test="total-profit"]').text()).toBe('¥-1,280.00')
   })
 
   it('超额消费没有历史期末余额时不借用当前余额、不把缺失补零', async () => {
     getBusinessSummary.mockResolvedValue({ ...response, ledger: {
-      ...response.ledger, closing_balance: null, range_consumption_estimate: 1300
+      ...response.ledger, closing_balance: null, range_consumption_estimate: 1300, range_status: 'missing_boundary'
     }, range: { ...response.range, upstream_cost: 1300 } })
     const wrapper = await mountRangeView()
     expect(wrapper.get('[data-test="upstream-total-consumption"]').text()).toBe('--')
     expect(wrapper.get('[data-test="total-profit"]').text()).toBe('--')
-    expect(wrapper.get('[data-test="ledger-status"]').text()).toBe('admin.businessHistory.rechargeBalanceFallbackMissing')
+    expect(wrapper.get('[data-test="ledger-status"]').text()).toBe('admin.businessHistory.ledgerMissingBoundary')
   })
 
-  it('超额消费的期末余额为零时正常使用差额公式', async () => {
+  it('期末余额为零时保留账本已计算出的区间消费', async () => {
     getBusinessSummary.mockResolvedValue({ ...response, ledger: {
       ...response.ledger, closing_balance: 0, range_consumption_estimate: 1300
     }, range: { ...response.range, upstream_cost: 1300 } })
     const wrapper = await mountRangeView()
-    expect(wrapper.get('[data-test="upstream-total-consumption"]').text()).toBe('¥1,234.56')
-    expect(wrapper.get('[data-test="total-profit"]').text()).toBe('¥-1,214.56')
+    expect(wrapper.get('[data-test="upstream-total-consumption"]').text()).toBe('¥1,300.00')
+    expect(wrapper.get('[data-test="total-profit"]').text()).toBe('¥-1,280.00')
   })
 
-  it('消费等于充值时保留原算法；切换日期后清除之前的差额兜底', async () => {
+  it('余额账本消费不受请求成本或区间充值大小影响', async () => {
     getBusinessSummary.mockResolvedValue({ ...response, ledger: { ...response.ledger, range_consumption_estimate: 1300 }, range: { ...response.range, upstream_cost: 1300 } })
     const wrapper = await mountRangeView()
-    expect(wrapper.get('[data-test="upstream-total-consumption"]').text()).toBe('¥574.31')
+    expect(wrapper.get('[data-test="upstream-total-consumption"]').text()).toBe('¥1,300.00')
     getBusinessSummary.mockResolvedValue({ ...response, ledger: {
       ...response.ledger, range_consumption_estimate: 1234.56, range_profit_estimate: -1214.56
     }, range: { ...response.range, upstream_cost: 1234.56 } })
     await applyDates(wrapper, '2026-08-01', '2026-08-10')
     expect(wrapper.get('[data-test="upstream-total-consumption"]').text()).toBe('¥1,234.56')
     expect(wrapper.get('[data-test="total-profit"]').text()).toBe('¥-1,214.56')
-    expect(wrapper.get('[data-test="ledger-status"]').text()).toBe('admin.businessHistory.requestCostNotice')
+    expect(wrapper.get('[data-test="ledger-status"]').text()).toBe('admin.businessHistory.ledgerInexactBoundary')
   })
 
   it('收益趋势同图展示全部账号与排除 admin 两条线', async () => {
@@ -597,9 +597,9 @@ describe('BusinessHistoryView', () => {
     const datasets = (chart.props('data') as any).datasets
     expect(datasets).toHaveLength(2)
     expect(datasets[0].label).toBe('admin.businessHistory.profitLegendAll')
-    expect(datasets[0].data).toEqual([5, 7])
+    expect(datasets[0].data).toEqual([null, 500])
     expect(datasets[1].label).toBe('admin.businessHistory.profitLegendExcludingAdmin')
-    expect(datasets[1].data).toEqual([4, 7])
+    expect(datasets[1].data).toEqual([null, null])
     expect((chart.props('options') as any).plugins.legend.display).toBe(true)
   })
 
@@ -617,15 +617,15 @@ describe('BusinessHistoryView', () => {
     expect(wrapper.get('[data-test="recharge-difference"]').text()).toBe('¥0.00')
   })
 
-  it('站点范围变化时明确标记请求估算兜底', async () => {
+  it('站点范围变化时不以请求成本估算代替资产账本', async () => {
     getBusinessSummary.mockResolvedValue({ ...response, ledger: {
       ...response.ledger, range_status: 'site_scope_changed', range_consumption_estimate: null, range_profit_estimate: null
     } })
     const wrapper = await mountRangeView()
     await flushPromises()
-    expect(wrapper.get('[data-test="upstream-total-consumption"]').text()).toBe('¥8.00')
-    expect(wrapper.get('[data-test="total-profit"]').text()).toBe('¥12.00')
-    expect(wrapper.get('[data-test="ledger-status"]').text()).toBe('admin.businessHistory.requestCostNotice')
+    expect(wrapper.get('[data-test="upstream-total-consumption"]').text()).toBe('--')
+    expect(wrapper.get('[data-test="total-profit"]').text()).toBe('--')
+    expect(wrapper.get('[data-test="ledger-status"]').text()).toBe('admin.businessHistory.ledgerScopeChanged')
   })
 
   it('查询失败后保留上次成功区间，不把旧数字标成新日期', async () => {

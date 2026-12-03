@@ -48,7 +48,7 @@ export default {
     records: 'records',
     recordsTitle: 'Recharge records',
     timeRange: 'Time range',
-    customDate: 'Choose date',
+    invalidTimeRange: 'Select a valid date range. The end must not be before the start.',
     dimension: 'View dimension',
     byTime: 'By time',
     bySite: 'By site',
@@ -58,9 +58,6 @@ export default {
     noRecords: 'No recharge records in this time range',
     unassignedSite: 'Unassigned site',
     ranges: {
-      '24h': '24 hours',
-      today: 'Today',
-      yesterday: 'Yesterday',
       all: 'All'
     }
   }

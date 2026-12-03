@@ -361,7 +361,7 @@ func (r *redeemCodeRepository) ListByUser(ctx context.Context, userID int64, lim
 // Supports optional type filter (e.g. "balance", "admin_balance", "concurrency", "admin_concurrency", "subscription").
 func (r *redeemCodeRepository) ListByUserPaginated(ctx context.Context, userID int64, params pagination.PaginationParams, codeType string) ([]service.RedeemCode, *pagination.PaginationResult, error) {
 	q := r.client.RedeemCode.Query().
-		Where(redeemcode.UsedByEQ(userID))
+		Where(redeemcode.UsedByEQ(userID), excludeBusinessCreditGrants)
 
 	// Optional type filter
 	if codeType != "" {
@@ -396,6 +396,7 @@ func (r *redeemCodeRepository) SumPositiveBalanceByUser(ctx context.Context, use
 			redeemcode.UsedByEQ(userID),
 			redeemcode.ValueGT(0),
 			redeemcode.TypeIn("balance", "admin_balance"),
+			excludeBusinessCreditGrants,
 		).
 		Aggregate(dbent.As(dbent.Sum(redeemcode.FieldValue), "sum")).
 		Scan(ctx, &result)
@@ -406,6 +407,12 @@ func (r *redeemCodeRepository) SumPositiveBalanceByUser(ctx context.Context, use
 		return 0, nil
 	}
 	return result[0].Sum, nil
+}
+
+// 审计保留原始凭证，但用户侧充值明细及累计额不把授信当成到账。
+func excludeBusinessCreditGrants(s *entsql.Selector) {
+	grants := entsql.Dialect(s.Dialect()).Select("entry_id").From(entsql.Table("dashboard_business_credit_grants"))
+	s.Where(entsql.NotIn(s.C(redeemcode.FieldID), grants))
 }
 
 func redeemCodeEntityToService(m *dbent.RedeemCode) *service.RedeemCode {

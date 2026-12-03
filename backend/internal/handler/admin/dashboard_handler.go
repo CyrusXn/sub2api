@@ -230,6 +230,7 @@ func (h *DashboardHandler) GetBusinessSummary(c *gin.Context) {
 		response.InternalError(c, "读取历史经营汇总失败")
 		return
 	}
+	summary.WithdrawalSyncStatus = h.aggregationService.BusinessWithdrawalStatus(c.Request.Context())
 	response.Success(c, summary)
 }
 
@@ -832,4 +833,21 @@ func (h *DashboardHandler) GetUserBreakdown(c *gin.Context) {
 		"start_date": startTime.Format("2006-01-02"),
 		"end_date":   endTime.Add(-24 * time.Hour).Format("2006-01-02"),
 	})
+}
+
+func (h *DashboardHandler) ListBusinessUserEntries(c *gin.Context) {
+	kind := c.Query("kind")
+	page, err := strconv.Atoi(c.DefaultQuery("page", "1"))
+	if err != nil || page < 1 || page > 100000 || (kind != "balance" && kind != "recharge") {
+		response.BadRequest(c, "无效的经营明细类型或页码")
+		return
+	}
+	start, end := parseTimeRangeInTimezone(c, timezone.Name())
+	const pageSize = 50
+	result, err := h.dashboardService.ListBusinessUserEntries(c.Request.Context(), start, end, kind == "balance", pageSize, (page-1)*pageSize)
+	if err != nil {
+		response.InternalError(c, "读取经营用户明细失败")
+		return
+	}
+	response.Success(c, result)
 }

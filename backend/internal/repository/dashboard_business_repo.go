@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/pkg/timezone"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 )
 
@@ -40,7 +41,7 @@ func (r *dashboardAggregationRepository) GetDashboardBusinessSummary(ctx context
 	query := `
 		SELECT
 			COALESCE((SELECT SUM(amount) FROM balance_center_recharge_events WHERE review_status='confirmed'), 0),
-			COALESCE((SELECT SUM(balance) FROM users WHERE deleted_at IS NULL AND LOWER(TRIM(COALESCE(email, ''))) <> 'admin@example.com'), 0),
+			COALESCE((SELECT SUM(balance) FROM dashboard_business_user_balances), 0),
 			COALESCE((
 				SELECT SUM(site_balance)
 				FROM (
@@ -58,7 +59,7 @@ func (r *dashboardAggregationRepository) GetDashboardBusinessSummary(ctx context
 					GROUP BY 1
 				) upstream_site_balances
 			), 0),
-			COALESCE(SUM(recharge_amount), 0),
+			COALESCE((SELECT SUM(amount) FROM dashboard_business_user_recharges), 0),
 			COALESCE(SUM(total_requests), 0),
 			COALESCE(SUM(input_tokens), 0),
 			COALESCE(SUM(output_tokens), 0),
@@ -71,7 +72,7 @@ func (r *dashboardAggregationRepository) GetDashboardBusinessSummary(ctx context
 			COALESCE(SUM(admin_account_cost), 0),
 			COALESCE(SUM(upstream_cost), 0),
 			COALESCE(SUM(admin_upstream_cost), 0),
-			COALESCE(SUM(recharge_amount) FILTER (WHERE bucket_date >= $1::date AND bucket_date < $2::date), 0),
+			COALESCE((SELECT SUM(amount) FROM dashboard_business_user_recharges WHERE occurred_at >= $3::timestamptz AND occurred_at < $4::timestamptz), 0),
 			COALESCE(SUM(total_requests) FILTER (WHERE bucket_date >= $1::date AND bucket_date < $2::date), 0),
 			COALESCE(SUM(input_tokens) FILTER (WHERE bucket_date >= $1::date AND bucket_date < $2::date), 0),
 			COALESCE(SUM(output_tokens) FILTER (WHERE bucket_date >= $1::date AND bucket_date < $2::date), 0),
@@ -185,23 +186,24 @@ func (r *dashboardAggregationRepository) GetDashboardBusinessSummary(ctx context
 	}
 
 	rows, err := r.sql.QueryContext(ctx, `
+		WITH recharge AS (
+			SELECT (occurred_at AT TIME ZONE $5)::date AS bucket_date, SUM(amount) AS amount
+			FROM dashboard_business_user_recharges WHERE occurred_at >= $3 AND occurred_at < $4 GROUP BY 1
+		), daily AS (
+			SELECT * FROM dashboard_business_daily WHERE bucket_date >= $1::date AND bucket_date < $2::date
+		)
 		SELECT
-			bucket_date,
-			recharge_amount,
-			total_requests,
-			input_tokens + output_tokens + cache_creation_tokens + cache_read_tokens AS total_tokens,
-			actual_cost,
-			actual_cost - admin_actual_cost AS actual_cost_excluding_admin,
-			account_cost,
-			account_cost - admin_account_cost AS account_cost_excluding_admin,
-			COALESCE(f.upstream_cost, d.upstream_cost) AS upstream_cost,
-			d.upstream_cost - admin_upstream_cost AS upstream_cost_excluding_admin,
-			f.daily_profit
-		FROM dashboard_business_daily d
+			bucket_date, COALESCE(recharge.amount, 0),
+			COALESCE(d.total_requests, 0),
+			COALESCE(input_tokens + output_tokens + cache_creation_tokens + cache_read_tokens, 0),
+			COALESCE(actual_cost, 0), COALESCE(actual_cost - admin_actual_cost, 0),
+			COALESCE(account_cost, 0), COALESCE(account_cost - admin_account_cost, 0),
+			COALESCE(f.upstream_cost, d.upstream_cost, 0),
+			COALESCE(d.upstream_cost - admin_upstream_cost, 0), f.daily_profit
+		FROM daily d FULL JOIN recharge USING (bucket_date)
 		LEFT JOIN dashboard_business_usage_frozen f USING (bucket_date)
-		WHERE bucket_date >= $1::date AND bucket_date < $2::date
 		ORDER BY bucket_date ASC
-	`, startDate, endDate)
+	`, startDate, endDate, start, end, timezone.Name())
 	if err != nil {
 		return nil, err
 	}

@@ -4,17 +4,20 @@ package repository
 
 import (
 	"context"
+	"database/sql"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/timezone"
+	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/Wei-Shaw/sub2api/migrations"
 	"github.com/stretchr/testify/require"
 )
 
 // 临时表遮蔽同名正式表，所有变更随测试事务回滚。
 const businessRechargeFixtureSQL = `
-CREATE TEMP TABLE users (id bigint PRIMARY KEY, email text, created_at timestamptz DEFAULT '2026-10-31 00:00:00+08');
+CREATE TEMP TABLE users (id bigint PRIMARY KEY, email text, created_at timestamptz DEFAULT '2026-10-31 00:00:00+08', deleted_at timestamptz, username text, balance numeric DEFAULT 0, total_recharged numeric DEFAULT 0);
 CREATE TEMP TABLE accounts (id bigint PRIMARY KEY, rate_multiplier numeric, extra jsonb);
 CREATE TEMP TABLE redeem_codes (id bigint PRIMARY KEY, used_by bigint, used_at timestamptz, status text, type text, value numeric);
 CREATE TEMP TABLE usage_logs (
@@ -136,26 +139,27 @@ func TestBusinessRechargeMigrationAndAggregation(t *testing.T) {
 	require.NoError(t, tx.QueryRowContext(ctx, `SELECT finalized_at IS NOT NULL FROM dashboard_business_daily WHERE bucket_date = '2026-11-01'`).Scan(&finalized))
 	require.True(t, finalized)
 
-	// 普通聚合和迁移必须计算相同的人民币金额；已固化日不能被残余明细覆盖。
+	// 保留旧迁移断言，同时验证新口径不会将特殊账号消费算成充值。
+	installBusinessRechargeTestView(t, ctx, tx)
 	_, err = tx.ExecContext(ctx, `UPDATE dashboard_business_daily SET finalized_at = NULL WHERE bucket_date >= '2026-11-01'`)
 	require.NoError(t, err)
 	repo := newDashboardAggregationRepositoryWithSQL(tx)
 	loc := time.FixedZone("CST", 8*60*60)
 	start := time.Date(2026, 11, 1, 0, 0, 0, 0, loc)
 	require.NoError(t, repo.upsertBusinessDailyAggregates(ctx, start, start.AddDate(0, 0, 2)))
-	assertRecharge("2026-11-01", 60.5)
-	assertRecharge("2026-11-02", 2.5)
+	assertRecharge("2026-11-01", 60)
+	assertRecharge("2026-11-02", 0)
 	_, err = tx.ExecContext(ctx, `UPDATE dashboard_business_daily SET finalized_at = NOW() WHERE bucket_date = '2026-11-01'`)
 	require.NoError(t, err)
 	_, err = tx.ExecContext(ctx, `DELETE FROM usage_logs WHERE id = 1`)
 	require.NoError(t, err)
 	require.NoError(t, repo.upsertBusinessDailyAggregates(ctx, start, start.AddDate(0, 0, 1)))
-	assertRecharge("2026-11-01", 60.5)
+	assertRecharge("2026-11-01", 60)
 	_, err = tx.ExecContext(ctx, string(migration))
 	require.ErrorContains(t, err, "经营历史使用明细不完整")
 }
 
-func TestBusinessRechargeCreditIsExcludedOnceAndLaterRechargeIsCounted(t *testing.T) {
+func TestBusinessRechargePriorDailyCorrectionDoesNotHideRealPayments(t *testing.T) {
 	previousTimezone := timezone.Name()
 	require.NoError(t, timezone.Init("Asia/Shanghai"))
 	t.Cleanup(func() { require.NoError(t, timezone.Init(previousTimezone)) })
@@ -186,11 +190,90 @@ UPDATE dashboard_business_daily SET recharge_amount = 2999 WHERE bucket_date = '
 
 	_, err = tx.ExecContext(ctx, `UPDATE dashboard_business_daily SET finalized_at = NULL WHERE bucket_date >= '2026-11-02'`)
 	require.NoError(t, err)
+	installBusinessRechargeTestView(t, ctx, tx)
 	repo := newDashboardAggregationRepositoryWithSQL(tx)
 	start := time.Date(2026, 11, 2, 0, 0, 0, 0, time.FixedZone("CST", 8*60*60))
 	require.NoError(t, repo.upsertBusinessDailyAggregates(ctx, start, start.AddDate(0, 0, 2)))
 	require.NoError(t, tx.QueryRowContext(ctx, `SELECT recharge_amount FROM dashboard_business_daily WHERE bucket_date='2026-11-02'`).Scan(&initialDayAmount))
-	require.NoError(t, tx.QueryRowContext(ctx, `SELECT recharge_amount FROM dashboard_business_daily WHERE bucket_date='2026-11-03'`).Scan(&laterDayAmount))
-	require.Equal(t, float64(300), initialDayAmount)
-	require.Equal(t, float64(2999), laterDayAmount)
+	// 旧日桶无需改写；新报表按凭证核算，不扩大旧迁移的历史日桶修正。
+	require.NoError(t, tx.QueryRowContext(ctx, `SELECT COALESCE(SUM(amount), 0) FROM dashboard_business_user_recharges WHERE occurred_at >= '2026-11-03 00:00:00+08' AND occurred_at < '2026-11-04 00:00:00+08'`).Scan(&laterDayAmount))
+	require.Equal(t, float64(5000), initialDayAmount)
+	require.Equal(t, float64(2000), laterDayAmount)
+}
+
+func installBusinessRechargeTestView(t *testing.T, ctx context.Context, tx *sql.Tx) {
+	t.Helper()
+	migration, err := migrations.FS.ReadFile("281_business_merchant_withdrawals.sql")
+	require.NoError(t, err)
+	query := strings.ReplaceAll(strings.Replace(string(migration), "CREATE TABLE ", "CREATE TEMP TABLE ", 1), "CREATE VIEW ", "CREATE TEMP VIEW ")
+	_, err = tx.ExecContext(ctx, query)
+	require.NoError(t, err)
+}
+
+func TestBusinessWithdrawalLedgerIsIdempotentAndDoesNotCreditWallet(t *testing.T) {
+	ctx := context.Background()
+	tx, err := integrationDB.BeginTx(ctx, nil)
+	require.NoError(t, err)
+	defer tx.Rollback()
+	_, err = tx.ExecContext(ctx, businessRechargeFixtureSQL+`
+ INSERT INTO users(id,email,balance,total_recharged) VALUES (5,'1002137535@qq.com',4000,5000);
+ UPDATE users SET balance=123,total_recharged=1000 WHERE id=1;
+ UPDATE users SET balance=20,total_recharged=50 WHERE id=2;
+	 INSERT INTO redeem_codes VALUES
+	 (2072,5,'2026-11-08 17:38:54.092677+08','used','admin_balance',4500),
+	 (2074,5,'2026-11-09 09:36:34.205794+08','used','admin_balance',500);`)
+	require.NoError(t, err)
+	installBusinessRechargeTestView(t, ctx, tx)
+	repo := newDashboardAggregationRepositoryWithSQL(tx)
+	loc := time.FixedZone("CST", 8*3600)
+	start := time.Date(2026, 11, 1, 0, 0, 0, 0, loc)
+	entries := []service.BusinessWithdrawal{{ID: 13, Amount: "300.000000", OccurredAt: start.Add(15 * time.Hour)}}
+	for range 2 {
+		require.NoError(t, repo.StoreBusinessWithdrawals(ctx, entries))
+	}
+	recharges, err := repo.ListBusinessUserEntries(ctx, start, start.AddDate(0, 0, 1), false, 50, 0)
+	require.NoError(t, err)
+	require.Equal(t, int64(3), recharges.Count)
+	require.Equal(t, 360.0, recharges.Total)
+	require.Equal(t, "merchant_withdrawal", recharges.Items[0].Source)
+	balances, err := repo.ListBusinessUserEntries(ctx, start, start.AddDate(0, 0, 1), true, 50, 0)
+	require.NoError(t, err)
+	require.Equal(t, int64(2), balances.Count)
+	require.Equal(t, 20.0, balances.Total)
+	var wallet float64
+	require.NoError(t, tx.QueryRowContext(ctx, "SELECT balance FROM users WHERE id=1").Scan(&wallet))
+	require.Equal(t, 123.0, wallet)
+}
+
+func TestBusinessCreditExcludesOnlyTwoVouchers(t *testing.T) {
+	ctx := context.Background()
+	tx, err := integrationDB.BeginTx(ctx, nil)
+	require.NoError(t, err)
+	defer tx.Rollback()
+	_, err = tx.ExecContext(ctx, businessRechargeFixtureSQL+`
+ INSERT INTO users(id,email,balance,total_recharged) VALUES (5,'1002137535@qq.com',4200,0);
+ INSERT INTO redeem_codes VALUES
+ (2070,5,'2026-11-08 17:17:12.383617+08','used','admin_balance',500),
+ (2072,5,'2026-11-08 17:38:54.092677+08','used','admin_balance',4500),
+ (2074,5,'2026-11-09 09:36:34.205794+08','used','admin_balance',500),
+ (2080,5,'2026-11-10 12:00:00+08','used','admin_balance',800);`)
+	require.NoError(t, err)
+	installBusinessRechargeTestView(t, ctx, tx)
+	repo := newDashboardAggregationRepositoryWithSQL(tx)
+	start := time.Date(2026, 11, 7, 0, 0, 0, 0, time.UTC)
+	end := start.AddDate(0, 0, 7)
+	entries, err := repo.ListBusinessUserEntries(ctx, start, end, false, 50, 0)
+	require.NoError(t, err)
+	require.Equal(t, 1300.0, entries.Total)
+	require.Len(t, entries.Items, 2)
+	require.EqualValues(t, 2080, entries.Items[0].ID)
+	require.EqualValues(t, 2070, entries.Items[1].ID)
+	for _, tt := range []struct{ wallet, want float64 }{{4200, 0}, {5000, 0}, {5800, 800}} {
+		_, err := tx.ExecContext(ctx, `UPDATE users SET balance=$1 WHERE id=5`, tt.wallet)
+		require.NoError(t, err)
+		balances, err := repo.ListBusinessUserEntries(ctx, start, end, true, 50, 0)
+		require.NoError(t, err)
+		require.Equal(t, tt.want, balances.Total)
+		require.Len(t, balances.Items, 1)
+	}
 }

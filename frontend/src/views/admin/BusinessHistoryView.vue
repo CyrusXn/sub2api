@@ -21,7 +21,11 @@
         {{ t('admin.businessHistory.loadFailed') }}
       </p>
 
-      <!-- 完整历史使用总充值减当前账号余额，历史区间保留原算法。 -->
+      <p v-if="withdrawalSyncMessage" role="status" data-test="withdrawal-sync-message" class="rounded border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900 dark:border-amber-900/50 dark:bg-amber-950/30 dark:text-amber-200">
+        {{ withdrawalSyncMessage }}
+      </p>
+
+      <!-- 经营历史消费和收益统一使用余额账本口径。 -->
       <section class="card space-y-3 p-5 text-sm">
         <p class="font-medium text-gray-900 dark:text-white">{{ t('admin.businessHistory.ledgerDescription') }}</p>
         <p data-test="applied-range">{{ queriedRange ? `${queriedRange.start_date} ～ ${queriedRange.end_date}` : t('admin.businessHistory.allDates') }}</p>
@@ -82,14 +86,14 @@
                 <Icon name="creditCard" size="sm" class="shrink-0 text-emerald-600 dark:text-emerald-400" />
                 <p class="truncate text-sm font-medium text-gray-500 dark:text-gray-400">{{ t('admin.businessHistory.userTotalRecharge') }}</p>
               </div>
-              <p data-test="user-total-recharge" class="mt-2 text-xl font-bold text-emerald-600 dark:text-emerald-400">{{ formatMoney(userRechargeAmount) }}</p>
+              <button type="button" data-test="user-total-recharge" class="mt-2 text-xl font-bold text-emerald-600 hover:underline dark:text-emerald-400" @click="openDetails('user-recharge')">{{ formatMoney(userRechargeAmount) }}</button>
             </div>
             <div class="min-w-0 border-l border-gray-200 pl-4 dark:border-dark-700">
               <div class="flex items-center gap-2">
                 <Icon name="dollar" size="sm" class="shrink-0 text-teal-600 dark:text-teal-400" />
                 <p class="truncate text-sm font-medium text-gray-500 dark:text-gray-400">{{ t('admin.businessHistory.userBalanceTotal') }}</p>
               </div>
-              <p data-test="user-balance-total" class="mt-2 text-xl font-bold text-teal-600 dark:text-teal-400">{{ formatMoney(userBalanceTotal) }}</p>
+              <button type="button" data-test="user-balance-total" class="mt-2 text-xl font-bold text-teal-600 hover:underline dark:text-teal-400" @click="openDetails('user-balance')">{{ formatMoney(userBalanceTotal) }}</button>
               <p data-test="user-balance-snapshot-hint" class="mt-1 truncate text-xs text-gray-500 dark:text-gray-400">{{ balanceSnapshotHint }}</p>
             </div>
           </div>
@@ -132,8 +136,7 @@
             <div class="min-w-0 flex-1">
               <p class="text-sm font-medium text-gray-500 dark:text-gray-400">{{ t(`admin.businessHistory.${usesLifetimeConsumption ? 'lifetimeUpstreamConsumption' : 'upstreamTotalConsumption'}`) }}</p>
               <p data-test="upstream-total-consumption" class="mt-1 text-2xl font-bold text-orange-600 dark:text-orange-400">{{ formatMoney(upstreamTotalConsumption) }}</p>
-              <p class="mt-2 text-xs text-gray-500 dark:text-gray-400">{{ usesRechargeBalanceFallback ? rechargeBalanceFallbackHint : t(`admin.businessHistory.${usesLifetimeConsumption ? 'lifetimeConsumptionFormula' : usesRequestEstimate ? 'requestCostNotice' : 'upstreamTotalConsumptionFormula'}`) }}</p>
-              <p class="mt-2 text-xs text-gray-500 dark:text-gray-400">{{ t('admin.businessHistory.requestCostReference') }} {{ formatMoney(totals?.upstream_cost) }}</p>
+              <p class="mt-2 text-xs text-gray-500 dark:text-gray-400">{{ t(`admin.businessHistory.${usesLifetimeConsumption ? 'lifetimeConsumptionFormula' : 'upstreamTotalConsumptionFormula'}`) }}</p>
             </div>
           </div>
         </article>
@@ -146,13 +149,12 @@
               <p data-test="total-profit" class="mt-1 flex flex-wrap items-baseline gap-2 text-2xl font-bold text-gray-900 dark:text-white">
                 <span>{{ formatMoney(totalProfitAllAccounts) }}</span>
               </p>
-              <p class="mt-2 text-xs text-gray-500 dark:text-gray-400">{{ usesRechargeBalanceFallback ? rechargeBalanceFallbackHint : t(`admin.businessHistory.${usesLifetimeConsumption ? 'lifetimeProfitFormula' : usesRequestEstimate ? 'requestCostNotice' : 'totalProfitFormula'}`) }}</p>
+              <p class="mt-2 text-xs text-gray-500 dark:text-gray-400">{{ t(`admin.businessHistory.${usesLifetimeConsumption ? 'lifetimeProfitFormula' : 'totalProfitFormula'}`) }}</p>
               <div class="mt-3 border-t border-gray-100 pt-3 dark:border-dark-700">
                 <p class="text-sm text-gray-500 dark:text-gray-400">{{ t(`admin.businessHistory.${allDates ? 'lifetimeRechargeDifference' : 'rechargeDifference'}`) }}</p>
                 <p data-test="recharge-difference" class="mt-1 text-xl font-bold" :class="rechargeDifference == null ? '' : profitClass(rechargeDifference)">{{ formatMoney(rechargeDifference) }}</p>
                 <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">{{ t(`admin.businessHistory.${allDates ? 'lifetimeRechargeDifferenceDescription' : 'rechargeDifferenceDescription'}`) }}</p>
               </div>
-              <p class="mt-2 text-xs text-gray-500 dark:text-gray-400">{{ t('admin.businessHistory.requestProfitReference') }} {{ formatMoney(requestProfitAllAccounts) }} / {{ formatMoney(totalProfitUsers) }}</p>
             </div>
           </div>
         </button>
@@ -219,8 +221,8 @@
                 <td class="px-3 py-3 text-right text-emerald-600">{{ formatMoney(dailyTotals.actual_cost_excluding_admin) }}</td>
                 <td class="px-3 py-3 text-right text-red-600">{{ formatMoney(dailyTotals.upstream_cost) }}</td>
                 <td class="px-3 py-3 text-right text-red-600">{{ formatMoney(dailyTotals.upstream_cost_excluding_admin) }}</td>
-                <td class="px-3 py-3 text-right" :class="profitClass(dailyTotals.profit)">{{ formatMoney(dailyTotals.profit) }}</td>
-                <td class="px-3 py-3 text-right" :class="profitClass(dailyTotals.profit_users)">{{ formatMoney(dailyTotals.profit_users) }}</td>
+                <td class="px-3 py-3 text-right" :class="profitClass(sumDailyProfit(false))">{{ formatMoney(sumDailyProfit(false)) }}</td>
+                <td class="px-3 py-3 text-right" :class="profitClass(sumDailyProfit(true))">{{ formatMoney(sumDailyProfit(true)) }}</td>
                 <td class="px-3 py-3 text-right" data-test="history-total-cumulative">{{ formatMoney(profitByDate.get(formatDate(dailyDescending[0].bucket_date))?.cumulative_profit) }}</td>
                 <td class="px-3 py-3 text-right">{{ formatMoney(dailyTotals.recharge_amount) }}</td>
               </tr>
@@ -264,6 +266,24 @@
         </details>
         <p v-if="!rechargeDetails?.sites.length" class="p-4 text-center text-gray-500">{{ t('admin.businessHistory.noData') }}</p>
       </template>
+      <template v-else-if="detailKind === 'user-recharge' || detailKind === 'user-balance'">
+        <p class="mb-4 font-semibold">{{ t('admin.businessHistory.total') }}：{{ formatMoney(userEntries?.total) }}</p>
+        <ul class="divide-y dark:divide-dark-700">
+          <li v-for="entry in userEntries?.items" :key="`${entry.source}-${entry.id}`" data-test="user-entry-row" class="flex flex-wrap justify-between gap-2 py-3 text-sm">
+            <div>
+              <span>{{ entry.username ? `${entry.username} (${entry.email})` : entry.email || '—' }}</span>
+              <p v-if="entry.occurred_at" class="text-gray-500">{{ formatTimestamp(entry.occurred_at) }} · {{ t(`admin.businessHistory.${entry.source === 'merchant_withdrawal' ? 'merchantWithdrawal' : 'recharge'}`) }}</p>
+            </div>
+            <strong class="tabular-nums">{{ formatMoney(entry.amount) }}</strong>
+          </li>
+        </ul>
+        <p v-if="!userEntries?.items.length" class="p-4 text-center text-gray-500">{{ t('admin.businessHistory.noData') }}</p>
+        <div v-if="userEntries && userEntries.count > 50" class="mt-4 flex items-center justify-end gap-3">
+          <button type="button" class="btn btn-secondary" :disabled="userEntriesPage <= 1" @click="openDetails(detailKind, userEntriesPage - 1)">{{ t('admin.businessHistory.previousPage') }}</button>
+          <span>{{ userEntriesPage }} / {{ Math.ceil(userEntries.count / 50) }}</span>
+          <button type="button" class="btn btn-secondary" :disabled="userEntriesPage * 50 >= userEntries.count" @click="openDetails(detailKind, userEntriesPage + 1)">{{ t('admin.businessHistory.nextPage') }}</button>
+        </div>
+      </template>
       <template v-else-if="detailKind === 'profit'">
         <p class="mb-4 text-sm text-gray-500">{{ t('admin.businessHistory.cumulativeNotice') }}</p>
         <div class="overflow-x-auto">
@@ -293,7 +313,7 @@ import {
 } from 'chart.js'
 import { Line } from 'vue-chartjs'
 import { adminAPI } from '@/api/admin'
-import type { DashboardBusinessDailyPoint, DashboardBusinessProfitPoint, DashboardBusinessSummary } from '@/api/admin/dashboard'
+import type { BusinessUserEntries, DashboardBusinessDailyPoint, DashboardBusinessProfitPoint, DashboardBusinessSummary } from '@/api/admin/dashboard'
 import type { BusinessBalanceRefresh } from '@/api/admin/accounts'
 import { balanceCenterAPI, type BalanceCenterRechargeSummary } from '@/api/admin/balanceCenter'
 import BaseDialog from '@/components/common/BaseDialog.vue'
@@ -315,23 +335,17 @@ const businessToday = ref(defaultRange.end_date)
 const startDate = ref(defaultRange.start_date)
 const endDate = ref(defaultRange.end_date)
 const summary = ref<DashboardBusinessSummary | null>(null)
+const withdrawalSyncMessage = computed(() => {
+  const status = summary.value?.withdrawal_sync_status
+  return status && status !== 'ok' ? t(`admin.businessHistory.withdrawalSync.${status}`) : ''
+})
 const queriedRange = ref<{ start_date: string; end_date: string } | null>({ ...defaultRange })
 const loading = ref(false)
 const allDates = computed(() => queriedRange.value == null)
-// 仅经营历史展示排除 11 月 8 日这笔授信充值；不改交易记录、账户余额或共享汇总接口。
-const businessHistoryRechargeExclusion = { bucketDate: '2026-11-08', amount: 5000 } as const
 // 早于建站起点且覆盖至今才是完整历史，提前结束的历史区间不能混入当前余额。
 const usesLifetimeConsumption = computed(() => allDates.value || (queriedRange.value!.start_date <= defaultRange.start_date && queriedRange.value!.end_date >= businessToday.value))
 const totals = computed(() => allDates.value ? summary.value?.lifetime : summary.value?.range)
-const userRechargeAmount = computed(() => {
-  const amount = totals.value?.recharge_amount
-  if (amount == null) return amount
-  const rangeIncludesExcludedRecharge = !queriedRange.value || (
-    queriedRange.value.start_date <= businessHistoryRechargeExclusion.bucketDate &&
-    queriedRange.value.end_date >= businessHistoryRechargeExclusion.bucketDate
-  )
-  return Math.max(0, amount - (rangeIncludesExcludedRecharge ? businessHistoryRechargeExclusion.amount : 0))
-})
+const userRechargeAmount = computed(() => totals.value?.recharge_amount)
 const upstreamRechargeTotal = computed(() => usesLifetimeConsumption.value ? summary.value?.upstream_recharge_total : summary.value?.range_upstream_recharge_total)
 const readOnlyPreview = import.meta.env.VITE_READ_ONLY_PREVIEW === 'true'
 const balances = ref<BusinessBalanceRefresh | null>(null)
@@ -341,62 +355,40 @@ const upstreamBalanceTotal = computed(() => balances.value?.total_balance)
 // 完整历史与总余额卡片使用同一批账号余额；历史区间仍只取期末资产快照。
 const ledgerBalance = computed(() => usesLifetimeConsumption.value ? upstreamBalanceTotal.value : summary.value?.ledger?.closing_balance)
 // 用户余额卡始终展示当前总余额，历史区间余额仅保留在历史明细中。
-const userBalanceTotal = computed(() => {
-  const amount = summary.value?.user_balance_total
-  if (amount == null) return amount
-  const creditIncluded = !queriedRange.value || (
-    queriedRange.value.start_date <= businessHistoryRechargeExclusion.bucketDate &&
-    queriedRange.value.end_date >= businessHistoryRechargeExclusion.bucketDate
-  )
-  return amount - (creditIncluded ? businessHistoryRechargeExclusion.amount : 0)
-})
+const userBalanceTotal = computed(() => summary.value?.user_balance_total)
 const loadError = ref(false)
 const trendMetric = ref<TrendMetric>('requests')
 const trendMetrics: TrendMetric[] = ['requests', 'tokens', 'consumption', 'profit']
 const selectedMetricClass = 'bg-gray-900 text-white dark:bg-gray-100 dark:text-gray-900'
 const normalMetricClass = 'text-gray-500 hover:bg-gray-50 hover:text-gray-800 dark:text-gray-400 dark:hover:bg-dark-700 dark:hover:text-gray-200'
 
-const daily = computed(() => [...(summary.value?.daily ?? [])]
-  .map(point => formatDate(point.bucket_date) === businessHistoryRechargeExclusion.bucketDate
-    ? { ...point, recharge_amount: Math.max(0, point.recharge_amount - businessHistoryRechargeExclusion.amount) }
-    : point)
-  .sort((a, b) => a.bucket_date.localeCompare(b.bucket_date)))
+const daily = computed(() => [...(summary.value?.daily ?? [])].sort((a, b) => a.bucket_date.localeCompare(b.bucket_date)))
 const dailyDescending = computed(() => [...daily.value].reverse())
-const allDaily = ref<DashboardBusinessDailyPoint[]>([])
-const profitHistory = computed(() => {
-  const requests = new Map(allDaily.value.map(point => [formatDate(point.bucket_date), point]))
-  for (const point of daily.value) requests.set(formatDate(point.bucket_date), point)
-  const ordered = [...requests.entries()].sort(([a], [b]) => a.localeCompare(b))
-  return [...(summary.value?.profit_history ?? [])].map(point => {
-    // 完整历史的当天累计与卡片一致，已保存的历史快照及日期区间算法不变。
-    const today = new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Shanghai' })
-    if (usesLifetimeConsumption.value && point.bucket_date === today) point = { ...point, cumulative_profit: totalProfitAllAccounts.value }
-    const request = requests.get(point.bucket_date)
-    if (point.daily_profit != null && point.cumulative_profit != null) return point
-    return {
-      ...point,
-      daily_profit: point.daily_profit ?? (request ? request.profit_estimate ?? request.actual_cost - request.upstream_cost : null),
-      cumulative_profit: usesLifetimeConsumption.value && point.bucket_date === today ? totalProfitAllAccounts.value : point.cumulative_profit ?? (allDaily.value.length ? ordered.filter(([date]) => date <= point.bucket_date).reduce((total, [, row]) => total + (row.profit_estimate ?? row.actual_cost - row.upstream_cost), 0) : null),
-      status: 'usage_estimate' as const
-    }
-  })
+const profitHistory = computed(() => [...(summary.value?.profit_history ?? [])]
+  .map(point => ({
+    ...point,
+    daily_profit: point.status === 'usage_estimate' ? null : point.daily_profit,
+    cumulative_profit: usesLifetimeConsumption.value && point.bucket_date === businessToday.value
+      ? totalProfitAllAccounts.value : point.status === 'usage_estimate' ? null : point.cumulative_profit
+  }))
   .filter(point => !queriedRange.value || (point.bucket_date >= queriedRange.value.start_date && point.bucket_date <= queriedRange.value.end_date))
-  .sort((a, b) => b.bucket_date.localeCompare(a.bucket_date))
-})
+  .sort((a, b) => b.bucket_date.localeCompare(a.bucket_date)))
 const profitByDate = computed(() => new Map(profitHistory.value.map(point => [point.bucket_date, point])))
-type DetailKind = 'balance' | 'recharge' | 'profit'
+type DetailKind = 'balance' | 'recharge' | 'profit' | 'user-recharge' | 'user-balance'
 const detailKind = ref<DetailKind | null>(null)
 const detailsLoading = ref(false)
 const detailsError = ref(false)
 const rechargeDetails = ref<BalanceCenterRechargeSummary | null>(null)
-const detailTitle = computed(() => t(`admin.businessHistory.${detailKind.value === 'balance' ? 'balanceDetails' : detailKind.value === 'recharge' ? 'rechargeDetails' : 'profitDetails'}`))
+const userEntries = ref<BusinessUserEntries | null>(null)
+const userEntriesPage = ref(1)
+const detailTitle = computed(() => t(`admin.businessHistory.${detailKind.value === 'balance' ? 'balanceDetails' : detailKind.value === 'recharge' ? 'rechargeDetails' : detailKind.value === 'user-recharge' ? 'userRechargeDetails' : detailKind.value === 'user-balance' ? 'userBalanceDetails' : 'profitDetails'}`))
 let detailsRequest = 0
 
-async function openDetails(kind: DetailKind) {
+async function openDetails(kind: DetailKind, page = 1) {
   const request = ++detailsRequest
   detailKind.value = kind
   detailsError.value = false
-  detailsLoading.value = kind === 'recharge'
+  detailsLoading.value = kind === 'recharge' || kind === 'user-recharge' || kind === 'user-balance'
   try {
     if (kind === 'recharge') {
       // 余额中心结束时间为闭区间，保留 PostgreSQL 微秒精度以免漏掉日末记录。
@@ -405,6 +397,10 @@ async function openDetails(kind: DetailKind) {
         end_time: `${queriedRange.value.end_date}T23:59:59.999999+08:00`
       } : {})
       if (request === detailsRequest) rechargeDetails.value = recharges
+    } else if (kind === 'user-recharge' || kind === 'user-balance') {
+      userEntriesPage.value = page
+      const entries = await adminAPI.dashboard.getBusinessUserEntries(kind === 'user-balance' ? 'balance' : 'recharge', page, queriedRange.value ?? undefined)
+      if (request === detailsRequest) userEntries.value = entries
     }
   } catch {
     if (request === detailsRequest) detailsError.value = true
@@ -418,32 +414,33 @@ function formatTimestamp(value: string): string {
 }
 
 function profitSnapshotHint(point?: DashboardBusinessProfitPoint): string {
-  if (point?.status === 'usage_estimate') return t('admin.businessHistory.frozenUsageEstimate')
+  if (point?.status === 'usage_estimate') return t('admin.businessHistory.missingProfitSnapshot')
   if (!point || point.status === 'missing_snapshot') return t('admin.businessHistory.missingProfitSnapshot')
   return point.status === 'current' ? t('admin.businessHistory.asOfNow') : t('admin.businessHistory.snapshotTime', { time: point.captured_at ? formatTimestamp(point.captured_at) : '--' })
 }
 // 真正的日期区间继续共用请求结算上游成本，完整历史另用总充值减当前账号余额。
-const usesRequestEstimate = computed(() => !usesLifetimeConsumption.value && summary.value != null)
-const rangeUpstreamConsumption = computed(() => totals.value?.upstream_cost ?? daily.value.reduce((total, point) => total + point.upstream_cost, 0))
-// 仅请求成本超出所选区间充值时切换用户指定的差额口径；资产快照估值不参与这个判断。
-const usesRechargeBalanceFallback = computed(() => !usesLifetimeConsumption.value && upstreamRechargeTotal.value != null && rangeUpstreamConsumption.value > upstreamRechargeTotal.value)
-const rechargeBalanceFallbackHint = computed(() => t(`admin.businessHistory.${ledgerBalance.value == null ? 'rechargeBalanceFallbackMissing' : 'rechargeBalanceFallbackNotice'}`))
+// 区间消费只读资产账本：精确边界优先，日内快照估值次之；缺边界时保持空值。
+const rangeLedgerConsumption = computed(() => {
+  const ledger = summary.value?.ledger
+  if (ledger?.range_status === 'available') return ledger.range_consumption
+  if (ledger?.range_status === 'inexact_boundary') return ledger.range_consumption_estimate
+  return null
+})
 const upstreamTotalConsumption = computed(() => {
   if (!summary.value) return null
-  if (usesLifetimeConsumption.value || usesRechargeBalanceFallback.value) return ledgerBalance.value == null || upstreamRechargeTotal.value == null ? null : upstreamRechargeTotal.value - ledgerBalance.value
-  return rangeUpstreamConsumption.value
+  if (usesLifetimeConsumption.value) return ledgerBalance.value == null || upstreamRechargeTotal.value == null ? null : upstreamRechargeTotal.value - ledgerBalance.value
+  return rangeLedgerConsumption.value
 })
 const totalProfitAllAccounts = computed(() => {
   if (!summary.value) return null
-  if (usesLifetimeConsumption.value || usesRechargeBalanceFallback.value) return upstreamTotalConsumption.value == null ? null : (usesLifetimeConsumption.value ? summary.value.lifetime.actual_cost : totals.value!.actual_cost) - upstreamTotalConsumption.value
-  return totals.value!.actual_cost - rangeUpstreamConsumption.value
+  if (upstreamTotalConsumption.value == null) return null
+  const siteConsumption = usesLifetimeConsumption.value ? summary.value.lifetime.actual_cost : totals.value!.actual_cost
+  return siteConsumption - upstreamTotalConsumption.value
 })
 const rechargeDifference = computed(() => summary.value
   ? (userRechargeAmount.value ?? 0) - (upstreamRechargeTotal.value ?? 0) : null)
 const ledgerStatusHint = computed(() => {
   if (usesLifetimeConsumption.value) return t('admin.businessHistory.lifetimeConsumptionFormula')
-  if (usesRechargeBalanceFallback.value) return rechargeBalanceFallbackHint.value
-  if (usesRequestEstimate.value) return t('admin.businessHistory.requestCostNotice')
   const ledger = summary.value?.ledger
   if (!ledger || ledger.range_status === 'missing_boundary') return t('admin.businessHistory.ledgerMissingBoundary')
   if (ledger.range_status === 'site_scope_changed') return t('admin.businessHistory.ledgerScopeChanged')
@@ -458,14 +455,6 @@ const upstreamBalanceSnapshotHint = computed(() => {
   return t(`admin.businessHistory.${balances.value.preview_only ? 'balancePreviewSnapshot' : 'balanceRefreshedAt'}`, { time: formatTimestamp(balances.value.refreshed_at) })
 })
 // 请求估算无法精确分摊实账成本，只在参考文案下保留两个旧口径。
-const requestProfitAllAccounts = computed(() => {
-  if (!summary.value) return null
-  return (totals.value?.actual_cost ?? 0) - (totals.value?.upstream_cost ?? 0)
-})
-const totalProfitUsers = computed(() => {
-  if (!summary.value) return null
-  return (totals.value?.actual_cost_excluding_admin ?? 0) - (totals.value?.upstream_cost_excluding_admin ?? 0)
-})
 // 余额快照按日采集，所选结束日可能未采集到，此时提示“暂无快照”而不是展示误导性的零余额。
 const balanceSnapshotHint = computed(() => {
   if (!summary.value) return ''
@@ -483,10 +472,20 @@ const METRIC_COLORS: Record<TrendMetric, string> = {
 
 // 每日收益 = 当日消费 - 当日上游计价成本，可能为负数，所以趋势图不强制从 0 起。
 // 抽成单一函数：每日明细表格、趋势主线和排除 admin 副线共用同一口径，避免三处算法漂移。
-function dailyProfit(point: DashboardBusinessDailyPoint, excludingAdmin: boolean): number {
-  return excludingAdmin
-    ? point.actual_cost_excluding_admin - point.upstream_cost_excluding_admin
-    : point.profit_estimate ?? point.actual_cost - point.upstream_cost
+function dailyProfit(point: DashboardBusinessDailyPoint, excludingAdmin: boolean): number | null {
+  const profit = profitByDate.value.get(formatDate(point.bucket_date))?.daily_profit ?? null
+  if (excludingAdmin && point.actual_cost !== point.actual_cost_excluding_admin) return null
+  return profit
+}
+
+function sumDailyProfit(excludingAdmin: boolean): number | null {
+  let sum = 0
+  for (const point of daily.value) {
+    const profit = dailyProfit(point, excludingAdmin)
+    if (profit == null) return null
+    sum += profit
+  }
+  return sum
 }
 
 const dailyTotals = computed(() => daily.value.reduce((total, point) => ({
@@ -496,17 +495,16 @@ const dailyTotals = computed(() => daily.value.reduce((total, point) => ({
   actual_cost_excluding_admin: total.actual_cost_excluding_admin + point.actual_cost_excluding_admin,
   upstream_cost: total.upstream_cost + point.upstream_cost,
   upstream_cost_excluding_admin: total.upstream_cost_excluding_admin + point.upstream_cost_excluding_admin,
-  profit: total.profit + dailyProfit(point, false),
-  profit_users: total.profit_users + dailyProfit(point, true),
   recharge_amount: total.recharge_amount + point.recharge_amount
-}), { total_requests: 0, total_tokens: 0, actual_cost: 0, actual_cost_excluding_admin: 0, upstream_cost: 0, upstream_cost_excluding_admin: 0, profit: 0, profit_users: 0, recharge_amount: 0 }))
+}), { total_requests: 0, total_tokens: 0, actual_cost: 0, actual_cost_excluding_admin: 0, upstream_cost: 0, upstream_cost_excluding_admin: 0, recharge_amount: 0 }))
 
 // 亏损日标红、盈利日标绿，和上方汇总卡片的语义保持一致。
-function profitClass(value: number): string {
+function profitClass(value: number | null): string {
+  if (value == null) return 'text-gray-500'
   return value < 0 ? 'text-red-600 dark:text-red-400' : 'text-emerald-600 dark:text-emerald-400'
 }
 
-function metricValue(point: DashboardBusinessDailyPoint, metric: TrendMetric): number {
+function metricValue(point: DashboardBusinessDailyPoint, metric: TrendMetric): number | null {
   switch (metric) {
     case 'requests':
       return point.total_requests
@@ -657,15 +655,9 @@ async function fetchSummary(range: { start_date: string; end_date: string } | nu
   const request = ++summaryRequest
   businessToday.value = new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Shanghai' })
   try {
-    const [result, fullHistory] = await Promise.all([
-      range ? adminAPI.dashboard.getBusinessSummary(range) : adminAPI.dashboard.getBusinessSummary(),
-      // 默认不再先查全部，仍需全历史明细为缺失累计收益兜底；辅助查询失败不阻断当前区间。
-      range && !allDaily.value.length ? adminAPI.dashboard.getBusinessSummary().catch(() => null) : null
-    ])
+    const result = range ? await adminAPI.dashboard.getBusinessSummary(range) : await adminAPI.dashboard.getBusinessSummary()
     if (request !== summaryRequest) return
     summary.value = result
-    if (fullHistory) allDaily.value = fullHistory.daily
-    if (!range) allDaily.value = result.daily
     queriedRange.value = range
     detailKind.value = null
     ++detailsRequest

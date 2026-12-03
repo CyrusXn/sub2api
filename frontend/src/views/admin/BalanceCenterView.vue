@@ -144,13 +144,18 @@
             <div class="pb-1 text-sm text-gray-500 dark:text-gray-400">{{ summary.total }} {{ t('admin.balanceCenter.records') }}</div>
           </div>
 
-          <div class="flex flex-col gap-2 sm:flex-row sm:items-center">
-            <div class="inline-flex h-9 overflow-hidden rounded border border-gray-300 dark:border-dark-600" role="group" :aria-label="t('admin.balanceCenter.timeRange')">
-              <button v-for="preset in rangePresets" :key="preset" type="button" :data-test="`range-${preset}`" class="px-3 text-sm transition-colors" :class="rangePreset === preset ? selectedButtonClass : normalButtonClass" @click="selectRange(preset)">
-                {{ t(`admin.balanceCenter.ranges.${preset}`) }}
-              </button>
-            </div>
-            <input v-model="customDate" data-test="custom-date" type="date" class="input h-9 sm:w-40" :title="t('admin.balanceCenter.customDate')" @change="selectCustomDate" />
+          <div class="flex flex-wrap items-center gap-2">
+            <span class="text-sm font-medium text-gray-700 dark:text-gray-300">{{ t('admin.balanceCenter.timeRange') }}:</span>
+            <DateRangePicker
+              class="lg:[&_.date-picker-dropdown]:left-auto lg:[&_.date-picker-dropdown]:right-0"
+              :start-date="startDate"
+              :end-date="endDate"
+              :show-time="true"
+              @change="applyRange"
+            />
+            <button data-test="range-all" type="button" class="btn btn-secondary" :aria-pressed="!startDate" @click="showAllRecords">
+              {{ t('admin.balanceCenter.ranges.all') }}
+            </button>
           </div>
         </div>
 
@@ -212,6 +217,7 @@ import { useRoute } from 'vue-router'
 import { adminAPI } from '@/api/admin'
 import type { BalanceCenterListParams, BalanceCenterRechargeEvent, BalanceCenterRechargeSummary, BalanceCenterSettings, BalanceCenterSite } from '@/api/admin/balanceCenter'
 import AppLayout from '@/components/layout/AppLayout.vue'
+import DateRangePicker from '@/components/common/DateRangePicker.vue'
 import Pagination from '@/components/common/Pagination.vue'
 import Icon from '@/components/icons/Icon.vue'
 import Toggle from '@/components/common/Toggle.vue'
@@ -221,7 +227,6 @@ import { useAppStore } from '@/stores/app'
 import { formatDateTime } from '@/utils/format'
 
 type Dimension = 'time' | 'site'
-type RangePreset = '24h' | 'today' | 'yesterday' | 'all'
 type ActiveTab = 'add' | 'records'
 
 const { t } = useI18n()
@@ -241,13 +246,13 @@ const settingsReady = ref(false)
 const settingsSaving = ref(false)
 const busySiteID = ref<number>()
 const dimension = ref<Dimension>('time')
-const rangePreset = ref<RangePreset | 'custom'>('24h')
-const customDate = ref('')
+const initialRangeEnd = new Date()
+const startDate = ref(toLocalSecond(new Date(initialRangeEnd.getTime() - 24 * 60 * 60 * 1000)))
+const endDate = ref(toLocalSecond(initialRangeEnd))
 const rechargeTime = ref(toLocalSecond(new Date()))
 const newSiteName = ref('')
 const newSiteURL = ref('')
 const expandedSites = ref(new Set<string>())
-const rangePresets: RangePreset[] = ['24h', 'today', 'yesterday', 'all']
 const selectedButtonClass = 'bg-gray-900 text-white dark:bg-gray-100 dark:text-gray-900'
 const normalButtonClass = 'bg-white text-gray-600 hover:bg-gray-50 dark:bg-dark-800 dark:text-gray-300 dark:hover:bg-dark-700'
 const activeTabClass = 'border-primary-600 text-primary-700 dark:border-primary-400 dark:text-primary-300'
@@ -317,29 +322,14 @@ function resetRechargeTime() {
   rechargeTime.value = toLocalSecond(new Date())
 }
 
-function dayRange(value: Date) {
-  const start = new Date(value.getFullYear(), value.getMonth(), value.getDate())
-  const end = new Date(start)
-  end.setDate(end.getDate() + 1)
-  end.setMilliseconds(-1)
-  return { start_time: start.toISOString(), end_time: end.toISOString() }
-}
-
-function currentRange(): Pick<BalanceCenterListParams, 'start_time' | 'end_time'> {
-  const now = new Date()
-  if (rangePreset.value === 'all') return {}
-  if (rangePreset.value === '24h') return { start_time: new Date(now.getTime() - 24 * 60 * 60 * 1000).toISOString(), end_time: now.toISOString() }
-  if (rangePreset.value === 'today') return dayRange(now)
-  if (rangePreset.value === 'yesterday') {
-    const yesterday = new Date(now)
-    yesterday.setDate(yesterday.getDate() - 1)
-    return dayRange(yesterday)
-  }
-  return customDate.value ? dayRange(new Date(`${customDate.value}T00:00:00`)) : {}
-}
-
 function requestParams(): BalanceCenterListParams {
-  return { page: summary.page, page_size: summary.page_size, ...currentRange() }
+  const params: BalanceCenterListParams = { page: summary.page, page_size: summary.page_size }
+  if (startDate.value && endDate.value) {
+    params.start_time = new Date(startDate.value).toISOString()
+    // 充值接口结束时间含端点，纳入结束秒内的全部微秒记录。
+    params.end_time = new Date(endDate.value).toISOString().replace('.000Z', '.999999Z')
+  }
+  return params
 }
 
 async function loadSummary() {
@@ -483,15 +473,22 @@ async function removeRecharge(item: BalanceCenterRechargeEvent) {
   }
 }
 
-async function selectRange(preset: RangePreset) {
-  rangePreset.value = preset
+async function applyRange(range: { startDate: string; endDate: string }) {
+  const start = new Date(range.startDate).getTime()
+  const end = new Date(range.endDate).getTime()
+  if (!Number.isFinite(start) || !Number.isFinite(end) || start > end) {
+    app.showError(t('admin.balanceCenter.invalidTimeRange'))
+    return
+  }
+  startDate.value = range.startDate
+  endDate.value = range.endDate
   summary.page = 1
   await loadSummary()
 }
 
-async function selectCustomDate() {
-  if (!customDate.value) return
-  rangePreset.value = 'custom'
+async function showAllRecords() {
+  startDate.value = ''
+  endDate.value = ''
   summary.page = 1
   await loadSummary()
 }

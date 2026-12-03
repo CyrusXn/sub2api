@@ -16,7 +16,7 @@ vi.mock('@/api/admin', () => ({ adminAPI: { balanceCenter: api, accounts: api } 
 vi.mock('@/stores/app', () => ({ useAppStore: () => notifications }))
 vi.mock('vue-i18n', async () => ({
   ...(await vi.importActual<typeof import('vue-i18n')>('vue-i18n')),
-  useI18n: () => ({ t: (key: string) => key })
+  useI18n: () => ({ t: (key: string) => key, locale: { value: 'zh' } })
 }))
 
 const sites = [
@@ -344,19 +344,67 @@ describe('BalanceCenterView', () => {
     expect((input.element as HTMLInputElement).value).toBe('')
   })
 
-  it('选择快捷时间后直接刷新且无需确定按钮', async () => {
+  it('应用上月后使用完整自然月重查，并保留全部记录入口', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date(2026, 11, 2, 10, 47, 50))
     const wrapper = mountView()
-    await flushPromises()
-    await wrapper.get('[data-test="tab-recharge-records"]').trigger('click')
-    await flushPromises()
-    await wrapper.get('[data-test="range-yesterday"]').trigger('click')
-    await flushPromises()
+    try {
+      await flushPromises()
+      await wrapper.get('[data-test="tab-recharge-records"]').trigger('click')
+      await flushPromises()
+      await wrapper.get('.date-picker-trigger').trigger('click')
+      await wrapper.findAll('.date-picker-preset').find(button => button.text() === 'dates.lastMonth')!.trigger('click')
+      expect(api.rechargeSummary).toHaveBeenCalledOnce()
+      await wrapper.get('.date-picker-apply').trigger('click')
+      await flushPromises()
 
-    expect(api.rechargeSummary).toHaveBeenCalledTimes(2)
-    const params = api.rechargeSummary.mock.calls[1][0]
-    expect(params.start_time).toBeTruthy()
-    expect(params.end_time).toBeTruthy()
-    expect(wrapper.find('[data-test="apply-range"]').exists()).toBe(false)
+      expect(api.rechargeSummary).toHaveBeenCalledTimes(2)
+      expect(api.rechargeSummary).toHaveBeenLastCalledWith({
+        page: 1, page_size: 20,
+        start_time: new Date(2026, 10, 1).toISOString(),
+        end_time: new Date(2026, 10, 30, 23, 59, 59).toISOString().replace('.000Z', '.999999Z')
+      })
+      expect(wrapper.get('.date-picker-trigger').text()).toBe('dates.lastMonth')
+
+      await wrapper.get('[data-test="range-all"]').trigger('click')
+      await flushPromises()
+      expect(api.rechargeSummary).toHaveBeenLastCalledWith({ page: 1, page_size: 20 })
+    } finally {
+      wrapper.unmount()
+      vi.useRealTimers()
+    }
+  })
+
+  it('自定义起止时间允许跨日，颠倒的时间不发送查询', async () => {
+    const wrapper = mountView()
+    try {
+      await flushPromises()
+      await wrapper.get('[data-test="tab-recharge-records"]').trigger('click')
+      await flushPromises()
+
+      const apply = async (start: string, end: string) => {
+        await wrapper.get('.date-picker-trigger').trigger('click')
+        const [startInput, endInput] = wrapper.findAll('input[type="datetime-local"]')
+        await startInput.setValue(start)
+        await endInput.setValue(end)
+        await wrapper.get('.date-picker-apply').trigger('click')
+        await flushPromises()
+      }
+
+      await apply('2026-11-03T11:05', '2026-11-02T12:10')
+      expect(api.rechargeSummary).toHaveBeenCalledOnce()
+      expect(notifications.showError).toHaveBeenCalledWith('admin.balanceCenter.invalidTimeRange')
+
+      await apply('2026-11-02T11:05', '2026-11-03T12:10')
+      expect(api.rechargeSummary).toHaveBeenCalledTimes(2)
+      expect(api.rechargeSummary).toHaveBeenLastCalledWith({
+        page: 1, page_size: 20,
+        start_time: new Date(2026, 10, 2, 11, 5).toISOString(),
+        end_time: new Date(2026, 10, 3, 12, 10).toISOString().replace('.000Z', '.999999Z')
+      })
+    } finally {
+      wrapper.unmount()
+    }
   })
 
   it('时间维度删除后重查总额，站点维度可展开多个时间节点', async () => {

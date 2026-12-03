@@ -1,0 +1,223 @@
+package service
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"regexp"
+	"strings"
+	"time"
+
+	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
+)
+
+const (
+	merchantWithdrawalURL           = "https://www.anzhiyu.com/api/v1/merchant/withdrawals"
+	merchantWithdrawalReferer       = "https://www.anzhiyu.com/merchant/withdrawals"
+	withdrawalSyncKey               = "business_merchant_withdrawal_last_sync"
+	withdrawalStatusKey             = "business_merchant_withdrawal_sync_status"
+	withdrawalCredentialsEnv        = "BUSINESS_MERCHANT_WITHDRAWAL_CREDENTIALS_FILE"
+	expectedMerchantID        int64 = 26
+)
+
+var (
+	withdrawalAmountPattern = regexp.MustCompile(`^[0-9]{1,14}(\.[0-9]{1,6})?$`)
+	errWithdrawalAuth       = errors.New("提现接口拒绝认证或没有访问权限")
+	errWithdrawalConfig     = errors.New("提现凭据文件不可用或格式无效")
+)
+
+type BusinessWithdrawal struct {
+	ID         int64     `json:"id"`
+	OccurredAt time.Time `json:"created_at"`
+	Amount     string    `json:"amount"`
+}
+
+type withdrawalCredentials struct {
+	Token     string `json:"token"`
+	Session   string `json:"session"`
+	UserAgent string `json:"user_agent"`
+}
+
+func fetchBusinessWithdrawals(ctx context.Context, client *http.Client, endpoint string, creds withdrawalCredentials) ([]BusinessWithdrawal, error) {
+	var entries []BusinessWithdrawal
+	for page := 1; page <= 100; page++ {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, fmt.Sprintf("%s?page=%d&page_size=20&timezone=Asia%%2FShanghai", endpoint, page), nil)
+		if err != nil {
+			return nil, errors.New("提现接口地址无效")
+		}
+		req.Header.Set("Authorization", "Bearer "+creds.Token)
+		req.Header.Set("Accept", "application/json")
+		req.Header.Set("Accept-Language", "zh")
+		req.Header.Set("Referer", merchantWithdrawalReferer)
+		// 浏览器会话可能绑定客户端标识，沿用授权时的 User-Agent。
+		if creds.UserAgent != "" {
+			req.Header.Set("User-Agent", creds.UserAgent)
+		}
+		if creds.Session != "" {
+			req.AddCookie(&http.Cookie{Name: "server_session_66e4c026", Value: creds.Session})
+		}
+		res, err := client.Do(req)
+		if err != nil {
+			return nil, errors.New("提现查询请求失败")
+		}
+		if res.StatusCode != http.StatusOK {
+			_ = res.Body.Close()
+			if res.StatusCode == http.StatusUnauthorized || res.StatusCode == http.StatusForbidden {
+				return nil, errWithdrawalAuth
+			}
+			return nil, fmt.Errorf("提现接口返回 HTTP %d", res.StatusCode)
+		}
+		var payload struct {
+			Code *int `json:"code"`
+			Data *struct {
+				Pages *int `json:"pages"`
+				Items []struct {
+					ID         int64  `json:"id"`
+					MerchantID int64  `json:"merchant_id"`
+					Amount     string `json:"amount"`
+					CreatedAt  string `json:"created_at"`
+					Status     string `json:"status"`
+				} `json:"items"`
+			} `json:"data"`
+		}
+		decoder := json.NewDecoder(io.LimitReader(res.Body, 512<<10))
+		err = decoder.Decode(&payload)
+		_ = res.Body.Close()
+		if err == nil && payload.Code != nil && (*payload.Code == http.StatusUnauthorized || *payload.Code == http.StatusForbidden) {
+			return nil, errWithdrawalAuth
+		}
+		if err != nil || payload.Code == nil || *payload.Code != 0 || payload.Data == nil || payload.Data.Pages == nil || *payload.Data.Pages < 0 || *payload.Data.Pages > 100 {
+			return nil, errors.New("提现接口未返回有效分页数据")
+		}
+		for _, item := range payload.Data.Items {
+			if item.MerchantID != expectedMerchantID {
+				return nil, errors.New("提现记录不属于指定商户")
+			}
+			if item.Status != "paid" {
+				continue
+			}
+			occurredAt, err := time.Parse(time.RFC3339Nano, item.CreatedAt)
+			if item.ID <= 0 || err != nil || !withdrawalAmountPattern.MatchString(item.Amount) || strings.Trim(item.Amount, "0.") == "" {
+				return nil, errors.New("已打款提现记录的编号、时间或金额无效")
+			}
+			entries = append(entries, BusinessWithdrawal{ID: item.ID, Amount: item.Amount, OccurredAt: occurredAt})
+		}
+		if page >= *payload.Data.Pages {
+			return entries, nil
+		}
+	}
+	return nil, errors.New("提现查询超过分页上限")
+}
+
+// BusinessWithdrawalStatus 只返回固定的状态值，不向页面暴露凭据、路径或上游响应。
+func (s *DashboardAggregationService) BusinessWithdrawalStatus(ctx context.Context) string {
+	if s == nil || s.settingRepo == nil {
+		return ""
+	}
+	if strings.TrimSpace(os.Getenv(withdrawalCredentialsEnv)) == "" {
+		return "disabled"
+	}
+	status, err := s.settingRepo.GetValue(ctx, withdrawalStatusKey)
+	if errors.Is(err, ErrSettingNotFound) || (err == nil && status == "") {
+		return "pending"
+	}
+	if err == nil {
+		switch status {
+		case "ok", "auth_failed", "credentials_unavailable", "sync_failed":
+			return status
+		}
+	}
+	return "status_unavailable"
+}
+
+func (s *DashboardAggregationService) recordBusinessWithdrawalStatus(ctx context.Context, syncErr error) {
+	status := "ok"
+	switch {
+	case errors.Is(syncErr, errWithdrawalAuth):
+		status = "auth_failed"
+	case errors.Is(syncErr, errWithdrawalConfig):
+		status = "credentials_unavailable"
+	case syncErr != nil:
+		// 网络异常不能证明此前不可用的凭据已经恢复。
+		previous, err := s.settingRepo.GetValue(ctx, withdrawalStatusKey)
+		if err != nil && !errors.Is(err, ErrSettingNotFound) {
+			logger.LegacyPrintf("service.dashboard_aggregation", "[DashboardAggregation] 无法读取鱼鱼提现同步状态")
+			return
+		}
+		if previous == "auth_failed" || previous == "credentials_unavailable" {
+			return
+		}
+		status = "sync_failed"
+	}
+	if err := s.settingRepo.Set(ctx, withdrawalStatusKey, status); err != nil {
+		logger.LegacyPrintf("service.dashboard_aggregation", "[DashboardAggregation] 无法保存鱼鱼提现同步状态")
+	}
+}
+
+func (s *DashboardAggregationService) scheduleBusinessWithdrawals() {
+	path := strings.TrimSpace(os.Getenv(withdrawalCredentialsEnv))
+	if path == "" || s.settingRepo == nil {
+		return
+	}
+	sink, ok := s.repo.(interface {
+		StoreBusinessWithdrawals(context.Context, []BusinessWithdrawal) error
+	})
+	if !ok {
+		return
+	}
+	client := &http.Client{Timeout: 15 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	// 启动后检查一次，此后每小时检查日标记；按北京时间每天最多发起一次接口查询。
+	run := func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+		defer cancel()
+		release, ok := tryAcquireSingletonLeaderLock(ctx, s.lockCache, s.db, "dashboard:merchant-withdrawals:leader", s.instanceID, 3*time.Minute)
+		if !ok {
+			return
+		}
+		defer release()
+		day := time.Now().In(time.FixedZone("CST", 8*3600)).Format("2006-01-02")
+		last, err := s.settingRepo.GetValue(ctx, withdrawalSyncKey)
+		if last == day || (err != nil && !errors.Is(err, ErrSettingNotFound)) {
+			return
+		}
+		if err := s.settingRepo.Set(ctx, withdrawalSyncKey, day); err != nil {
+			return
+		}
+		syncErr := syncBusinessWithdrawals(ctx, client, sink.StoreBusinessWithdrawals, path)
+		// 上游超时后仍有独立的时间窗口保存失败状态。
+		statusCtx, cancelStatus := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancelStatus()
+		s.recordBusinessWithdrawalStatus(statusCtx, syncErr)
+		if syncErr != nil {
+			logger.LegacyPrintf("service.dashboard_aggregation", "[DashboardAggregation] 鱼鱼提现同步未完成: %v", syncErr)
+		}
+	}
+	s.timingWheel.Schedule("dashboard:merchant-withdrawals:initial", time.Minute, run)
+	s.timingWheel.ScheduleRecurring("dashboard:merchant-withdrawals", time.Hour, run)
+}
+
+func syncBusinessWithdrawals(ctx context.Context, client *http.Client, store func(context.Context, []BusinessWithdrawal) error, path string) error {
+	info, err := os.Stat(path)
+	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0077 != 0 || info.Size() > 16384 {
+		return errWithdrawalConfig
+	}
+	raw, err := os.ReadFile(path)
+	var creds withdrawalCredentials
+	if err != nil || json.Unmarshal(raw, &creds) != nil || strings.TrimSpace(creds.Token) == "" {
+		return errWithdrawalConfig
+	}
+	entries, err := fetchBusinessWithdrawals(ctx, client, merchantWithdrawalURL, creds)
+	if err != nil {
+		return err
+	}
+	if len(entries) > 0 {
+		if err := store(ctx, entries); err != nil {
+			return errors.New("保存提现账本失败，请核对目标账号和数据库")
+		}
+	}
+	return nil
+}

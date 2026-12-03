@@ -599,3 +599,17 @@ func (s *DashboardService) InvalidateStatsCache() {
 	atomic.AddUint64(&s.cacheGeneration, 1)
 	s.evictDashboardStatsCache(nil)
 }
+
+func (s *DashboardService) ListBusinessUserEntries(ctx context.Context, start, end time.Time, balances bool, limit, offset int) (*BusinessUserEntries, error) {
+	repo, err := s.dashboardMetricsRepo()
+	if err != nil {
+		return nil, err
+	}
+	reader, ok := repo.(interface {
+		ListBusinessUserEntries(context.Context, time.Time, time.Time, bool, int, int) (*BusinessUserEntries, error)
+	})
+	if !ok {
+		return nil, errors.New("经营用户明细仓储不可用")
+	}
+	return reader.ListBusinessUserEntries(ctx, start, end, balances, limit, offset)
+}

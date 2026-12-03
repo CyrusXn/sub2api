@@ -47,8 +47,8 @@ export default {
     totalAmount: '筛选范围总额',
     records: '条记录',
     recordsTitle: '充值记录',
-    timeRange: '查询时间',
-    customDate: '选择日期',
+    timeRange: '时间范围',
+    invalidTimeRange: '请选择有效的起止时间，结束时间不能早于开始时间。',
     dimension: '查询维度',
     byTime: '按时间',
     bySite: '按站点',
@@ -58,9 +58,6 @@ export default {
     noRecords: '当前时间范围内没有充值记录',
     unassignedSite: '未归属站点',
     ranges: {
-      '24h': '24 小时',
-      today: '今天',
-      yesterday: '昨天',
       all: '全部'
     }
   }

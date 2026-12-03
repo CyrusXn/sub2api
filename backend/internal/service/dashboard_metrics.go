@@ -39,11 +39,12 @@ type DashboardBusinessDailyPoint struct {
 }
 
 type DashboardBusinessSummary struct {
+	WithdrawalSyncStatus string `json:"withdrawal_sync_status,omitempty"`
 	// Ledger 与请求费用估算分开，缺少真实余额边界时成本、收益均为 nil。
 	Ledger DashboardBusinessLedger `json:"ledger"`
 	// UpstreamRechargeTotal 直接汇总充值记录，不受经营历史日期范围影响。
 	UpstreamRechargeTotal float64 `json:"upstream_recharge_total"`
-	// UserBalanceTotal 汇总当前用户余额，不按充值金额筛选；排除 admin 体验额度。
+	// UserBalanceTotal 汇总当前余额，仅包含未删除、累计充值大于 1 元且排除三个特殊账号的用户。
 	UserBalanceTotal float64 `json:"user_balance_total"`
 	// UpstreamBalanceTotal 按上游站点取最新最小余额后汇总。
 	UpstreamBalanceTotal float64 `json:"upstream_balance_total"`
@@ -154,4 +155,20 @@ type DashboardRealtimeMetrics struct {
 	TokensPerMinute     int64   `json:"tokens_per_minute"`
 	AverageResponseTime float64 `json:"average_response_time"`
 	ErrorRate           float64 `json:"error_rate"`
+}
+
+// BusinessUserEntry 是经营报表明细，不暴露兑换码或外部收款凭据。
+type BusinessUserEntry struct {
+	ID         int64      `json:"id"`
+	Source     string     `json:"source"`
+	Email      string     `json:"email"`
+	Username   string     `json:"username"`
+	OccurredAt *time.Time `json:"occurred_at"`
+	Amount     float64    `json:"amount"`
+}
+
+type BusinessUserEntries struct {
+	Items []BusinessUserEntry `json:"items"`
+	Count int64               `json:"count"`
+	Total float64             `json:"total"`
 }

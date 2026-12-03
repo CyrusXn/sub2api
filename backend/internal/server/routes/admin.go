@@ -351,6 +351,7 @@ func registerDashboardRoutes(admin *gin.RouterGroup, h *handler.Handlers) {
 		dashboard.GET("/stats", h.Admin.Dashboard.GetStats)
 		dashboard.GET("/realtime", h.Admin.Dashboard.GetRealtimeMetrics)
 		dashboard.GET("/business-summary", h.Admin.Dashboard.GetBusinessSummary)
+		dashboard.GET("/business-users", h.Admin.Dashboard.ListBusinessUserEntries)
 		dashboard.GET("/low-balance-accounts", h.Admin.Dashboard.GetLowBalanceAccounts)
 		dashboard.GET("/system-metrics-trend", h.Admin.Dashboard.GetSystemMetricsTrend)
 		dashboard.GET("/trend", h.Admin.Dashboard.GetUsageTrend)

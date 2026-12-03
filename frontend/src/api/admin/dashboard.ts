@@ -94,6 +94,7 @@ export interface DashboardBusinessLedger {
 }
 
 export interface DashboardBusinessSummary {
+  withdrawal_sync_status?: 'disabled' | 'pending' | 'ok' | 'auth_failed' | 'credentials_unavailable' | 'sync_failed' | 'status_unavailable'
   profit_history?: DashboardBusinessProfitPoint[]
   ledger?: DashboardBusinessLedger
   // 直接来自全部上游充值记录，不随查询日期范围变化。
@@ -170,6 +171,18 @@ export async function getBusinessSummary(params?: Pick<TrendParams, 'start_date'
   // 显式全范围兼容尚未升级的线上 API，不能让后端默认七天截断“全部”的图表与明细。
   const range = params ?? { start_date: '1970-01-01', end_date: new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Shanghai' }) }
   const { data } = await apiClient.get<DashboardBusinessSummary>('/admin/dashboard/business-summary', { params: range })
+  return data
+}
+
+export interface BusinessUserEntries {
+  items: { id: number; source: 'recharge' | 'merchant_withdrawal' | 'balance'; email: string; username: string; occurred_at: string | null; amount: number }[]
+  count: number
+  total: number
+}
+
+export async function getBusinessUserEntries(kind: 'balance' | 'recharge', page: number, dates?: { start_date: string; end_date: string }): Promise<BusinessUserEntries> {
+  const range = dates ?? { start_date: '1970-01-01', end_date: new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Shanghai' }) }
+  const { data } = await apiClient.get<BusinessUserEntries>('/admin/dashboard/business-users', { params: { ...range, kind, page } })
   return data
 }
 
@@ -502,6 +515,7 @@ export const dashboardAPI = {
   getStats,
   getRealtimeMetrics,
   getBusinessSummary,
+  getBusinessUserEntries,
   getLowBalanceAccounts,
   getSystemMetricsTrend,
   getUsageTrend,

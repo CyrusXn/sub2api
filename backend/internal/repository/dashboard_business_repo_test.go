@@ -31,7 +31,7 @@ func TestDashboardBusinessSummaryReadsPermanentDailyRollup(t *testing.T) {
 	summaryColumns := append([]string{"upstream_recharge_total", "user_balance_total", "upstream_balance_total"}, totalColumns...)
 	summaryColumns = append(summaryColumns, totalColumns...)
 	summaryColumns = append(summaryColumns, rangeColumns...)
-	mock.ExpectQuery(`(?s)SELECT.*balance_center_recharge_events.*SELECT SUM\(balance\) FROM users WHERE deleted_at IS NULL AND LOWER\(TRIM\(COALESCE\(email, ''\)\)\) <> 'admin@example.com'\), 0\).*FROM dashboard_business_daily`).
+	mock.ExpectQuery(`(?s)SELECT.*balance_center_recharge_events.*SELECT SUM\(balance\) FROM dashboard_business_user_balances.*dashboard_business_user_recharges.*FROM dashboard_business_daily`).
 		WithArgs("2026-08-01", "2026-08-15", start, end).
 		WillReturnRows(sqlmock.NewRows(summaryColumns).AddRow(
 			8932.97, 321.45, 678.9,
@@ -39,8 +39,8 @@ func TestDashboardBusinessSummaryReadsPermanentDailyRollup(t *testing.T) {
 			40.0, int64(8), int64(40), int64(20), int64(4), int64(2), 3.0, 5.0, 1.0, 1.0, 0.2, 2.0, 0.3,
 			1234.56, 300.5, 660.25, time.Date(2026, 8, 14, 0, 0, 0, 0, time.UTC), end.Add(-time.Minute),
 		))
-	mock.ExpectQuery(`(?s)FROM dashboard_business_daily`).
-		WithArgs("2026-08-01", "2026-08-15").
+	mock.ExpectQuery(`(?s)WITH recharge AS.*FULL JOIN recharge.*ORDER BY bucket_date ASC`).
+		WithArgs("2026-08-01", "2026-08-15", start, end, sqlmock.AnyArg()).
 		WillReturnRows(sqlmock.NewRows([]string{
 			"bucket_date", "recharge_amount", "total_requests", "total_tokens",
 			"actual_cost", "actual_cost_excluding_admin", "account_cost", "account_cost_excluding_admin", "upstream_cost", "upstream_cost_excluding_admin", "frozen_profit",
