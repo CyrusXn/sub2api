@@ -118,6 +118,8 @@ func (s *AccountTestService) testCNProviderAdaptiveAnthropicConnection(c *gin.Co
 
 func (s *AccountTestService) processCNProviderAdaptiveAnthropicStream(c *gin.Context, body io.Reader) error {
 	reader := bufio.NewReader(body)
+	strict := recoveryModelTest(c) != nil
+	seenReal := false
 	for {
 		line, err := reader.ReadString('\n')
 		if err != nil {
@@ -133,21 +135,40 @@ func (s *AccountTestService) processCNProviderAdaptiveAnthropicStream(c *gin.Con
 		}
 		jsonStr := sseDataPrefix.ReplaceAllString(line, "")
 		if jsonStr == "[DONE]" {
+			if strict {
+				return s.sendErrorAndEnd(c, "Anthropic stream ended before message_stop")
+			}
 			return nil
 		}
 
 		var data map[string]any
 		if err := json.Unmarshal([]byte(jsonStr), &data); err != nil {
+			if strict {
+				return s.sendErrorAndEnd(c, "Invalid Anthropic stream event")
+			}
 			continue
+		}
+		if strict && data["error"] != nil {
+			return s.sendErrorAndEnd(c, "Anthropic stream returned an error")
 		}
 		switch eventType, _ := data["type"].(string); eventType {
 		case "content_block_delta":
 			if delta, ok := data["delta"].(map[string]any); ok {
-				if text, ok := delta["text"].(string); ok && text != "" {
+				if text, ok := delta["text"].(string); ok && text != "" && (!strict || delta["type"] == "text_delta") {
+					seenReal = seenReal || strings.TrimSpace(text) != ""
 					s.sendEvent(c, TestEvent{Type: "content", Text: text})
 				}
 			}
+		case "message_delta":
+			if strict {
+				if delta, ok := data["delta"].(map[string]any); ok && delta["stop_reason"] == "refusal" {
+					return s.sendErrorAndEnd(c, "Anthropic stream refused the request")
+				}
+			}
 		case "message_stop":
+			if strict && !seenReal {
+				return s.sendErrorAndEnd(c, "Anthropic stream completed without text")
+			}
 			return nil
 		case "error":
 			errorMsg := "Unknown error"

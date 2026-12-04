@@ -4,13 +4,91 @@ package service
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 )
+
+func TestSyncBusinessWithdrawalsLogsInBeforeFetchingPaidEntries(t *testing.T) {
+	loginCompleted := false
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/auth/login":
+			require.Equal(t, http.MethodPost, r.Method)
+			var body map[string]string
+			require.NoError(t, json.NewDecoder(r.Body).Decode(&body))
+			require.Equal(t, "merchant@example.test", body["email"])
+			require.Equal(t, "test-password", body["password"])
+			loginCompleted = true
+			http.SetCookie(w, &http.Cookie{Name: "server_session_66e4c026", Value: "fresh-session"})
+			fmt.Fprint(w, `{"code":0,"data":{"access_token":"fresh-token","expires_in":3600}}`)
+		case "/api/v1/merchant/withdrawals":
+			require.True(t, loginCompleted, "提现查询必须在登录成功后执行")
+			require.Equal(t, "Bearer fresh-token", r.Header.Get("Authorization"))
+			cookie, err := r.Cookie("server_session_66e4c026")
+			require.NoError(t, err)
+			require.Equal(t, "fresh-session", cookie.Value)
+			fmt.Fprint(w, `{"code":0,"data":{"pages":1,"items":[{"id":7,"merchant_id":26,"status":"paid","amount":"800.000000","created_at":"2026-12-04T10:00:00+08:00"}]}}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+
+	path := filepath.Join(t.TempDir(), "credentials.json")
+	require.NoError(t, os.WriteFile(path, []byte(`{"email":"merchant@example.test","password":"test-password"}`), 0600))
+	creds, err := readWithdrawalCredentials(path)
+	require.NoError(t, err)
+	var stored []BusinessWithdrawal
+	err = syncBusinessWithdrawalsWithEndpoints(context.Background(), server.Client(), server.URL+"/api/v1/auth/login", server.URL+"/api/v1/merchant/withdrawals", func(_ context.Context, entries []BusinessWithdrawal) error {
+		stored = append(stored, entries...)
+		return nil
+	}, creds)
+	require.NoError(t, err)
+	require.Len(t, stored, 1)
+	require.Equal(t, int64(7), stored[0].ID)
+	require.Equal(t, "800.000000", stored[0].Amount)
+}
+
+func TestSyncBusinessWithdrawalsStopsWhenLoginRequiresTwoFactor(t *testing.T) {
+	withdrawalCalled := false
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/v1/auth/login" {
+			fmt.Fprint(w, `{"code":0,"data":{"requires_2fa":true,"temp_token":"temporary"}}`)
+			return
+		}
+		withdrawalCalled = true
+		http.Error(w, "unexpected", http.StatusInternalServerError)
+	}))
+	defer server.Close()
+	path := filepath.Join(t.TempDir(), "credentials.json")
+	require.NoError(t, os.WriteFile(path, []byte(`{"email":"merchant@example.test","password":"test-password"}`), 0600))
+	creds, err := readWithdrawalCredentials(path)
+	require.NoError(t, err)
+	stored := false
+	err = syncBusinessWithdrawalsWithEndpoints(context.Background(), server.Client(), server.URL+"/api/v1/auth/login", server.URL+"/api/v1/merchant/withdrawals", func(context.Context, []BusinessWithdrawal) error {
+		stored = true
+		return nil
+	}, creds)
+	require.ErrorIs(t, err, errWithdrawalAuth)
+	require.False(t, withdrawalCalled)
+	require.False(t, stored)
+	require.NotContains(t, err.Error(), "temporary")
+}
+
+func TestBusinessWithdrawalSyncDayUsesShanghaiDateAndSkipsAlreadySyncedDay(t *testing.T) {
+	now := time.Date(2026, 12, 4, 0, 5, 0, 0, time.FixedZone("UTC-7", -7*3600))
+	require.Equal(t, "2026-12-04", businessWithdrawalSyncDay(now))
+	require.False(t, shouldSyncBusinessWithdrawals("2026-12-04", now))
+	require.True(t, shouldSyncBusinessWithdrawals("2026-12-03", now))
+}
 
 func TestBusinessWithdrawalsClassifiesAuthenticationFailure(t *testing.T) {
 	for _, tt := range []struct {

@@ -16,8 +16,10 @@ import (
 )
 
 const (
+	merchantLoginURL                = "https://www.anzhiyu.com/api/v1/auth/login"
 	merchantWithdrawalURL           = "https://www.anzhiyu.com/api/v1/merchant/withdrawals"
 	merchantWithdrawalReferer       = "https://www.anzhiyu.com/merchant/withdrawals"
+	merchantLoginReferer            = "https://www.anzhiyu.com/login"
 	withdrawalSyncKey               = "business_merchant_withdrawal_last_sync"
 	withdrawalStatusKey             = "business_merchant_withdrawal_sync_status"
 	withdrawalCredentialsEnv        = "BUSINESS_MERCHANT_WITHDRAWAL_CREDENTIALS_FILE"
@@ -37,9 +39,83 @@ type BusinessWithdrawal struct {
 }
 
 type withdrawalCredentials struct {
-	Token     string `json:"token"`
-	Session   string `json:"session"`
+	Email     string `json:"email"`
+	Password  string `json:"password"`
+	Token     string `json:"-"`
+	Session   string `json:"-"`
 	UserAgent string `json:"user_agent"`
+}
+
+func loginBusinessWithdrawals(ctx context.Context, client *http.Client, endpoint string, creds withdrawalCredentials) (withdrawalCredentials, error) {
+	if strings.TrimSpace(creds.Email) == "" || creds.Password == "" {
+		return withdrawalCredentials{}, errWithdrawalConfig
+	}
+	body, err := json.Marshal(struct {
+		Email    string `json:"email"`
+		Password string `json:"password"`
+	}{Email: creds.Email, Password: creds.Password})
+	if err != nil {
+		return withdrawalCredentials{}, errWithdrawalConfig
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, strings.NewReader(string(body)))
+	if err != nil {
+		return withdrawalCredentials{}, errors.New("登录接口地址无效")
+	}
+	req.Header.Set("Accept", "application/json")
+	req.Header.Set("Accept-Language", "zh")
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Referer", merchantLoginReferer)
+	if creds.UserAgent != "" {
+		req.Header.Set("User-Agent", creds.UserAgent)
+	}
+	res, err := client.Do(req)
+	if err != nil {
+		return withdrawalCredentials{}, errors.New("登录请求失败")
+	}
+	defer res.Body.Close()
+	if res.StatusCode == http.StatusUnauthorized || res.StatusCode == http.StatusForbidden {
+		return withdrawalCredentials{}, errWithdrawalAuth
+	}
+	if res.StatusCode != http.StatusOK {
+		return withdrawalCredentials{}, fmt.Errorf("登录接口返回 HTTP %d", res.StatusCode)
+	}
+	var payload struct {
+		Code        *int   `json:"code"`
+		AccessToken string `json:"access_token"`
+		Requires2FA bool   `json:"requires_2fa"`
+		Data        *struct {
+			AccessToken string `json:"access_token"`
+			Requires2FA bool   `json:"requires_2fa"`
+		} `json:"data"`
+	}
+	if err := json.NewDecoder(io.LimitReader(res.Body, 256<<10)).Decode(&payload); err != nil {
+		return withdrawalCredentials{}, errors.New("登录接口未返回有效数据")
+	}
+	if payload.Code != nil && *payload.Code != 0 {
+		if *payload.Code == http.StatusUnauthorized || *payload.Code == http.StatusForbidden {
+			return withdrawalCredentials{}, errWithdrawalAuth
+		}
+		return withdrawalCredentials{}, errors.New("登录接口拒绝登录")
+	}
+	if payload.Requires2FA || (payload.Data != nil && payload.Data.Requires2FA) {
+		return withdrawalCredentials{}, errWithdrawalAuth
+	}
+	token := strings.TrimSpace(payload.AccessToken)
+	if payload.Data != nil {
+		token = strings.TrimSpace(payload.Data.AccessToken)
+	}
+	if token == "" {
+		return withdrawalCredentials{}, errWithdrawalAuth
+	}
+	creds.Token = token
+	creds.Session = ""
+	for _, cookie := range res.Cookies() {
+		if cookie.Name == "server_session_66e4c026" {
+			creds.Session = cookie.Value
+			break
+		}
+	}
+	return creds, nil
 }
 
 func fetchBusinessWithdrawals(ctx context.Context, client *http.Client, endpoint string, creds withdrawalCredentials) ([]BusinessWithdrawal, error) {
@@ -170,7 +246,7 @@ func (s *DashboardAggregationService) scheduleBusinessWithdrawals() {
 		return
 	}
 	client := &http.Client{Timeout: 15 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	// 启动后检查一次，此后每小时检查日标记；按北京时间每天最多发起一次接口查询。
+	// 启动一分钟后同步，此后每日运行；北京时间日期标记防止重启或多实例造成重复请求。
 	run := func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 		defer cancel()
@@ -179,9 +255,10 @@ func (s *DashboardAggregationService) scheduleBusinessWithdrawals() {
 			return
 		}
 		defer release()
-		day := time.Now().In(time.FixedZone("CST", 8*3600)).Format("2006-01-02")
+		now := time.Now()
+		day := businessWithdrawalSyncDay(now)
 		last, err := s.settingRepo.GetValue(ctx, withdrawalSyncKey)
-		if last == day || (err != nil && !errors.Is(err, ErrSettingNotFound)) {
+		if !shouldSyncBusinessWithdrawals(last, now) || (err != nil && !errors.Is(err, ErrSettingNotFound)) {
 			return
 		}
 		if err := s.settingRepo.Set(ctx, withdrawalSyncKey, day); err != nil {
@@ -197,20 +274,36 @@ func (s *DashboardAggregationService) scheduleBusinessWithdrawals() {
 		}
 	}
 	s.timingWheel.Schedule("dashboard:merchant-withdrawals:initial", time.Minute, run)
-	s.timingWheel.ScheduleRecurring("dashboard:merchant-withdrawals", time.Hour, run)
+	s.timingWheel.ScheduleRecurring("dashboard:merchant-withdrawals", 24*time.Hour, run)
 }
 
 func syncBusinessWithdrawals(ctx context.Context, client *http.Client, store func(context.Context, []BusinessWithdrawal) error, path string) error {
+	creds, err := readWithdrawalCredentials(path)
+	if err != nil {
+		return err
+	}
+	return syncBusinessWithdrawalsWithEndpoints(ctx, client, merchantLoginURL, merchantWithdrawalURL, store, creds)
+}
+
+func readWithdrawalCredentials(path string) (withdrawalCredentials, error) {
 	info, err := os.Stat(path)
 	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0077 != 0 || info.Size() > 16384 {
-		return errWithdrawalConfig
+		return withdrawalCredentials{}, errWithdrawalConfig
 	}
 	raw, err := os.ReadFile(path)
 	var creds withdrawalCredentials
-	if err != nil || json.Unmarshal(raw, &creds) != nil || strings.TrimSpace(creds.Token) == "" {
-		return errWithdrawalConfig
+	if err != nil || json.Unmarshal(raw, &creds) != nil || strings.TrimSpace(creds.Email) == "" || creds.Password == "" {
+		return withdrawalCredentials{}, errWithdrawalConfig
 	}
-	entries, err := fetchBusinessWithdrawals(ctx, client, merchantWithdrawalURL, creds)
+	return creds, nil
+}
+
+func syncBusinessWithdrawalsWithEndpoints(ctx context.Context, client *http.Client, loginURL, withdrawalURL string, store func(context.Context, []BusinessWithdrawal) error, creds withdrawalCredentials) error {
+	creds, err := loginBusinessWithdrawals(ctx, client, loginURL, creds)
+	if err != nil {
+		return err
+	}
+	entries, err := fetchBusinessWithdrawals(ctx, client, withdrawalURL, creds)
 	if err != nil {
 		return err
 	}
@@ -220,4 +313,16 @@ func syncBusinessWithdrawals(ctx context.Context, client *http.Client, store fun
 		}
 	}
 	return nil
+}
+
+func businessWithdrawalSyncDay(now time.Time) string {
+	location, err := time.LoadLocation("Asia/Shanghai")
+	if err != nil {
+		location = time.FixedZone("CST", 8*60*60)
+	}
+	return now.In(location).Format("2006-01-02")
+}
+
+func shouldSyncBusinessWithdrawals(lastSyncDay string, now time.Time) bool {
+	return strings.TrimSpace(lastSyncDay) != businessWithdrawalSyncDay(now)
 }

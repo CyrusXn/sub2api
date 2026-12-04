@@ -175,28 +175,27 @@ func (f *NullableFloat64Field) UnmarshalJSON(raw []byte) error {
 // UpdateAccountRequest represents update account request
 // 使用指针类型来区分"未提供"和"设置为0"
 type UpdateAccountRequest struct {
-	Name                                string                                  `json:"name"`
-	Notes                               *string                                 `json:"notes"`
-	Type                                string                                  `json:"type" binding:"omitempty,oneof=oauth setup-token apikey upstream bedrock service_account"`
-	Credentials                         map[string]any                          `json:"credentials"`
-	Extra                               map[string]any                          `json:"extra"`
-	ProxyID                             *int64                                  `json:"proxy_id"`
-	Concurrency                         *int                                    `json:"concurrency"`
-	Priority                            *int                                    `json:"priority"`
-	RateMultiplier                      *float64                                `json:"rate_multiplier"`
-	AdminUsageMultiplier                *float64                                `json:"admin_usage_multiplier"`
-	UpstreamRechargeScale               *float64                                `json:"upstream_recharge_scale"`
-	LoadFactor                          *int                                    `json:"load_factor"`
-	Status                              string                                  `json:"status" binding:"omitempty,oneof=active inactive error"`
-	GroupIDs                            *[]int64                                `json:"group_ids"`
-	ExpiresAt                           *int64                                  `json:"expires_at"`
-	AutoPauseOnExpired                  *bool                                   `json:"auto_pause_on_expired"`
-	ProbeEnabled                        *bool                                   `json:"upstream_billing_probe_enabled"`
-	RateSyncEnabled                     *bool                                   `json:"upstream_billing_rate_sync_enabled"`
-	UpstreamBillingManualRateMultiplier NullableFloat64Field                    `json:"upstream_billing_manual_rate_multiplier"`
-	UpstreamSubscriptionRate            *service.UpstreamSubscriptionRateConfig `json:"upstream_subscription_rate"`
-	ConfirmMixedChannelRisk             *bool                                   `json:"confirm_mixed_channel_risk"` // 用户确认混合渠道风险
-	GroupSyncEnabled                    *bool                                   `json:"upstream_billing_group_sync_enabled"`
+	Name                                string               `json:"name"`
+	Notes                               *string              `json:"notes"`
+	Type                                string               `json:"type" binding:"omitempty,oneof=oauth setup-token apikey upstream bedrock service_account"`
+	Credentials                         map[string]any       `json:"credentials"`
+	Extra                               map[string]any       `json:"extra"`
+	ProxyID                             *int64               `json:"proxy_id"`
+	Concurrency                         *int                 `json:"concurrency"`
+	Priority                            *int                 `json:"priority"`
+	RateMultiplier                      *float64             `json:"rate_multiplier"`
+	AdminUsageMultiplier                *float64             `json:"admin_usage_multiplier"`
+	UpstreamRechargeScale               *float64             `json:"upstream_recharge_scale"`
+	LoadFactor                          *int                 `json:"load_factor"`
+	Status                              string               `json:"status" binding:"omitempty,oneof=active inactive error"`
+	GroupIDs                            *[]int64             `json:"group_ids"`
+	ExpiresAt                           *int64               `json:"expires_at"`
+	AutoPauseOnExpired                  *bool                `json:"auto_pause_on_expired"`
+	ProbeEnabled                        *bool                `json:"upstream_billing_probe_enabled"`
+	RateSyncEnabled                     *bool                `json:"upstream_billing_rate_sync_enabled"`
+	UpstreamBillingManualRateMultiplier NullableFloat64Field `json:"upstream_billing_manual_rate_multiplier"`
+	ConfirmMixedChannelRisk             *bool                `json:"confirm_mixed_channel_risk"` // 用户确认混合渠道风险
+	GroupSyncEnabled                    *bool                `json:"upstream_billing_group_sync_enabled"`
 }
 
 // BulkUpdateAccountsRequest represents the payload for bulk editing accounts
@@ -1336,7 +1335,6 @@ func (h *AccountHandler) Update(c *gin.Context) {
 		RateSyncEnabled:                        req.RateSyncEnabled,
 		UpstreamBillingManualRateMultiplierSet: req.UpstreamBillingManualRateMultiplier.Set,
 		UpstreamBillingManualRateMultiplier:    req.UpstreamBillingManualRateMultiplier.Value,
-		UpstreamSubscriptionRate:               req.UpstreamSubscriptionRate,
 		SkipMixedChannelCheck:                  skipCheck,
 		GroupSyncEnabled:                       req.GroupSyncEnabled,
 	})
@@ -2144,6 +2142,9 @@ func (h *AccountHandler) BatchClearError(c *gin.Context) {
 		accountID := id // 闭包捕获
 		g.Go(func() error {
 			account, err := h.adminService.ClearAccountError(gctx, accountID)
+			if err == nil {
+				account, err = h.adminService.SetAccountSchedulable(gctx, accountID, true)
+			}
 			if err != nil {
 				mu.Lock()
 				failedCount++

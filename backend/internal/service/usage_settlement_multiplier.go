@@ -43,10 +43,6 @@ func resolveUpstreamCostRateMultiplier(account *Account, requestedAt time.Time) 
 	if requestedAt.IsZero() {
 		requestedAt = time.Now()
 	}
-	if rate, ok := account.SubscriptionRateMultiplier(requestedAt); ok {
-		return rate
-	}
-
 	fallback := account.BaseRateMultiplier()
 	snapshot := decodeUpstreamBillingProbeSnapshot(account.Extra)
 	if snapshot == nil {

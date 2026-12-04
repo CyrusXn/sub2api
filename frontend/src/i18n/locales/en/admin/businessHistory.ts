@@ -5,12 +5,12 @@ export default {
     description: '每日经营指标与充值历史',
     title: '经营历史',
     withdrawalSync: {
-      disabled: '鱼鱼提现同步未开启，经营充值可能尚未包含已打款提现。',
-      pending: '鱼鱼提现同步已开启，正在等待首次同步。',
-      auth_failed: '鱼鱼提现同步暂停入账：凭据可能已过期或访问权限已失效。请更新凭据；下次成功同步后本提示会自动消失。',
-      credentials_unavailable: '鱼鱼提现同步无法读取凭据，请检查服务端凭据配置。',
-      sync_failed: '鱼鱼提现同步未完成，请检查服务端日志。已有入账不受影响，下次计划任务将重试。',
-      status_unavailable: '暂时无法读取鱼鱼提现同步状态，请稍后刷新。'
+      disabled: 'Fish withdrawal sync is disabled; business recharge totals may not include paid withdrawals.',
+      pending: 'Fish withdrawal sync is enabled and waiting for the first sync.',
+      auth_failed: 'Fish withdrawal sync is paused: automatic login failed, authorization expired, or manual verification is required. No withdrawal data was fetched or booked. Check the server-side credentials or complete site verification; this message clears after a successful sync.',
+      credentials_unavailable: 'Fish withdrawal sync cannot read its credentials. Check the server-side credential configuration.',
+      sync_failed: 'Fish withdrawal sync did not complete. Check server logs. Existing entries are unaffected; the next scheduled run will retry.',
+      status_unavailable: 'Fish withdrawal sync status is temporarily unavailable. Refresh and try again.'
     },
     startDate: '开始日期',
     endDate: '结束日期',

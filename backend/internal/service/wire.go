@@ -1000,6 +1000,7 @@ var ProviderSet = wire.NewSet(
 	ProvideUsageIPAttributionServices,
 	ProvideBalanceCenterEventService,
 	ProvideAlertEmailOutboxService,
+	NewAccountSchedulingErrorNotifier,
 	ProvideBalanceCenterService,
 	wire.Bind(new(BalanceCenterUsageEventPublisher), new(*BalanceCenterEventService)),
 	ProvideDashboardService,

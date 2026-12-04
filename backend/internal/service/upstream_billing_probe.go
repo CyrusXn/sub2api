@@ -124,17 +124,16 @@ type UpstreamBillingProbeSettings struct {
 // UpstreamBillingProbeSnapshot is persisted in accounts.extra. Data is kept as
 // a sanitized map so future response fields do not require a database change.
 type UpstreamBillingProbeSnapshot struct {
-	Subscription  *UpstreamSubscriptionRateObservation `json:"subscription,omitempty"`
-	Status        string                               `json:"status"`
-	Data          map[string]any                       `json:"data,omitempty"`
-	Balance       *UpstreamAccountBalanceSnapshot      `json:"balance,omitempty"`
-	ReceivedAt    *time.Time                           `json:"received_at,omitempty"`
-	FreshUntil    *time.Time                           `json:"fresh_until,omitempty"`
-	LastAttemptAt time.Time                            `json:"last_attempt_at"`
-	NextProbeAt   time.Time                            `json:"next_probe_at"`
-	FailureCount  int                                  `json:"failure_count,omitempty"`
-	HTTPStatus    int                                  `json:"http_status,omitempty"`
-	LastError     string                               `json:"last_error,omitempty"`
+	Status        string                          `json:"status"`
+	Data          map[string]any                  `json:"data,omitempty"`
+	Balance       *UpstreamAccountBalanceSnapshot `json:"balance,omitempty"`
+	ReceivedAt    *time.Time                      `json:"received_at,omitempty"`
+	FreshUntil    *time.Time                      `json:"fresh_until,omitempty"`
+	LastAttemptAt time.Time                       `json:"last_attempt_at"`
+	NextProbeAt   time.Time                       `json:"next_probe_at"`
+	FailureCount  int                             `json:"failure_count,omitempty"`
+	HTTPStatus    int                             `json:"http_status,omitempty"`
+	LastError     string                          `json:"last_error,omitempty"`
 	// SyncedRateMultiplier records the value this probe wrote into
 	// accounts.rate_multiplier. It is only set when the account opted into rate
 	// sync and the declared value passed the write-back range check, so the
@@ -144,6 +143,8 @@ type UpstreamBillingProbeSnapshot struct {
 	// ManualRateMultiplier 仅在失败探测时作为管理员兜底，不代表上游自动声明值。
 	ManualRateMultiplier *float64                   `json:"manual_rate_multiplier,omitempty"`
 	RateChange           *UpstreamBillingRateChange `json:"rate_change,omitempty"`
+	// 只传递本轮模型探针的结果，不能从已保存快照或 API 数据复用。
+	RecoveryModelVerified bool `json:"-"`
 }
 
 // UpstreamBillingRateChange 保留最近一次实际变化，不随相同结果或失败探测消失。
@@ -331,6 +332,10 @@ type upstreamBillingProbeSnapshotWriter interface {
 	UpdateUpstreamBillingProbeSnapshot(context.Context, *Account, *UpstreamBillingProbeSnapshot, *float64, BillingGroupInfo) error
 }
 
+type upstreamBillingProbeRecoveryChecker interface {
+	IsAccountErrorRecoveryDue(context.Context, int64, time.Time) (bool, error)
+}
+
 type upstreamBillingManualRateMultiplierUpdater interface {
 	UpdateUpstreamBillingManualRateMultiplier(context.Context, *Account, *float64) error
 }
@@ -476,8 +481,6 @@ func (s *UpstreamBillingProbeService) RunDue(ctx context.Context) error {
 	s.cycleMu.Lock()
 	defer s.cycleMu.Unlock()
 
-	// 订阅到期与请求活跃度无关，按自身开关定期同步，不依赖某个模型账号被探测。
-	s.syncDueBalanceCenterSubscriptions(ctx)
 	s.probeDueUpstreamSiteBalances(ctx)
 	s.consumeBalanceCenterDueEvents(ctx)
 
@@ -515,7 +518,10 @@ func (s *UpstreamBillingProbeService) RunDue(ctx context.Context) error {
 	due := make([]Account, 0, len(accounts))
 	for i := range accounts {
 		account := accounts[i]
-		if !isUpstreamBillingProbeAccount(&account) || !account.IsActive() || !upstreamBillingProbeEnabled(&account) {
+		if !isUpstreamBillingProbeAccount(&account) || !upstreamBillingProbeEnabled(&account) {
+			continue
+		}
+		if !account.IsActive() && account.Status != StatusError {
 			continue
 		}
 		snapshot := decodeUpstreamBillingProbeSnapshot(account.Extra)
@@ -635,8 +641,18 @@ func (s *UpstreamBillingProbeService) probeAccountWithMode(ctx context.Context, 
 			return nil, ErrUpstreamBillingProbeAccountInvalid
 		}
 		if requireEnabled {
-			if !account.IsActive() || !upstreamBillingProbeEnabled(account) {
+			if !upstreamBillingProbeEnabled(account) {
 				return nil, nil
+			}
+			if !account.IsActive() {
+				checker, ok := s.accountRepo.(upstreamBillingProbeRecoveryChecker)
+				if !ok || account.Status != StatusError {
+					return nil, nil
+				}
+				due, err := checker.IsAccountErrorRecoveryDue(ctx, accountID, s.currentTime())
+				if err != nil || !due {
+					return nil, err
+				}
 			}
 			if snapshot := decodeUpstreamBillingProbeSnapshot(account.Extra); snapshot != nil &&
 				!snapshot.NextProbeAt.IsZero() && s.currentTime().Before(snapshot.NextProbeAt) {
@@ -1970,7 +1986,7 @@ func (s *UpstreamBillingProbeService) newWebAccountRequest(
 		return nil, func() {}, err
 	}
 	req.Header.Set("Accept", "application/json")
-	// 鱼鱼会拒绝默认脚本标识；已通过其网页客户端标识验证登录与订阅查询。
+	// 鱼鱼站点拒绝默认脚本标识，余额与账单探测沿用网页客户端标识。
 	if strings.EqualFold(parsed.Hostname(), "sub.anzhiyu.com") {
 		req.Header.Set("User-Agent", "Mozilla/5.0")
 	}
@@ -2277,7 +2293,7 @@ func (s *UpstreamBillingProbeService) updateSnapshot(
 			snapshot.RateChange = &UpstreamBillingRateChange{From: before, To: after, ChangedAt: snapshot.LastAttemptAt}
 		}
 	}
-	s.observeSubscriptionRate(ctx, account, snapshot)
+	snapshot.RecoveryModelVerified = s.verifyRecoveryModel(ctx, account, snapshot)
 	if err := writer.UpdateUpstreamBillingProbeSnapshot(ctx, account, snapshot, rateMultiplier, group); err != nil {
 		return err
 	}

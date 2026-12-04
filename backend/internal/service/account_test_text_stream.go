@@ -37,6 +37,9 @@ func (w *accountTextProbeWriter) Flush() {
 }
 
 func startAccountTextProbePlaceholder(c *gin.Context) func() {
+	if recoveryModelTest(c) != nil {
+		return func() {}
+	}
 	if _, active := c.Writer.(*accountTextProbeWriter); active {
 		return func() {}
 	}
@@ -63,6 +66,10 @@ func startAccountTextProbePlaceholder(c *gin.Context) func() {
 
 func (s *AccountTestService) sendAccountTestText(c *gin.Context, text string) {
 	if text == "" {
+		return
+	}
+	if recoveryModelTest(c) != nil {
+		s.sendEvent(c, TestEvent{Type: "content", Text: text})
 		return
 	}
 	if strings.TrimSpace(text) == "" && !textStreamHasRealOutput(c) {

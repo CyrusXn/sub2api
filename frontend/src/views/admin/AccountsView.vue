@@ -377,8 +377,7 @@
           </template>
           <template #cell-rate_multiplier="{ row }">
             <span class="inline-flex items-center gap-1 text-sm font-mono text-gray-700 dark:text-gray-300">
-              <span>{{ formatMultiplier(upstreamSubscriptionRate(row, upstreamBillingNow) ?? row.rate_multiplier ?? 1) }}x</span>
-              <span v-if="upstreamSubscriptionRate(row, upstreamBillingNow) != null" class="text-xs text-emerald-600" :title="`现金倍率：${row.rate_multiplier ?? 1}x`">订阅</span>
+              <span>{{ formatMultiplier(row.rate_multiplier ?? 1) }}x</span>
               <span
                 v-if="row.extra?.upstream_billing_rate_sync_enabled === true"
                 class="inline-flex cursor-help text-emerald-600 dark:text-emerald-400"
@@ -648,7 +647,6 @@ const includeProxyOnExport = ref(true)
 const showBulkEdit = ref(false)
 const bulkEditTarget = ref<AccountBulkEditTarget | null>(null)
 const showTempUnsched = ref(false)
-import { upstreamSubscriptionRate } from '@/utils/upstreamSubscriptionRate'
 
 const showDeleteDialog = ref(false)
 const showCreateShadowDialog = ref(false)
@@ -2238,6 +2236,10 @@ const handleBulkToggleSchedulable = async (schedulable: boolean) => {
     if (successIds.length > 0) {
       updateSchedulableInList(successIds, schedulable)
     }
+    if (schedulable && successCount > 0) {
+      // 启用调度可能同时恢复错误状态，刷新后端数据以同步状态列和筛选结果。
+      load().catch((error) => console.error('Failed to refresh accounts:', error))
+    }
     if (successCount > 0 && failedCount === 0) {
       const message = schedulable
         ? t('admin.accounts.bulkSchedulableEnabled', { count: successCount })
@@ -2706,7 +2708,8 @@ const handleToggleSchedulable = async (a: Account) => {
   togglingSchedulable.value = a.id
   try {
     const updated = await adminAPI.accounts.setSchedulable(a.id, nextSchedulable)
-    updateSchedulableInList([a.id], updated?.schedulable ?? nextSchedulable)
+    if (updated) patchAccountInList(updated)
+    else updateSchedulableInList([a.id], nextSchedulable)
     resetAutoRefreshCountdown()
   } catch (error) {
     console.error('Failed to toggle schedulable:', error)

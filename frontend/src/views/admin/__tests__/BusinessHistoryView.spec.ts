@@ -36,7 +36,7 @@ const response = {
   ],
   // 实账样例故意与请求估算不同，防止卡片退回估算口径。
   ledger: {
-    cash_balance: 600, subscription_balance: 78.9, total_balance: 678.9,
+    cash_balance: 600, subscription_balance: 0, total_balance: 600,
     known_balance_subtotal: 678.9, unknown_sites: 0,
     lifetime_consumption_estimate: 8254.07, lifetime_profit_estimate: -8174.07,
     opening_balance: 600, closing_balance: 660.25,

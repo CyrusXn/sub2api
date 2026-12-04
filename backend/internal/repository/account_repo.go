@@ -50,7 +50,8 @@ type accountRepository struct {
 	// 确保粘性会话能及时感知账号不可用状态。
 	// Used to proactively sync account snapshot to cache when status changes,
 	// ensuring sticky sessions can promptly detect unavailable accounts.
-	schedulerCache service.SchedulerCache
+	schedulerCache       service.SchedulerCache
+	accountErrorNotifier *service.AccountSchedulingErrorNotifier
 }
 
 var schedulerNeutralExtraKeyPrefixes = []string{
@@ -113,6 +114,12 @@ func stripCodexFingerprintSeedFromExtraUpdate(extra map[string]any) map[string]a
 // 这是对外暴露的构造函数，返回接口类型以便于依赖注入。
 func NewAccountRepository(client *dbent.Client, sqlDB *sql.DB, schedulerCache service.SchedulerCache) service.AccountRepository {
 	return newAccountRepositoryWithSQL(client, sqlDB, schedulerCache)
+}
+
+func ProvideAccountRepository(client *dbent.Client, sqlDB *sql.DB, schedulerCache service.SchedulerCache, notifier *service.AccountSchedulingErrorNotifier) service.AccountRepository {
+	r := newAccountRepositoryWithSQL(client, sqlDB, schedulerCache)
+	r.accountErrorNotifier = notifier
+	return r
 }
 
 // NewAdminAccountRepository exposes the account repository's atomic duplication capability
@@ -1538,19 +1545,48 @@ func (r *accountRepository) BatchUpdateLastUsed(ctx context.Context, updates map
 }
 
 func (r *accountRepository) SetError(ctx context.Context, id int64, errorMsg string) error {
-	_, err := r.client.Account.Update().
-		Where(dbaccount.IDEQ(id)).
-		SetStatus(service.StatusError).
-		SetErrorMessage(errorMsg).
-		SetSchedulable(false).
-		Save(ctx)
+	if scoped := r.accountTransactionScope(ctx); scoped != r {
+		return scoped.SetError(ctx, id, errorMsg)
+	}
+	var name string
+	var newlyStopped bool
+	var stoppedAt time.Time
+	delay := int64(service.AccountErrorRecoveryDelay(errorMsg) / time.Second)
+	// 与调度状态在同一次写入中决定是否立案。重复错误不重置复查时钟，手动暂停也不会获得自动恢复资格。
+	err := scanSingleRow(ctx, r.sql, `
+		WITH previous AS (
+			SELECT id, status, schedulable FROM accounts WHERE id = $1 AND deleted_at IS NULL FOR NO KEY UPDATE
+		), updated AS (
+			UPDATE accounts AS a SET status = 'error', schedulable = FALSE, error_message = $2, updated_at = statement_timestamp(),
+				error_recovery_after = CASE
+					WHEN $3::bigint = 0 THEN NULL
+					WHEN previous.status = 'active' AND previous.schedulable THEN statement_timestamp() + $3 * INTERVAL '1 second'
+					WHEN a.error_message = $2 THEN a.error_recovery_after
+					ELSE NULL END
+			FROM previous WHERE a.id = previous.id
+			RETURNING a.id, a.name, a.updated_at, (previous.status = 'active' AND previous.schedulable) AS newly_stopped
+		), event AS (
+			INSERT INTO scheduler_outbox (event_type, account_id, dedup_key) SELECT $4, id, $5 FROM updated
+			ON CONFLICT (dedup_key) WHERE dedup_key IS NOT NULL DO NOTHING
+		)
+		SELECT name, newly_stopped, updated_at FROM updated
+	`, []any{id, errorMsg, delay, service.SchedulerOutboxEventAccountChanged, schedulerOutboxDedupKey(service.SchedulerOutboxEventAccountChanged, &id, nil, nil)}, &name, &newlyStopped, &stoppedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
 	if err != nil {
 		return err
 	}
-	if err := enqueueSchedulerOutbox(ctx, r.sql, service.SchedulerOutboxEventAccountChanged, &id, nil, nil); err != nil {
-		logger.LegacyPrintf("repository.account", "[SchedulerOutbox] enqueue set error failed: account=%d err=%v", id, err)
-	}
 	r.syncSchedulerAccountSnapshot(ctx, id)
+	if newlyStopped && r.accountErrorNotifier != nil {
+		service.AfterAccountCommit(ctx, func(commitCtx context.Context) {
+			mailCtx, cancel := context.WithTimeout(context.WithoutCancel(commitCtx), 3*time.Second)
+			defer cancel()
+			if err := r.accountErrorNotifier.Notify(mailCtx, id, name, errorMsg, stoppedAt); err != nil {
+				logger.LegacyPrintf("repository.account", "[账号停调告警] 邮件入队失败: account_id=%d", id)
+			}
+		})
+	}
 	return nil
 }
 
@@ -1951,11 +1987,8 @@ func (r *accountRepository) ClearError(ctx context.Context, id int64) error {
 	if scoped := r.accountTransactionScope(ctx); scoped != r {
 		return scoped.ClearError(ctx, id)
 	}
-	_, err := r.client.Account.Update().
-		Where(dbaccount.IDEQ(id)).
-		SetStatus(service.StatusActive).
-		SetErrorMessage("").
-		Save(ctx)
+	_, err := r.sql.ExecContext(ctx, `UPDATE accounts SET status = $2, error_message = '', error_recovery_after = NULL, updated_at = NOW()
+		WHERE id = $1 AND deleted_at IS NULL`, id, service.StatusActive)
 	if err != nil {
 		return err
 	}
@@ -2851,19 +2884,20 @@ func (r *accountRepository) SetSchedulable(ctx context.Context, id int64, schedu
 	if scoped := r.accountTransactionScope(ctx); scoped != r {
 		return scoped.SetSchedulable(ctx, id, schedulable)
 	}
-	_, err := r.client.Account.Update().
-		Where(dbaccount.IDEQ(id)).
-		SetSchedulable(schedulable).
-		Save(ctx)
+	_, err := r.sql.ExecContext(ctx, `
+		WITH updated AS (
+			UPDATE accounts SET schedulable = $2, updated_at = NOW(), error_recovery_after = NULL,
+				status = CASE WHEN $2 AND status = 'error' THEN 'active' ELSE status END,
+				error_message = CASE WHEN $2 AND status = 'error' THEN '' ELSE error_message END
+			WHERE id = $1 AND deleted_at IS NULL RETURNING id
+		)
+		INSERT INTO scheduler_outbox (event_type, account_id, dedup_key) SELECT $3, id, $4 FROM updated
+		ON CONFLICT (dedup_key) WHERE dedup_key IS NOT NULL DO NOTHING
+	`, id, schedulable, service.SchedulerOutboxEventAccountChanged, schedulerOutboxDedupKey(service.SchedulerOutboxEventAccountChanged, &id, nil, nil))
 	if err != nil {
 		return err
 	}
-	if err := enqueueSchedulerOutbox(ctx, r.sql, service.SchedulerOutboxEventAccountChanged, &id, nil, nil); err != nil {
-		logger.LegacyPrintf("repository.account", "[SchedulerOutbox] enqueue schedulable change failed: account=%d err=%v", id, err)
-	}
-	if !schedulable {
-		r.syncSchedulerAccountSnapshot(ctx, id)
-	}
+	r.syncSchedulerAccountSnapshot(ctx, id)
 	return nil
 }
 
@@ -3167,7 +3201,7 @@ func (r *accountRepository) updateUpstreamBillingProbeSnapshotInTx(
 		proxyID = *account.ProxyID
 	}
 	result, err := client.ExecContext(ctx, `
-		UPDATE accounts
+		UPDATE accounts AS a
 		SET
 			extra = COALESCE(extra, '{}'::jsonb) || $1::jsonb,
 			rate_multiplier = CASE
@@ -3181,8 +3215,17 @@ func (r *accountRepository) updateUpstreamBillingProbeSnapshotInTx(
 				THEN COALESCE(NULLIF($11, ''), name) ELSE name END,
 			notes = CASE WHEN extra @> '{"upstream_billing_group_sync_enabled": true, "upstream_billing_probe_enabled": true}'::jsonb
 				THEN COALESCE(NULLIF($12, ''), notes) ELSE notes END,
+			status = CASE WHEN recover.ready THEN 'active' ELSE a.status END,
+			schedulable = CASE WHEN recover.ready THEN TRUE ELSE a.schedulable END,
+			error_message = CASE WHEN recover.ready THEN '' ELSE a.error_message END,
+			error_recovery_after = CASE WHEN recover.ready THEN NULL ELSE a.error_recovery_after END,
 			updated_at = NOW()
-		WHERE id = $2
+		FROM (
+			SELECT id AS account_id, $13::boolean AND updated_at = $14 AND `+accountErrorRecoveryDueSQL+`
+				AND extra @> '{"upstream_billing_probe_enabled": true}'::jsonb AND error_recovery_after <= $15 AS ready
+			FROM accounts WHERE id = $2 AND deleted_at IS NULL FOR NO KEY UPDATE
+		) AS recover
+		WHERE a.id = recover.account_id
 			AND platform = $3
 			AND type = $4
 			AND credentials = $5::jsonb
@@ -3191,7 +3234,8 @@ func (r *accountRepository) updateUpstreamBillingProbeSnapshotInTx(
 			AND COALESCE(extra -> 'upstream_billing_probe_enabled', 'null'::jsonb) = $8::jsonb
 			AND COALESCE(extra -> 'upstream_billing_rate_sync_enabled', 'null'::jsonb) = $9::jsonb
 			AND deleted_at IS NULL
-	`, string(payload), account.ID, account.Platform, account.Type, string(credentials), proxyID, string(expectedSnapshotJSON), string(expectedEnabledJSON), string(expectedRateSyncEnabledJSON), rateMultiplier, group.Name, group.Description)
+	`, string(payload), account.ID, account.Platform, account.Type, string(credentials), proxyID, string(expectedSnapshotJSON), string(expectedEnabledJSON), string(expectedRateSyncEnabledJSON), rateMultiplier, group.Name, group.Description,
+		snapshot.RecoveryModelVerified && account.Status == service.StatusError && !account.IsQuotaExceeded() && service.CanRecoverAccountFromBillingProbe(snapshot), account.UpdatedAt, snapshot.LastAttemptAt.UTC())
 	if err != nil {
 		return err
 	}
@@ -3344,8 +3388,17 @@ func (r *accountRepository) BulkUpdate(ctx context.Context, ids []int64, updates
 	}
 	if updates.Schedulable != nil {
 		setClauses = append(setClauses, "schedulable = $"+itoa(idx))
+		if *updates.Schedulable && updates.Status == nil {
+			setClauses = append(setClauses, "status = CASE WHEN status = 'error' THEN 'active' ELSE status END")
+		}
+		if *updates.Schedulable && (updates.Status == nil || *updates.Status == service.StatusActive) {
+			setClauses = append(setClauses, "error_message = CASE WHEN status = 'error' THEN '' ELSE error_message END")
+		}
 		args = append(args, *updates.Schedulable)
 		idx++
+	}
+	if updates.Schedulable != nil || updates.Status != nil {
+		setClauses = append(setClauses, "error_recovery_after = NULL")
 	}
 	if updates.ProbeEnabled != nil {
 		if updates.Extra == nil {
@@ -3566,7 +3619,7 @@ func (r *accountRepository) BulkUpdate(ctx context.Context, ids []int64, updates
 		if updates.Status != nil && (*updates.Status == service.StatusError || *updates.Status == service.StatusDisabled) {
 			shouldSync = true
 		}
-		if updates.Schedulable != nil && !*updates.Schedulable {
+		if updates.Schedulable != nil {
 			shouldSync = true
 		}
 		if shouldSync {
@@ -4049,7 +4102,7 @@ func (r *accountRepository) ListDueUpstreamBillingProbeAccounts(ctx context.Cont
 				extra #>> '{upstream_billing_probe,next_probe_at}' AS next_probe_at
 			FROM accounts
 			WHERE deleted_at IS NULL
-				AND status = 'active'
+				AND (status = 'active' OR (`+accountErrorRecoveryDueSQL+` AND error_recovery_after <= $1))
 				AND type = 'apikey'
 				AND extra @> '{"upstream_billing_probe_enabled": true}'::jsonb
 		), parsed AS MATERIALIZED (
@@ -4132,6 +4185,21 @@ func (r *accountRepository) ListDueUpstreamBillingProbeAccounts(ctx context.Cont
 		}
 	}
 	return out, nil
+}
+
+// 自动复查和写回都检查数据库当前状态，不覆盖人工暂停、未结束的冷却或已过期的账号。
+const accountErrorRecoveryDueSQL = `status = 'error' AND schedulable IS FALSE
+	AND error_recovery_after IS NOT NULL
+	AND (temp_unschedulable_until IS NULL OR temp_unschedulable_until <= NOW())
+	AND (rate_limit_reset_at IS NULL OR rate_limit_reset_at <= NOW())
+	AND (overload_until IS NULL OR overload_until <= NOW())
+	AND (auto_pause_on_expired IS NOT TRUE OR expires_at IS NULL OR expires_at > NOW())`
+
+func (r *accountRepository) IsAccountErrorRecoveryDue(ctx context.Context, id int64, now time.Time) (bool, error) {
+	var due bool
+	err := scanSingleRow(ctx, r.sql, `SELECT EXISTS (SELECT 1 FROM accounts WHERE id = $1 AND deleted_at IS NULL
+		AND `+accountErrorRecoveryDueSQL+` AND error_recovery_after <= $2)`, []any{id, now}, &due)
+	return due, err
 }
 
 // nowUTC is a SQL expression to generate a UTC RFC3339 timestamp string.

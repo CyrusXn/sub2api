@@ -72,7 +72,7 @@ type DashboardBusinessProfitPoint struct {
 	Status           string     `json:"status"`
 }
 
-// DashboardBusinessLedger 按人民币 1:1 记录现金与订阅剩余资产，不重复计入订阅购买价。
+// DashboardBusinessLedger 的当前资产按现金核算；历史兼容字段仍保留既有日快照数据。
 type DashboardBusinessLedger struct {
 	CashBalance          *float64 `json:"cash_balance"`
 	SubscriptionBalance  *float64 `json:"subscription_balance"`

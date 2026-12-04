@@ -782,10 +782,11 @@ func TestUpdateAccountExtraDropsManagedBillingProbeFields(t *testing.T) {
 	}}
 
 	err := (&adminServiceImpl{accountRepo: repo}).UpdateAccountExtra(context.Background(), accountID, map[string]any{
-		"custom":                               "value",
-		UpstreamBillingProbeEnabledExtraKey:    true,
-		UpstreamBillingRateSyncEnabledExtraKey: true,
-		UpstreamBillingProbeExtraKey:           map[string]any{"status": "ok"},
+		"custom":                                "value",
+		UpstreamBillingProbeEnabledExtraKey:     true,
+		UpstreamBillingRateSyncEnabledExtraKey:  true,
+		UpstreamBillingProbeExtraKey:            map[string]any{"status": "ok"},
+		retiredUpstreamSubscriptionRateExtraKey: map[string]any{"enabled": true},
 	})
 
 	require.NoError(t, err)
@@ -793,6 +794,7 @@ func TestUpdateAccountExtraDropsManagedBillingProbeFields(t *testing.T) {
 	require.NotContains(t, repo.accounts[accountID].Extra, UpstreamBillingProbeEnabledExtraKey)
 	require.NotContains(t, repo.accounts[accountID].Extra, UpstreamBillingRateSyncEnabledExtraKey)
 	require.NotContains(t, repo.accounts[accountID].Extra, UpstreamBillingProbeExtraKey)
+	require.NotContains(t, repo.accounts[accountID].Extra, retiredUpstreamSubscriptionRateExtraKey)
 }
 
 func TestBulkUpdateAccountsDropsManagedUpstreamBillingProbeState(t *testing.T) {
@@ -801,10 +803,11 @@ func TestBulkUpdateAccountsDropsManagedUpstreamBillingProbeState(t *testing.T) {
 	input := &BulkUpdateAccountsInput{
 		AccountIDs: []int64{1},
 		Extra: map[string]any{
-			"custom":                               "value",
-			UpstreamBillingProbeEnabledExtraKey:    true,
-			UpstreamBillingRateSyncEnabledExtraKey: true,
-			UpstreamBillingProbeExtraKey:           map[string]any{"status": "ok"},
+			"custom":                                "value",
+			UpstreamBillingProbeEnabledExtraKey:     true,
+			UpstreamBillingRateSyncEnabledExtraKey:  true,
+			UpstreamBillingProbeExtraKey:            map[string]any{"status": "ok"},
+			retiredUpstreamSubscriptionRateExtraKey: map[string]any{"enabled": true},
 		},
 	}
 
@@ -817,6 +820,7 @@ func TestBulkUpdateAccountsDropsManagedUpstreamBillingProbeState(t *testing.T) {
 	require.NotContains(t, repo.bulkUpdates[0].Extra, UpstreamBillingProbeEnabledExtraKey)
 	require.NotContains(t, repo.bulkUpdates[0].Extra, UpstreamBillingRateSyncEnabledExtraKey)
 	require.NotContains(t, repo.bulkUpdates[0].Extra, UpstreamBillingProbeExtraKey)
+	require.NotContains(t, repo.bulkUpdates[0].Extra, retiredUpstreamSubscriptionRateExtraKey)
 }
 
 func TestBulkUpdateAccountsAcceptsDedicatedUpstreamBillingProbeSetting(t *testing.T) {

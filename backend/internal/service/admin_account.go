@@ -21,6 +21,9 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/pkg/pagination"
 )
 
+// 已退役的鱼鱼订阅倍率字段不再允许通过通用 extra 接口重新写入。
+const retiredUpstreamSubscriptionRateExtraKey = "upstream_subscription_rate"
+
 // Account management implementations
 type accountFilteredIDLister interface {
 	ListIDsWithFilters(ctx context.Context, platform, accountType, status, search string, groupID int64, privacyMode string) ([]int64, error)
@@ -723,7 +726,6 @@ func (s *adminServiceImpl) UpdateAccount(ctx context.Context, id int64, input *U
 		}
 	}
 	previousProbeIdentity := upstreamBillingProbeIdentity(account)
-	previousSubscriptionKey := subscriptionRateKeyFingerprint(account)
 	previousOllamaUsageIdentity := ollamaCloudUsageIdentity(account)
 	previousOpenCodeUsageIdentity := openCodeGoUsageIdentity(account)
 	// 安全/身份不变量(影子账号):通用更新路径被 edit/re-auth/refresh/batch 共用,
@@ -806,7 +808,7 @@ func (s *adminServiceImpl) UpdateAccount(ctx context.Context, id int64, input *U
 		delete(normalizedExtra, UpstreamBillingRateSyncEnabledExtraKey)
 		delete(normalizedExtra, UpstreamBillingGroupSyncEnabledExtraKey)
 		delete(normalizedExtra, UpstreamBillingProbeExtraKey)
-		delete(normalizedExtra, upstreamSubscriptionRateKey)
+		delete(normalizedExtra, retiredUpstreamSubscriptionRateExtraKey)
 		delete(normalizedExtra, OllamaCloudUsageSessionExtraKey)
 		delete(normalizedExtra, OllamaCloudUsageAutoRefreshExtraKey)
 		delete(normalizedExtra, OllamaCloudUsageSnapshotExtraKey)
@@ -831,7 +833,7 @@ func (s *adminServiceImpl) UpdateAccount(ctx context.Context, id int64, input *U
 			UpstreamBillingRateSyncEnabledExtraKey,
 			UpstreamBillingGroupSyncEnabledExtraKey,
 			UpstreamBillingProbeExtraKey,
-			upstreamSubscriptionRateKey,
+			retiredUpstreamSubscriptionRateExtraKey,
 			OllamaCloudUsageSessionExtraKey,
 			OllamaCloudUsageAutoRefreshExtraKey,
 			OllamaCloudUsageSnapshotExtraKey,
@@ -871,18 +873,6 @@ func (s *adminServiceImpl) UpdateAccount(ctx context.Context, id int64, input *U
 			return nil, ErrUpstreamBillingGroupSyncRequiresProbe
 		}
 		requestedProbeEnabledUpdate = groupSyncUpdate
-	}
-	if input.UpstreamSubscriptionRate != nil {
-		if input.UpstreamSubscriptionRate.Enabled && previousSubscriptionKey != subscriptionRateKeyFingerprint(account) {
-			return nil, infraerrors.BadRequest("SUBSCRIPTION_KEY_CHANGED", "更换 API Key 后请先保存，再核对新 Key 所属分组并开启订阅倍率")
-		}
-		if err := configureSubscriptionRate(account, input.UpstreamSubscriptionRate); err != nil {
-			return nil, err
-		}
-		if input.UpstreamSubscriptionRate.Enabled {
-			enabled := true
-			requestedProbeEnabledUpdate = &enabled
-		}
 	}
 	if requestedRateSyncEnabledUpdate != nil && *requestedRateSyncEnabledUpdate {
 		if requestedProbeEnabledUpdate != nil && !*requestedProbeEnabledUpdate {
@@ -1132,7 +1122,7 @@ func (s *adminServiceImpl) UpdateAccountExtra(ctx context.Context, id int64, upd
 	delete(updates, UpstreamBillingRateSyncEnabledExtraKey)
 	delete(updates, UpstreamBillingGroupSyncEnabledExtraKey)
 	delete(updates, UpstreamBillingProbeExtraKey)
-	delete(updates, upstreamSubscriptionRateKey)
+	delete(updates, retiredUpstreamSubscriptionRateExtraKey)
 	delete(updates, OllamaCloudUsageSessionExtraKey)
 	delete(updates, OllamaCloudUsageAutoRefreshExtraKey)
 	delete(updates, OllamaCloudUsageSnapshotExtraKey)
@@ -1163,7 +1153,7 @@ func (s *adminServiceImpl) BulkUpdateAccounts(ctx context.Context, input *BulkUp
 	delete(input.Extra, UpstreamBillingRateSyncEnabledExtraKey)
 	delete(input.Extra, UpstreamBillingGroupSyncEnabledExtraKey)
 	delete(input.Extra, UpstreamBillingProbeExtraKey)
-	delete(input.Extra, upstreamSubscriptionRateKey)
+	delete(input.Extra, retiredUpstreamSubscriptionRateExtraKey)
 	delete(input.Extra, OllamaCloudUsageSessionExtraKey)
 	delete(input.Extra, OllamaCloudUsageAutoRefreshExtraKey)
 	delete(input.Extra, OllamaCloudUsageSnapshotExtraKey)

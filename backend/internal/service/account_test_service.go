@@ -410,6 +410,10 @@ func (s *AccountTestService) TestAccountConnection(c *gin.Context, accountID int
 			*testOpts.TestedAccountID = account.ID
 		}
 	}
+	return s.testLoadedAccountConnection(c, account, modelID, prompt, mode, testOpts)
+}
+
+func (s *AccountTestService) testLoadedAccountConnection(c *gin.Context, account *Account, modelID, prompt, mode string, testOpts AccountTestOptions) error {
 	bindAccountTestPlatform(c, account)
 
 	// Route to platform-specific test method
@@ -642,7 +646,7 @@ func (s *AccountTestService) testClaudeAccountConnection(c *gin.Context, account
 		errMsg := fmt.Sprintf("API returned %d: %s", resp.StatusCode, string(body))
 
 		// 403 表示账号被上游封禁，标记为 error 状态
-		if resp.StatusCode == http.StatusForbidden {
+		if resp.StatusCode == http.StatusForbidden && s.accountRepo != nil {
 			_ = s.accountRepo.SetError(ctx, account.ID, errMsg)
 		}
 
@@ -2771,11 +2775,16 @@ func createGeminiTestPayload(modelID string, prompt string) []byte {
 // processGeminiStream processes SSE stream from Gemini API
 func (s *AccountTestService) processGeminiStream(c *gin.Context, body io.Reader) error {
 	reader := bufio.NewReader(body)
+	strict := recoveryModelTest(c) != nil
+	seenReal := false
 
 	for {
 		line, err := reader.ReadString('\n')
 		if err != nil {
 			if err == io.EOF {
+				if strict {
+					return s.sendErrorAndEnd(c, "Gemini stream ended before finishReason")
+				}
 				s.sendEvent(c, TestEvent{Type: "test_complete", Success: true})
 				return nil
 			}
@@ -2789,20 +2798,32 @@ func (s *AccountTestService) processGeminiStream(c *gin.Context, body io.Reader)
 
 		jsonStr := strings.TrimPrefix(line, "data: ")
 		if jsonStr == "[DONE]" {
+			if strict {
+				return s.sendErrorAndEnd(c, "Gemini stream ended before finishReason")
+			}
 			s.sendEvent(c, TestEvent{Type: "test_complete", Success: true})
 			return nil
 		}
 
 		var data map[string]any
 		if err := json.Unmarshal([]byte(jsonStr), &data); err != nil {
+			if strict {
+				return s.sendErrorAndEnd(c, "Invalid Gemini stream event")
+			}
 			continue
 		}
 
+		if strict && data["error"] != nil {
+			return s.sendErrorAndEnd(c, "Gemini stream returned an error")
+		}
 		// Support two Gemini response formats:
 		// - AI Studio: {"candidates": [...]}
 		// - Gemini CLI: {"response": {"candidates": [...]}}
 		if resp, ok := data["response"].(map[string]any); ok && resp != nil {
 			data = resp
+			if strict && data["error"] != nil {
+				return s.sendErrorAndEnd(c, "Gemini stream returned an error")
+			}
 		}
 		if candidates, ok := data["candidates"].([]any); ok && len(candidates) > 0 {
 			if candidate, ok := candidates[0].(map[string]any); ok {
@@ -2811,7 +2832,11 @@ func (s *AccountTestService) processGeminiStream(c *gin.Context, body io.Reader)
 					if parts, ok := content["parts"].([]any); ok {
 						for _, part := range parts {
 							if partMap, ok := part.(map[string]any); ok {
+								if strict && partMap["thought"] == true {
+									continue
+								}
 								if text, ok := partMap["text"].(string); ok && text != "" {
+									seenReal = seenReal || strings.TrimSpace(text) != ""
 									s.sendEvent(c, TestEvent{Type: "content", Text: text})
 								}
 								if inlineData, ok := partMap["inlineData"].(map[string]any); ok {
@@ -2832,6 +2857,9 @@ func (s *AccountTestService) processGeminiStream(c *gin.Context, body io.Reader)
 
 				// Check for completion after extracting content
 				if finishReason, ok := candidate["finishReason"].(string); ok && finishReason != "" {
+					if strict && (!seenReal || (finishReason != "STOP" && finishReason != "MAX_TOKENS")) {
+						return s.sendErrorAndEnd(c, "Gemini stream did not finish with text")
+					}
 					s.sendEvent(c, TestEvent{Type: "test_complete", Success: true})
 					return nil
 				}
@@ -2901,6 +2929,13 @@ func createOpenAIChatCompletionsTestPayload(modelID string, prompt string) map[s
 
 // processClaudeStream processes the SSE stream from Claude API
 func (s *AccountTestService) processClaudeStream(c *gin.Context, body io.Reader) error {
+	if recoveryModelTest(c) != nil {
+		if err := s.processCNProviderAdaptiveAnthropicStream(c, body); err != nil {
+			return err
+		}
+		s.sendEvent(c, TestEvent{Type: "test_complete", Success: true})
+		return nil
+	}
 	reader := bufio.NewReader(body)
 
 	for {
@@ -3000,6 +3035,9 @@ func (s *AccountTestService) processOpenAIChatCompletionsStream(c *gin.Context, 
 			return s.sendErrorAndEnd(c, "Invalid Chat Completions response from /v1/chat/completions: expected JSON data")
 		}
 		seenJSON = true
+		if recoveryModelTest(c) != nil && data["error"] != nil {
+			return s.sendErrorAndEnd(c, "Chat Completions stream returned an error")
+		}
 
 		if errData, ok := data["error"].(map[string]any); ok {
 			errorMsg := "Chat Completions API (/v1/chat/completions) returned an error"
@@ -3047,6 +3085,7 @@ func (s *AccountTestService) processOpenAIStream(c *gin.Context, body io.Reader)
 	stopPlaceholder := startAccountTextProbePlaceholder(c)
 	defer stopPlaceholder()
 	reader := bufio.NewReader(body)
+	strict := recoveryModelTest(c) != nil
 	seenReal := false
 
 	for {
@@ -3070,10 +3109,16 @@ func (s *AccountTestService) processOpenAIStream(c *gin.Context, body io.Reader)
 
 		var data map[string]any
 		if err := json.Unmarshal([]byte(jsonStr), &data); err != nil {
+			if strict {
+				return s.sendErrorAndEnd(c, "Invalid OpenAI stream event")
+			}
 			continue
 		}
 
 		eventType, _ := data["type"].(string)
+		if strict && (data["error"] != nil || eventType == "response.incomplete") {
+			return s.sendErrorAndEnd(c, "OpenAI response did not complete successfully")
+		}
 
 		switch eventType {
 		case "response.output_text.delta":
@@ -3388,6 +3433,18 @@ func (s *AccountTestService) sendEvent(c *gin.Context, event TestEvent) {
 			}
 		}
 	}
+	if result := recoveryModelTest(c); result != nil {
+		// 恢复探针只关心结果，不缓存或输出上游正文。
+		switch event.Type {
+		case "content":
+			result.hasText = result.hasText || strings.TrimSpace(event.Text) != ""
+		case "test_complete":
+			result.completed = event.Success
+		case "error":
+			result.failed = true
+		}
+		return
+	}
 	if event.Type == "error" || event.Type == "test_complete" {
 		if writer, ok := c.Writer.(*accountTextProbeWriter); ok {
 			// 先封住定时器，再写终态，避免终态之后跟出一个迟到的占位事件。
@@ -3409,6 +3466,9 @@ func (s *AccountTestService) sendEvent(c *gin.Context, event TestEvent) {
 
 // sendErrorAndEnd sends an error event and ends the stream
 func (s *AccountTestService) sendErrorAndEnd(c *gin.Context, errorMsg string) error {
+	if recoveryModelTest(c) != nil {
+		errorMsg = "恢复前的模型连接测试未通过"
+	}
 	logAccountTestError(c, errorMsg)
 	s.sendEvent(c, TestEvent{Type: "error", Error: errorMsg})
 	return fmt.Errorf("%s", errorMsg)

@@ -48,24 +48,3 @@ func (h *BalanceCenterHandler) SaveAsset(c *gin.Context) {
 	}
 	response.Success(c, nil)
 }
-
-func (h *BalanceCenterHandler) SyncSubscription(c *gin.Context) {
-	prober, ok := h.prober.(interface {
-		SyncBalanceCenterSubscription(context.Context, int64) (*service.BalanceCenterAsset, error)
-	})
-	if !ok {
-		response.InternalError(c, "订阅同步服务不可用")
-		return
-	}
-	id, err := strconv.ParseInt(c.Param("id"), 10, 64)
-	if err != nil || id <= 0 {
-		response.BadRequest(c, "站点 ID 无效")
-		return
-	}
-	result, err := prober.SyncBalanceCenterSubscription(c.Request.Context(), id)
-	if err != nil {
-		response.BadRequest(c, err.Error())
-		return
-	}
-	response.Success(c, result)
-}
