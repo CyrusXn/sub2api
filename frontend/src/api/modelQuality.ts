@@ -91,6 +91,7 @@ export function safeModelQualityHTML(content: string): string {
     FORBID_ATTR: ['src', 'srcset', 'action', 'formaction', 'target'],
     RETURN_DOM_FRAGMENT: true
   })
+  if (!clean) return ''
   // SVG 的本地 defs/use 引用不触发网络，必须保留；其它 URL 一律移除。
   for (const node of clean.querySelectorAll('*')) {
     for (const name of node.getAttributeNames()) {

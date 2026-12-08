@@ -2,7 +2,9 @@ package service
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"html"
@@ -97,6 +99,7 @@ type balanceNotifyRelayEvent struct {
 	OldBalance     float64                      `json:"old_balance,omitempty"`
 	CurrentBalance float64                      `json:"current_balance,omitempty"`
 	Cost           float64                      `json:"cost,omitempty"`
+	DeductionKey   string                       `json:"deduction_key,omitempty"`
 	QuotaDims      []balanceNotifyRelayQuotaDim `json:"quota_dims,omitempty"`
 }
 
@@ -349,7 +352,7 @@ func (s *BalanceNotifyService) handleRelayedBalanceLow(event *balanceNotifyRelay
 	}
 	return s.sendBalanceLowEmails(
 		ctx, s.collectBalanceNotifyRecipients(user), user.ID, user.Username, user.Email,
-		newBalance, effectiveThreshold, s.getSiteName(ctx), rechargeURL,
+		newBalance, effectiveThreshold, s.getSiteName(ctx), rechargeURL, event.DeductionKey,
 	)
 }
 
@@ -465,15 +468,24 @@ func resolveBalanceThreshold(threshold float64, thresholdType string, totalRecha
 // CheckBalanceAfterDeduction checks if balance crossed below threshold after deduction.
 // Notification is sent only on first crossing: oldBalance >= threshold && newBalance < threshold.
 func (s *BalanceNotifyService) CheckBalanceAfterDeduction(ctx context.Context, user *User, oldBalance, cost float64) {
+	s.CheckBalanceAfterDeductionWithKey(ctx, user, oldBalance, cost, "")
+}
+
+// CheckBalanceAfterDeductionWithKey is CheckBalanceAfterDeduction with the
+// committed deduction identity. The identity scopes the delivery dedup key, so
+// a later deduction that crosses the threshold again alerts even on the same
+// UTC day, while a replay of the same deduction stays deduplicated.
+func (s *BalanceNotifyService) CheckBalanceAfterDeductionWithKey(ctx context.Context, user *User, oldBalance, cost float64, deductionKey string) {
 	if s == nil || user == nil {
 		return
 	}
 	if s.relayOnly {
 		s.enqueueRelayEvent(&balanceNotifyRelayEvent{
-			Type:       "balance_low",
-			User:       balanceNotifyRelayUserFrom(user),
-			OldBalance: oldBalance,
-			Cost:       cost,
+			Type:         "balance_low",
+			User:         balanceNotifyRelayUserFrom(user),
+			OldBalance:   oldBalance,
+			Cost:         cost,
+			DeductionKey: deductionKey,
 		})
 		return
 	}
@@ -488,7 +500,29 @@ func (s *BalanceNotifyService) CheckBalanceAfterDeduction(ctx context.Context, u
 	if !crossedDownward(oldBalance, newBalance, effectiveThreshold) {
 		return
 	}
-	s.dispatchBalanceLowEmail(ctx, user, newBalance, effectiveThreshold, rechargeURL)
+	s.dispatchBalanceLowEmail(ctx, user, newBalance, effectiveThreshold, rechargeURL, deductionKey)
+}
+
+// balanceNotifyDeductionKey identifies one committed deduction. The billing
+// request ID alone can repeat across API keys, so the key ID keeps them apart.
+func balanceNotifyDeductionKey(apiKeyID int64, requestID string) string {
+	requestID = strings.TrimSpace(requestID)
+	if requestID == "" {
+		return ""
+	}
+	return strconv.FormatInt(apiKeyID, 10) + ":" + requestID
+}
+
+// balanceLowReminderKey scopes the balance-low delivery dedup. A deduction key
+// gives every newly committed crossing its own stable reminder key; callers
+// without one keep the historical per-UTC-day behavior.
+func balanceLowReminderKey(deductionKey string) string {
+	deductionKey = strings.TrimSpace(deductionKey)
+	if deductionKey == "" {
+		return time.Now().UTC().Format("2006-01-02")
+	}
+	sum := sha256.Sum256([]byte(deductionKey))
+	return "deduction:" + hex.EncodeToString(sum[:])
 }
 
 // NotifyUserInsufficientBalance 在请求因用户自身余额不足而被拒绝时通知该用户。
@@ -726,12 +760,12 @@ func crossedDownward(oldV, newV, threshold float64) bool {
 }
 
 // dispatchBalanceLowEmail sends within the bounded notification task.
-func (s *BalanceNotifyService) dispatchBalanceLowEmail(ctx context.Context, user *User, newBalance, threshold float64, rechargeURL string) {
+func (s *BalanceNotifyService) dispatchBalanceLowEmail(ctx context.Context, user *User, newBalance, threshold float64, rechargeURL, deductionKey string) {
 	siteName := s.getSiteName(ctx)
 	recipients := s.collectBalanceNotifyRecipients(user)
 	slog.Info("CheckBalanceAfterDeduction: sending notification",
 		"user_id", user.ID, "recipient_count", len(recipients), "new_balance", newBalance, "threshold", threshold)
-	s.sendBalanceLowEmails(ctx, recipients, user.ID, user.Username, user.Email, newBalance, threshold, siteName, rechargeURL)
+	s.sendBalanceLowEmails(ctx, recipients, user.ID, user.Username, user.Email, newBalance, threshold, siteName, rechargeURL, deductionKey)
 }
 
 // quotaDim describes one quota dimension for notification checking.
@@ -970,20 +1004,23 @@ func (s *BalanceNotifyService) sendEmails(parent context.Context, recipients []s
 }
 
 // sendBalanceLowEmails sends balance low notification to all recipients.
-func (s *BalanceNotifyService) sendBalanceLowEmails(parent context.Context, recipients []string, userID int64, userName, userEmail string, balance, threshold float64, siteName, rechargeURL string) bool {
+func (s *BalanceNotifyService) sendBalanceLowEmails(parent context.Context, recipients []string, userID int64, userName, userEmail string, balance, threshold float64, siteName, rechargeURL string, deductionKeys ...string) bool {
 	// 不向额外邮箱或管理员转发用户余额；充值前的各类余额提醒合并为一次。
 	ctx, cancel := context.WithTimeout(parent, emailSendTimeout)
 	defer cancel()
 	return s.sendUserBalanceEmailOnce(ctx, userID, userEmail, userName, balance, threshold, func(email, name string, current float64) bool {
-		return s.sendBalanceLowEmailsToOwner(ctx, []string{email}, userID, name, email, current, threshold, siteName, rechargeURL)
+		return s.sendBalanceLowEmailsToOwner(ctx, []string{email}, userID, name, email, current, threshold, siteName, rechargeURL, deductionKeys...)
 	})
 }
 
-func (s *BalanceNotifyService) sendBalanceLowEmailsToOwner(parent context.Context, recipients []string, userID int64, userName, userEmail string, balance, threshold float64, siteName, rechargeURL string) bool {
+func (s *BalanceNotifyService) sendBalanceLowEmailsToOwner(parent context.Context, recipients []string, userID int64, userName, userEmail string, balance, threshold float64, siteName, rechargeURL string, deductionKeys ...string) bool {
 	// 持久状态已按补款周期去重，模板层不能再用同一天的旧记录吞掉新周期提醒。
 	reminderKey := balanceReminderDay(s.currentTime())
 	if s.leaderLockDB != nil {
 		reminderKey = uuid.NewString()
+		if len(deductionKeys) != 0 && deductionKeys[0] != "" {
+			reminderKey = balanceLowReminderKey(deductionKeys[0])
+		}
 	}
 
 	displayName := userName
