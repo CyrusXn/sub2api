@@ -24,6 +24,7 @@ type PlazaOfficialPricing struct {
 type PlazaModel struct {
 	Name            string
 	Platform        string
+	Availability    string // 公开目录的账号可调度快照，不表示端到端健康。
 	Pricing         *ChannelModelPricing
 	OfficialPricing *PlazaOfficialPricing
 	// LongContextBasis 多档时的计价基准（整单 / 仅超出部分），单档为空。

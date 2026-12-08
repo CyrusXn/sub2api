@@ -1,7 +1,12 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { mount, RouterLinkStub } from '@vue/test-utils'
+import { flushPromises, mount, RouterLinkStub } from '@vue/test-utils'
 
 import HomeView from '../HomeView.vue'
+import { getModelFactory } from '@/api/modelFactory'
+import { listPublic } from '@/api/announcements'
+
+vi.mock('@/api/modelFactory', () => ({ getModelFactory: vi.fn() }))
+vi.mock('@/api/announcements', () => ({ listPublic: vi.fn() }))
 
 const { appStore, authStore } = vi.hoisted(() => ({
   appStore: {
@@ -48,6 +53,7 @@ function mountHome(settings: Record<string, unknown> = {}) {
     global: {
       stubs: {
         RouterLink: RouterLinkStub,
+        Teleport: true,
         LocaleSwitcher: { template: '<div data-testid="locale-switcher" />' },
         Icon: { template: '<span data-testid="icon" />' },
       },
@@ -73,6 +79,8 @@ describe('HomeView compact mode', () => {
     authStore.user = null
     authStore.checkAuth.mockClear()
     appStore.fetchPublicSettings.mockClear()
+    vi.mocked(getModelFactory).mockReset().mockResolvedValue({ description: '', groups: [] })
+    vi.mocked(listPublic).mockReset().mockResolvedValue([])
     localStorage.clear()
     vi.spyOn(window, 'matchMedia').mockReturnValue({ matches: false } as MediaQueryList)
   })
@@ -108,7 +116,7 @@ describe('HomeView compact mode', () => {
     const wrapper = mountHome(settings)
 
     expect(wrapper.find('[data-testid="compact-home"]').exists()).toBe(false)
-    expect(wrapper.find('.terminal-container').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="public-home"]').exists()).toBe(true)
   })
 
   it('links unauthenticated visitors to login', () => {
@@ -171,7 +179,96 @@ describe('HomeView compact mode', () => {
 
     expect(modelPlazaDestination(wrapper)).toBe('/model-factory')
     expect(wrapper.get('main').findAllComponents(RouterLinkStub).map(link => link.props('to')))
-      .toEqual(['/login', '/model-factory'])
+      .toContain('/model-factory')
+  })
+
+  it.each([
+    { authenticated: false, admin: false, path: '/dashboard' },
+    { authenticated: true, admin: false, path: '/dashboard' },
+    { authenticated: true, admin: true, path: '/admin/dashboard' },
+  ])('provides a hero dashboard link (authenticated: $authenticated, admin: $admin)', ({ authenticated, admin, path }) => {
+    authStore.isAuthenticated = authenticated
+    authStore.isAdmin = admin
+    const wrapper = mountHome()
+    const dashboard = wrapper.get('main').findAllComponents(RouterLinkStub)
+      .find(link => link.text() === 'home.goToDashboard')
+
+    expect(dashboard?.props('to')).toBe(path)
+  })
+
+  it.each([true, false])('honors registration settings in the default home header (%s)', (enabled) => {
+    const wrapper = mountHome({ registration_enabled: enabled })
+    const links = wrapper.get('header').findAllComponents(RouterLinkStub).map(link => link.props('to'))
+
+    expect(links).toContain('/login')
+    expect(links.includes('/register')).toBe(enabled)
+  })
+
+  it('shows guest prices, scheduling status, public announcements, and the configured manual', async () => {
+    const data = { description: '', groups: [{
+      id: 1, name: 'Public group', rate_multiplier: 0.5, platform: 'openai',
+      image_rate_independent: true, image_rate_multiplier: 2,
+      models: [
+        {
+          name: 'example-model', platform: 'openai', availability: 'schedulable',
+          pricing: { billing_mode: 'token', input_price: 0.000002, output_price: 0.000008, intervals: null },
+        },
+        {
+          name: 'example-image', platform: 'openai', availability: 'unavailable',
+          pricing: { billing_mode: 'image', per_request_price: 0.02, intervals: null },
+        },
+        {
+          name: 'example-free', platform: 'openai',
+          pricing: { billing_mode: 'per_request', per_request_price: 0, intervals: null },
+        },
+        { name: 'example-unpriced', platform: 'openai', pricing: null },
+      ],
+    }] } as unknown as Awaited<ReturnType<typeof getModelFactory>>
+    vi.mocked(getModelFactory).mockResolvedValue(data)
+    vi.mocked(listPublic).mockResolvedValue([{
+      id: 1, title: 'Public news', content: '**Details**\n\n<img src="/test.png" onerror="alert(1)">', published_at: '2026-12-08T01:00:00Z',
+    }])
+    const wrapper = mountHome({ doc_url: 'https://example.com/manual', api_base_url: 'https://api.example.com/v1' })
+    await flushPromises()
+    const models = wrapper.get('[data-testid="home-models"]')
+    const billingNotice = models.get('[data-testid="model-billing-notice"]')
+    expect(billingNotice.findAll('strong').map(item => item.text())).toEqual([
+      'home.publicCatalog.billingNotice.cnyRule',
+      'home.publicCatalog.billingNotice.details',
+    ])
+    expect(billingNotice.text()).toContain('home.publicCatalog.billingNotice.title')
+    expect(billingNotice.text()).toContain('home.publicCatalog.billingNotice.comparison')
+    const rows = models.findAll('tbody tr')
+    expect(rows[0].text()).toContain('example-model')
+    expect(rows[0].text()).toContain('$1')
+    expect(rows[0].text()).toContain('$4')
+    expect(rows[0].text()).toContain('home.publicCatalog.schedulable')
+    expect(rows[1].text()).toContain('$0.04')
+    expect(rows[1].text()).toContain('home.publicCatalog.unavailable')
+    expect(rows[2].get('td:nth-child(2) .font-mono').text()).toBe('$0')
+    expect(rows[2].text()).toContain('home.publicCatalog.unknown')
+    expect(rows[3].text()).toContain('home.publicCatalog.noPrice')
+    const news = wrapper.get('[data-testid="home-announcements"]').get('button')
+    expect(news.text()).toContain('Public news')
+    await news.trigger('click')
+    expect(wrapper.get('[role="dialog"] .markdown-body strong').text()).toBe('Details')
+    expect(wrapper.get('[role="dialog"] .markdown-body img').attributes('onerror')).toBeUndefined()
+    await wrapper.get('[role="dialog"] .modal-header button').trigger('click')
+    expect(wrapper.get('[data-testid="home-manual"]').attributes('href')).toBe('https://example.com/manual')
+    expect(wrapper.get('#home-guide code').text()).toBe('https://api.example.com/v1')
+    expect(wrapper.get('[data-testid="home-trial"]').text()).toContain('home.publicCatalog.trialNotice')
+    await models.get('input').setValue('no matching model')
+    expect(models.text()).not.toContain('example-model')
+    wrapper.unmount()
+  })
+
+  it('distinguishes catalog and announcement failures from empty data', async () => {
+    vi.mocked(getModelFactory).mockRejectedValue(new Error('unavailable'))
+    vi.mocked(listPublic).mockRejectedValue(new Error('unavailable'))
+    const wrapper = mountHome()
+    await flushPromises()
+    expect(wrapper.get('[data-testid="home-models"]').text()).toContain('modelPlaza.loadFailed')
+    expect(wrapper.get('[data-testid="home-announcements"]').text()).toContain('home.publicCatalog.newsFailed')
   })
 
   it('keeps the public catalog visible when the legacy plaza is disabled', () => {

@@ -411,6 +411,8 @@ export default {
         status: 'Status',
         notifyMode: 'Notify Mode',
         notifyModeHint: 'Popup mode will show a popup notification to users',
+        publicOnHome: 'Show on the public homepage',
+        publicOnHomeHint: 'Once active, anyone can read the full announcement without signing in. Only available for untargeted announcements. Do not share internal information.',
         startsAt: 'Starts At',
         endsAt: 'Ends At',
         startsAtHint: 'Leave empty to start immediately',

@@ -6,6 +6,8 @@
       <p class="mt-1.5 text-sm text-gray-500 dark:text-dark-400">{{ t(descriptionKey) }}</p>
     </div>
 
+    <ModelBillingNotice />
+
     <!-- 全局价格说明(管理员配置,Markdown) -->
     <div
       v-if="descriptionHtml"
@@ -77,6 +79,7 @@ import { useI18n } from 'vue-i18n'
 import { marked } from 'marked'
 import DOMPurify from 'dompurify'
 import Icon from '@/components/icons/Icon.vue'
+import ModelBillingNotice from './ModelBillingNotice.vue'
 import PlazaFilterBar from './PlazaFilterBar.vue'
 import PlazaGroupSection from './PlazaGroupSection.vue'
 import type { ModelPlazaGroup, ModelPlazaResponse } from '@/api/modelPlaza'

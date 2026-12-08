@@ -27,6 +27,7 @@ type publicFactoryAccounts struct{ service.AccountRepository }
 func (*publicFactoryAccounts) ListActive(context.Context) ([]service.Account, error) {
 	return []service.Account{{
 		Name: "private-account-name", Platform: service.PlatformOpenAI, GroupIDs: []int64{1, 2},
+		Status: service.StatusActive, Schedulable: true,
 		Credentials: map[string]any{
 			"api_key":       "private-test-key",
 			"model_mapping": map[string]any{"gpt-4o": "private-upstream-model"},
@@ -54,6 +55,7 @@ func TestModelFactoryAnonymousPublicCatalog(t *testing.T) {
 	require.Equal(t, 0.15, body.Data.Groups[0].RateMultiplier)
 	require.Len(t, body.Data.Groups[0].Models, 1)
 	require.Equal(t, "gpt-4o", body.Data.Groups[0].Models[0].Name)
+	require.Equal(t, "schedulable", body.Data.Groups[0].Models[0].Availability)
 	for _, private := range []string{"私有", "private-account-name", "private-test-key", "private-upstream-model", "credentials", "api_key"} {
 		require.NotContains(t, w.Body.String(), private)
 	}

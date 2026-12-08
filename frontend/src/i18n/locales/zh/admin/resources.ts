@@ -408,6 +408,8 @@ export default {
         status: '状态',
         notifyMode: '通知方式',
         notifyModeHint: '弹窗模式会自动弹出通知给用户',
+        publicOnHome: '在首页向访客公开',
+        publicOnHomeHint: '生效后，未登录访客也能阅读完整公告。仅适用于无定向条件的公告，请勿公开内部信息。',
         startsAt: '开始时间',
         endsAt: '结束时间',
         startsAtHint: '留空表示立即生效',

@@ -7,6 +7,11 @@ import (
 	"strings"
 )
 
+const (
+	modelSchedulable = "schedulable"
+	modelUnavailable = "unavailable"
+)
+
 // ModelFactoryService 按公开分组聚合账号声明的模型，定价复用实际计费解析链。
 type ModelFactoryService struct {
 	accountRepo AccountRepository
@@ -46,10 +51,11 @@ func (s *ModelFactoryService) ListGroups(ctx context.Context) ([]PlazaGroup, err
 			SubscriptionType: g.SubscriptionType, RateMultiplier: g.RateMultiplier,
 			PeakRateEnabled: g.PeakRateEnabled, PeakStart: g.PeakStart, PeakEnd: g.PeakEnd, PeakRateMultiplier: g.PeakRateMultiplier,
 			ImageRateIndependent: g.ImageRateIndependent, ImageRateMultiplier: g.ImageRateMultiplier,
+			VideoRateIndependent: g.VideoRateIndependent, VideoRateMultiplier: g.VideoRateMultiplier,
 			LongContextPricingEnabled: g.LongContextPricingEnabled,
 			Models:                    make([]PlazaModel, 0),
 		}
-		seen := make(map[string]struct{})
+		modelIndexes := make(map[string]int)
 		for _, account := range byGroup[g.ID] {
 			platform := g.Platform
 			if platform == PlatformComposite {
@@ -61,11 +67,17 @@ func (s *ModelFactoryService) ListGroups(ctx context.Context) ([]PlazaGroup, err
 					continue
 				}
 				key := platform + "\x00" + name
-				if _, exists := seen[key]; exists {
+				if index, exists := modelIndexes[key]; exists {
+					if pg.Models[index].Availability != modelSchedulable && account.IsSchedulableForModelWithContext(ctx, name) {
+						pg.Models[index].Availability = modelSchedulable
+					}
 					continue
 				}
-				seen[key] = struct{}{}
-				m := PlazaModel{Name: name, Platform: platform}
+				modelIndexes[key] = len(pg.Models)
+				m := PlazaModel{Name: name, Platform: platform, Availability: modelUnavailable}
+				if account.IsSchedulableForModelWithContext(ctx, name) {
+					m.Availability = modelSchedulable
+				}
 				var resolved *ResolvedPricing
 				if s.plaza.resolver != nil {
 					resolved = s.plaza.resolver.Resolve(ctx, PricingInput{Model: name, GroupID: &g.ID, Group: g})

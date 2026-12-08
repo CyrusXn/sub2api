@@ -3,6 +3,7 @@ package handler
 import (
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/handler/dto"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/response"
@@ -22,6 +23,31 @@ func NewAnnouncementHandler(announcementService *service.AnnouncementService) *A
 	return &AnnouncementHandler{
 		announcementService: announcementService,
 	}
+}
+
+type publicAnnouncement struct {
+	ID          int64     `json:"id"`
+	Title       string    `json:"title"`
+	Content     string    `json:"content"`
+	PublishedAt time.Time `json:"published_at"`
+}
+
+// ListPublic 仅返回首页公开公告所需字段。
+func (h *AnnouncementHandler) ListPublic(c *gin.Context) {
+	items, err := h.announcementService.ListPublic(c.Request.Context())
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	out := make([]publicAnnouncement, 0, len(items))
+	for _, item := range items {
+		publishedAt := item.CreatedAt
+		if item.StartsAt != nil {
+			publishedAt = *item.StartsAt
+		}
+		out = append(out, publicAnnouncement{item.ID, item.Title, item.Content, publishedAt})
+	}
+	response.Success(c, out)
 }
 
 // List handles listing announcements visible to current user
