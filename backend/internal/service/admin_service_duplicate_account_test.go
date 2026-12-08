@@ -143,7 +143,7 @@ func TestDuplicateAccountCopiesConfigurationAndResetsRuntimeState(t *testing.T) 
 		SessionWindowEnd:        &sessionWindowEnd,
 		SessionWindowStatus:     "active",
 	}
-	source.Extra[UpstreamBillingProbeEnabledExtraKey] = true
+	source.Extra[UpstreamBillingProbeEnabledExtraKey] = false
 	source.Extra[UpstreamBillingRateSyncEnabledExtraKey] = true
 	source.Extra[UpstreamBillingProbeExtraKey] = map[string]any{"status": "ok"}
 	require.NoError(t, repo.Create(ctx, source))
@@ -161,10 +161,11 @@ func TestDuplicateAccountCopiesConfigurationAndResetsRuntimeState(t *testing.T) 
 	require.Equal(t, source.GroupIDs, duplicate.GroupIDs)
 	require.Equal(t, source.Credentials, duplicate.Credentials)
 	require.Equal(t, map[string]any{
-		"config":         map[string]any{"region": "us-east-1"},
-		"items":          []any{map[string]any{"enabled": true}},
-		"quota_limit":    float64(1000),
-		"codex_cli_only": true,
+		"config":                            map[string]any{"region": "us-east-1"},
+		"items":                             []any{map[string]any{"enabled": true}},
+		"quota_limit":                       float64(1000),
+		"codex_cli_only":                    true,
+		UpstreamBillingProbeEnabledExtraKey: true,
 	}, duplicate.Extra)
 	require.NotContains(t, duplicate.Extra, UpstreamBillingRateSyncEnabledExtraKey)
 	require.NotNil(t, duplicate.ExpiresAt)
@@ -183,6 +184,8 @@ func TestDuplicateAccountCopiesConfigurationAndResetsRuntimeState(t *testing.T) 
 
 	require.Equal(t, StatusActive, duplicate.Status)
 	require.False(t, duplicate.Schedulable)
+	require.True(t, upstreamBillingProbeEnabled(duplicate))
+	require.False(t, upstreamBillingRateSyncEnabled(duplicate))
 	require.Empty(t, duplicate.ErrorMessage)
 	require.Nil(t, duplicate.LastUsedAt)
 	require.Nil(t, duplicate.RateLimitedAt)
@@ -199,6 +202,7 @@ func TestDuplicateAccountCopiesConfigurationAndResetsRuntimeState(t *testing.T) 
 	duplicate.Extra["items"].([]any)[0].(map[string]any)["enabled"] = false
 	storedSource, getErr := repo.GetByID(ctx, source.ID)
 	require.NoError(t, getErr)
+	require.False(t, upstreamBillingProbeEnabled(storedSource))
 	require.Equal(t, "source-token", storedSource.Credentials["nested"].(map[string]any)["token"])
 	require.Equal(t, "us-east-1", storedSource.Extra["config"].(map[string]any)["region"])
 	require.Equal(t, true, storedSource.Extra["items"].([]any)[0].(map[string]any)["enabled"])

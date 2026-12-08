@@ -43,6 +43,8 @@ const (
 	upstreamBillingProbeMinIntervalMinutes      = 5
 	upstreamBillingProbeMaxIntervalMinutes      = 24 * 60
 	upstreamBillingProbeCycleInterval           = 10 * time.Second
+	upstreamBillingProbeRepairInterval          = 5 * time.Minute
+	upstreamBillingProbeRepairBatchSize         = 100
 	upstreamSiteBalanceReminderMaxSitesPerCycle = 20
 	upstreamBillingProbeRequestTimeout          = 10 * time.Second
 	upstreamBillingProbeMaxBodyBytes            = 64 * 1024
@@ -287,23 +289,24 @@ type UpstreamBillingProbeService struct {
 	settingService     *SettingService
 	upstreamSites      *UpstreamSiteCredentialService
 
-	parentCtx           context.Context
-	parentCancel        context.CancelFunc
-	wg                  sync.WaitGroup
-	mu                  sync.Mutex
-	started             bool
-	stopped             bool
-	cycleMu             sync.Mutex
-	probeGroup          singleflight.Group
-	probeSlots          chan struct{}
-	now                 func() time.Time
-	lockCache           LeaderLockCache
-	db                  *sql.DB
-	instanceID          string
-	webTokenMu          sync.Mutex
-	webTokens           map[string]cachedWebAccountToken
-	balanceCenterEvents *BalanceCenterEventService
-	balanceCenterStore  interface {
+	parentCtx               context.Context
+	parentCancel            context.CancelFunc
+	wg                      sync.WaitGroup
+	mu                      sync.Mutex
+	started                 bool
+	stopped                 bool
+	cycleMu                 sync.Mutex
+	nextProbeSwitchRepairAt time.Time // 由 cycleMu 保护
+	probeGroup              singleflight.Group
+	probeSlots              chan struct{}
+	now                     func() time.Time
+	lockCache               LeaderLockCache
+	db                      *sql.DB
+	instanceID              string
+	webTokenMu              sync.Mutex
+	webTokens               map[string]cachedWebAccountToken
+	balanceCenterEvents     *BalanceCenterEventService
+	balanceCenterStore      interface {
 		PersistSnapshot(context.Context, *BalanceCenterSnapshot) (*BalanceCenterSnapshot, error)
 	}
 	upstreamSiteBalanceReminderRepo UpstreamSiteBalanceReminderRepository
@@ -342,6 +345,10 @@ type upstreamBillingManualRateMultiplierUpdater interface {
 
 type upstreamBillingProbeDueAccountLister interface {
 	ListDueUpstreamBillingProbeAccounts(context.Context, time.Time, int) ([]Account, error)
+}
+
+type upstreamBillingProbeSwitchRepairer interface {
+	EnableMissingUpstreamBillingProbes(context.Context, int) (int, error)
 }
 
 func NewUpstreamBillingProbeService(
@@ -511,6 +518,7 @@ func (s *UpstreamBillingProbeService) RunDue(ctx context.Context) error {
 	defer releaseUpstreamBillingProbeLeaderLock(cadenceRelease, lockNow.Truncate(upstreamBillingProbeCycleInterval).Add(upstreamBillingProbeCycleInterval))
 
 	now := s.currentTime()
+	s.repairProbeSwitches(ctx, now)
 	accounts, err := s.listDueAccounts(ctx, now)
 	if err != nil {
 		return fmt.Errorf("list enabled upstream billing probes: %w", err)
@@ -561,6 +569,23 @@ func (s *UpstreamBillingProbeService) RunDue(ctx context.Context) error {
 		})
 	}
 	return group.Wait()
+}
+
+func (s *UpstreamBillingProbeService) repairProbeSwitches(ctx context.Context, now time.Time) {
+	repairer, ok := s.accountRepo.(upstreamBillingProbeSwitchRepairer)
+	if !ok || now.Before(s.nextProbeSwitchRepairAt) {
+		return
+	}
+	repaired, err := repairer.EnableMissingUpstreamBillingProbes(ctx, upstreamBillingProbeRepairBatchSize)
+	if err != nil {
+		// 补开失败不耽误已开启账号的正常探测，下一轮可以重试。
+		logger.LegacyPrintf("service.upstream_billing_probe", "repair_probe_switches_failed: err=%v", err)
+		return
+	}
+	// 满批可能还有积压，下一轮继续；常态下每五分钟检查一次。
+	if repaired < upstreamBillingProbeRepairBatchSize {
+		s.nextProbeSwitchRepairAt = now.Add(upstreamBillingProbeRepairInterval)
+	}
 }
 
 func (s *UpstreamBillingProbeService) consumeBalanceCenterDueEvents(ctx context.Context) {
@@ -829,10 +854,44 @@ func (s *UpstreamBillingProbeService) fetchBilling(ctx context.Context, account 
 	result.apiKey = apiKey
 	result.proxyURL = proxyURL
 	result.tlsProfile = tlsProfile
-	probeURL := buildOpenAIEndpointURL(normalizedBaseURL, "/v1/sub2api/billing")
+	return s.fetchBillingKeyEndpoint(ctx, account, result, "/v1/sub2api/billing", includeGroup, now)
+}
+
+func (s *UpstreamBillingProbeService) fetchBillingKeyEndpoint(
+	ctx context.Context, account *Account, target upstreamBillingReply, endpoint string, includeGroup bool, now time.Time,
+) (upstreamBillingReply, error) {
 	probeCtx, cancel := context.WithTimeout(ctx, upstreamBillingProbeRequestTimeout)
 	defer cancel()
-	req, err := http.NewRequestWithContext(probeCtx, http.MethodGet, probeURL, nil)
+	probeURL := buildOpenAIEndpointURL(target.baseURL, endpoint)
+	result, err := s.requestBillingKeyEndpoint(probeCtx, account, target, probeURL, includeGroup, now)
+	if !errors.Is(err, errBillingUnsupported) || !upstreamBillingSupportsWebAccount(target.baseURL) {
+		return result, err
+	}
+	// Gemini 等可能把模型基址配成 /v1beta，但同站点的账务接口仍在 /v1。
+	// 只在原路径明确不支持时替换末尾版本段，保留站点前缀和同一个超时预算。
+	base, parseErr := url.Parse(target.baseURL)
+	if parseErr != nil {
+		return result, err
+	}
+	path := strings.TrimRight(base.Path, "/")
+	lastSlash := strings.LastIndex(path, "/")
+	if lastSlash < 0 {
+		return result, err
+	}
+	prefix, version := path[:lastSlash], path[lastSlash+1:]
+	if !isOpenAIAPIVersionSegment(version) || strings.EqualFold(version, "v1") {
+		return result, err
+	}
+	base.Path = prefix + endpoint
+	base.RawPath = ""
+	base.Fragment = ""
+	return s.requestBillingKeyEndpoint(probeCtx, account, target, base.String(), includeGroup, now)
+}
+
+func (s *UpstreamBillingProbeService) requestBillingKeyEndpoint(
+	ctx context.Context, account *Account, result upstreamBillingReply, probeURL string, includeGroup bool, now time.Time,
+) (upstreamBillingReply, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, probeURL, nil)
 	if err != nil {
 		return result, errors.New("request_build_failed")
 	}
@@ -849,9 +908,9 @@ func (s *UpstreamBillingProbeService) fetchBilling(ctx context.Context, account 
 	reqCtx := WithHTTPUpstreamProfile(req.Context(), profile)
 	req = req.WithContext(WithHTTPUpstreamRedirectsDisabled(reqCtx))
 	req.Header.Set("Accept", "application/json")
-	req.Header.Set("Authorization", "Bearer "+apiKey)
+	req.Header.Set("Authorization", "Bearer "+result.apiKey)
 	account.ApplyHeaderOverrides(req.Context(), req.Header)
-	resp, err := s.accountTestService.httpUpstream.DoWithTLS(req, proxyURL, account.ID, account.Concurrency, tlsProfile)
+	resp, err := s.accountTestService.httpUpstream.DoWithTLS(req, result.proxyURL, account.ID, account.Concurrency, result.tlsProfile)
 	if err != nil {
 		return result, errors.New("request_failed")
 	}
@@ -963,6 +1022,10 @@ func (s *UpstreamBillingProbeService) probeLoadedAccount(ctx context.Context, ac
 			return s.persistProbeFailure(ctx, account, intervalMinutes, now, reply.status, err.Error(), reply.retryAfter)
 		}
 		balance := s.fetchConfiguredAPIKeyUsageBalance(ctx, account, reply.baseURL, reply.apiKey, reply.proxyURL, reply.tlsProfile, now)
+		// 倍率端故障不应吞掉已配置的网页余额来源；明确限流时不额外发起网页请求。
+		if balance == nil && reply.status != http.StatusTooManyRequests {
+			balance = s.fetchConfiguredWebAccountBalance(ctx, account, reply.baseURL, reply.proxyURL, reply.tlsProfile, now)
+		}
 		return s.persistProbeFailureWithBalance(ctx, account, intervalMinutes, now, reply.status, err.Error(), reply.retryAfter, balance)
 	}
 	data, err := parseUpstreamBillingProbeResponse(reply.body)
@@ -1354,33 +1417,14 @@ func (s *UpstreamBillingProbeService) fetchAPIKeyUsageBalanceWithMode(
 	tlsProfile *tlsfingerprint.Profile,
 	now time.Time,
 ) (*UpstreamAccountBalanceSnapshot, string) {
-	usageURL := buildOpenAIEndpointURL(baseURL, "/v1/usage")
-	probeCtx, cancel := context.WithTimeout(ctx, upstreamBillingProbeRequestTimeout)
-	defer cancel()
-	req, err := http.NewRequestWithContext(probeCtx, http.MethodGet, usageURL, nil)
+	reply, err := s.fetchBillingKeyEndpoint(ctx, account, upstreamBillingReply{
+		baseURL: baseURL, apiKey: apiKey, proxyURL: proxyURL, tlsProfile: tlsProfile,
+	}, "/v1/usage", false, now)
 	if err != nil {
 		return nil, ""
 	}
-	profile := HTTPUpstreamProfileDefault
-	if account.Platform == PlatformOpenAI {
-		profile = HTTPUpstreamProfileOpenAI
-	}
-	req = req.WithContext(WithHTTPUpstreamRedirectsDisabled(WithHTTPUpstreamProfile(req.Context(), profile)))
-	req.Header.Set("Accept", "application/json")
-	req.Header.Set("Authorization", "Bearer "+apiKey)
-	account.ApplyHeaderOverrides(req.Context(), req.Header)
-
-	resp, err := s.accountTestService.httpUpstream.DoWithTLS(req, proxyURL, account.ID, account.Concurrency, tlsProfile)
-	if err != nil || resp == nil || resp.Body == nil {
-		return nil, ""
-	}
-	defer func() { _ = resp.Body.Close() }()
-	body, err := io.ReadAll(io.LimitReader(resp.Body, upstreamBillingProbeMaxBodyBytes+1))
-	if err != nil || len(body) > upstreamBillingProbeMaxBodyBytes || resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, ""
-	}
 	var root map[string]any
-	if err := json.Unmarshal(body, &root); err != nil {
+	if err := json.Unmarshal(reply.body, &root); err != nil {
 		return nil, ""
 	}
 	amount, ok := numberFromAny(root["balance"])
@@ -1394,7 +1438,7 @@ func (s *UpstreamBillingProbeService) fetchAPIKeyUsageBalanceWithMode(
 		Unit:          unit,
 		ReceivedAt:    probeTimePtr(now),
 		LastAttemptAt: now,
-		HTTPStatus:    resp.StatusCode,
+		HTTPStatus:    reply.status,
 	}, strings.TrimSpace(upstreamBillingStringFromAny(root["mode"]))
 }
 

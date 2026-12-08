@@ -4085,6 +4085,53 @@ func (r *accountRepository) FindByExtraField(ctx context.Context, key string, va
 	return r.accountsToService(ctx, accounts)
 }
 
+// EnableMissingUpstreamBillingProbes 只合并探测开关，不覆盖倍率、同步配置或探测快照。
+func (r *accountRepository) EnableMissingUpstreamBillingProbes(ctx context.Context, limit int) (int, error) {
+	if limit <= 0 {
+		return 0, nil
+	}
+	if r.sql == nil {
+		return 0, errors.New("account repository SQL executor not configured")
+	}
+	const enabled = `'{"upstream_billing_probe_enabled": true}'::jsonb`
+	// 跳过其他请求正在编辑的账号，不阻塞定时探测；这些行留待下次检查。
+	rows, err := r.sql.QueryContext(ctx, `
+		WITH candidates AS (
+			SELECT id FROM accounts
+			WHERE deleted_at IS NULL
+				AND type = 'apikey'
+				AND platform ~ '[^[:space:]]'
+				AND NOT (COALESCE(extra, '{}'::jsonb) @> `+enabled+`)
+			ORDER BY id
+			LIMIT $1
+			FOR UPDATE SKIP LOCKED
+		)
+		UPDATE accounts AS a
+		SET extra = COALESCE(a.extra, '{}'::jsonb) || `+enabled+`, updated_at = NOW()
+		FROM candidates
+		WHERE a.id = candidates.id
+		RETURNING a.id
+	`, limit)
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = rows.Close() }()
+	ids := make([]int64, 0, limit)
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return 0, err
+		}
+		ids = append(ids, id)
+	}
+	if err := rows.Err(); err != nil {
+		return 0, err
+	}
+	// 只刷新账号快照，不触发调度桶重建。
+	r.syncSchedulerAccountSnapshots(ctx, ids)
+	return len(ids), nil
+}
+
 // ListDueUpstreamBillingProbeAccounts bounds result hydration and network work
 // to limit. PostgreSQL must still filter and order all enabled candidates;
 // MATERIALIZED avoids repeating the defensive timestamp parse expression.

@@ -459,7 +459,7 @@ func buildAccountForCreate(input *CreateAccountInput, accountExtra map[string]an
 	if input.Platform == PlatformOllamaCloud && input.Type != AccountTypeAPIKey {
 		return nil, errors.New("ollama_cloud accounts only support apikey credentials")
 	}
-	// 探测快照属于系统运行态；新建 OpenAI API Key 默认开启自动探测，调用方仍可显式关闭。
+	// 不继承探测运行态或开关；新建和复制均按账号类型应用默认值。
 	delete(accountExtra, UpstreamBillingProbeEnabledExtraKey)
 	delete(accountExtra, UpstreamBillingRateSyncEnabledExtraKey)
 	delete(accountExtra, UpstreamBillingGroupSyncEnabledExtraKey)
@@ -487,7 +487,7 @@ func buildAccountForCreate(input *CreateAccountInput, accountExtra map[string]an
 	if groupSync && input.ProbeEnabled != nil && !*input.ProbeEnabled {
 		return nil, ErrUpstreamBillingGroupSyncRequiresProbe
 	}
-	probeEnabled := input.Platform == PlatformOpenAI && input.Type == AccountTypeAPIKey
+	probeEnabled := isUpstreamBillingProbeAccount(account)
 	if input.ProbeEnabled != nil {
 		probeEnabled = *input.ProbeEnabled
 	}

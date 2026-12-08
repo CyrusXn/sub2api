@@ -88,6 +88,100 @@ func upstreamBillingProbeValidBody() io.ReadCloser {
 	}`))
 }
 
+func TestUpstreamBillingProbeQueuesBalanceAndDeclaredRateAlertsAcrossPlatforms(t *testing.T) {
+	for _, platform := range []string{PlatformAnthropic, PlatformGemini, PlatformGrok} {
+		t.Run(platform, func(t *testing.T) {
+			account := &Account{
+				ID: 150, Platform: platform, Type: AccountTypeAPIKey, Status: StatusActive,
+				Credentials: map[string]any{"api_key": "sk-standard", "base_url": "https://relay.example/v1"},
+			}
+			if platform == PlatformGemini {
+				account.Credentials["base_url"] = "https://relay.example/v1beta"
+			}
+			repo := &upstreamBillingProbeAccountRepo{accounts: map[int64]*Account{account.ID: account}}
+			upstream := &webAccountRateHTTPStub{standardStatus: http.StatusOK, usageStatus: http.StatusOK,
+				standardResponse: `{"object":"sub2api.key_billing","schema_version":1,"billing_scope":"token","group_rate_multiplier":0.4,"resolved_rate_multiplier":0.4,"peak_rate_enabled":false,"effective_rate_multiplier":0.4,"observed_at":"2026-12-08T02:00:00Z"}`,
+				usageResponse:    `{"mode":"unrestricted","balance":12,"unit":"USD"}`,
+			}
+			svc := newUpstreamBillingProbeTestService(repo, upstream, &upstreamBillingProbeSettingRepo{})
+			now := time.Date(2026, 12, 8, 2, 0, 0, 0, time.UTC)
+			svc.now = func() time.Time { return now }
+			center := NewBalanceCenterService(&balanceCenterServiceRepositoryStub{}, &balanceCenterSettingRepoStub{values: map[string]string{
+				SettingKeyBalanceCenterEnabled:             "true",
+				SettingKeyBalanceCenterEmailEnabled:        "true",
+				SettingKeyBalanceCenterLowBalanceThreshold: "10",
+				SettingKeyBalanceCenterEmailRecipient:      "ops@example.com",
+			}})
+			outbox := &balanceCenterAlertOutboxStub{}
+			center.SetAlertEmailOutbox(outbox)
+			svc.SetBalanceCenterRepository(center)
+
+			probe := func() *UpstreamBillingProbeSnapshot {
+				t.Helper()
+				snapshot, err := svc.ProbeAccount(context.Background(), account.ID)
+				require.NoError(t, err)
+				now = now.Add(time.Minute)
+				return snapshot
+			}
+			baseline := probe()
+			require.Equal(t, UpstreamBillingProbeStatusOK, baseline.Status)
+			require.NotNil(t, baseline.Balance)
+			require.Empty(t, outbox.inputs, "首次倍率只建立基线")
+			if platform == PlatformGemini {
+				require.Equal(t, []string{"GET /v1beta/sub2api/billing", "GET /v1/sub2api/billing", "GET /v1beta/usage", "GET /v1/usage"}, upstream.requestPaths())
+			}
+
+			// 倍率端临时失败时，API Key 若不暴露钱包，仍用现有网站凭据取得余额。
+			attachUpstreamSiteCredential(svc, "relay.example")
+			upstream.standardStatus = http.StatusBadGateway
+			upstream.usageStatus = http.StatusNotFound
+			upstream.balanceResponse = `{"code":0,"data":{"balance":4}}`
+			partial := probe()
+			require.Equal(t, UpstreamBillingProbeStatusFailed, partial.Status)
+			require.NotNil(t, partial.Balance)
+			require.Equal(t, 4.0, *partial.Balance.Amount)
+			require.Len(t, outbox.inputs, 1)
+			require.Equal(t, BalanceCenterAlertLowBalance, outbox.inputs[0].AlertType)
+
+			upstream.standardStatus = http.StatusOK
+			upstream.standardResponse = strings.ReplaceAll(upstream.standardResponse, "0.4", "0.7")
+			upstream.balanceStatus = http.StatusBadGateway
+			changed := probe()
+			require.Equal(t, UpstreamBillingProbeStatusOK, changed.Status)
+			require.Equal(t, UpstreamBillingProbeStatusFailed, changed.Balance.Status)
+			require.Len(t, outbox.inputs, 2)
+			require.Equal(t, BalanceCenterAlertMultiplierChanged, outbox.inputs[1].AlertType)
+			require.Contains(t, outbox.inputs[1].BodyHTML, "0.4")
+			require.Contains(t, outbox.inputs[1].BodyHTML, "0.7")
+			probe()
+			require.Len(t, outbox.inputs, 2, "相同倍率不重复告警")
+		})
+	}
+}
+
+func TestUpstreamBillingProbeGeminiDoesNotRetryVersionOrLoginOnRateLimit(t *testing.T) {
+	account := &Account{
+		ID: 150, Platform: PlatformGemini, Type: AccountTypeAPIKey, Status: StatusActive,
+		Credentials: map[string]any{"api_key": "sk-standard", "base_url": "https://relay.example/api/v1beta"},
+	}
+	repo := &upstreamBillingProbeAccountRepo{accounts: map[int64]*Account{account.ID: account}}
+	upstream := &httpUpstreamRecorder{resp: jsonResponse(http.StatusTooManyRequests, `{"message":"limited"}`)}
+	svc := newUpstreamBillingProbeTestService(repo, upstream, &upstreamBillingProbeSettingRepo{})
+	attachUpstreamSiteCredential(svc, "relay.example")
+
+	snapshot, err := svc.ProbeAccount(context.Background(), account.ID)
+	require.NoError(t, err)
+	require.Equal(t, UpstreamBillingProbeStatusFailed, snapshot.Status)
+	require.Nil(t, snapshot.Balance)
+	require.Len(t, upstream.requests, 2)
+	require.Equal(t, "/api/v1beta/sub2api/billing", upstream.requests[0].URL.Path)
+	require.Equal(t, "/api/v1beta/usage", upstream.requests[1].URL.Path)
+	for _, req := range upstream.requests {
+		require.Equal(t, "relay.example", req.URL.Host)
+		require.True(t, HTTPUpstreamRedirectsDisabled(req.Context()))
+	}
+}
+
 func TestUpstreamBillingProbeGrokAccountPersistsSnapshot(t *testing.T) {
 	account := &Account{
 		ID:          151,

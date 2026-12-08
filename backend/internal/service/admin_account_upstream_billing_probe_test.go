@@ -12,6 +12,27 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestNewAccountDefaultsUpstreamBillingProbeAcrossPlatforms(t *testing.T) {
+	for _, platform := range []string{PlatformOpenAI, PlatformAnthropic, PlatformGemini, PlatformGrok} {
+		t.Run(platform, func(t *testing.T) {
+			input := &CreateAccountInput{Platform: platform, Type: AccountTypeAPIKey}
+			account, err := buildAccountForCreate(input, nil)
+			require.NoError(t, err)
+			require.True(t, upstreamBillingProbeEnabled(account))
+			require.False(t, upstreamBillingRateSyncEnabled(account))
+			require.NotContains(t, account.Extra, UpstreamBillingGroupSyncEnabledExtraKey)
+
+			input.ProbeEnabled = new(false)
+			account, err = buildAccountForCreate(input, nil)
+			require.NoError(t, err)
+			require.False(t, upstreamBillingProbeEnabled(account))
+		})
+	}
+	account, err := buildAccountForCreate(&CreateAccountInput{Platform: PlatformAnthropic, Type: AccountTypeOAuth}, nil)
+	require.NoError(t, err)
+	require.False(t, upstreamBillingProbeEnabled(account))
+}
+
 func TestValidateUpstreamRechargeScaleMatchesDatabasePrecision(t *testing.T) {
 	validMin := 0.000001
 	validMax := 9999.999999

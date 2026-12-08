@@ -9,6 +9,30 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestEnableMissingUpstreamBillingProbesBoundsAtomicUpdate(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = db.Close() })
+	var capturedSQL string
+	repo := newAccountRepositoryWithSQL(nil, captureQuerySQL{db: db, captured: &capturedSQL}, nil)
+	ctx := context.Background()
+	count, err := repo.EnableMissingUpstreamBillingProbes(ctx, 0)
+	require.NoError(t, err)
+	require.Zero(t, count)
+
+	mock.ExpectQuery("WITH candidates AS").WithArgs(2).
+		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(1).AddRow(2)).RowsWillBeClosed()
+	count, err = repo.EnableMissingUpstreamBillingProbes(ctx, 2)
+	require.NoError(t, err)
+	require.Equal(t, 2, count)
+	normalized := normalizeSQLWhitespace(capturedSQL)
+	require.Contains(t, normalized, "deleted_at IS NULL AND type = 'apikey'")
+	require.Contains(t, normalized, `NOT (COALESCE(extra, '{}'::jsonb) @> '{"upstream_billing_probe_enabled": true}'::jsonb)`)
+	require.Contains(t, normalized, "ORDER BY id LIMIT $1 FOR UPDATE SKIP LOCKED")
+	require.Contains(t, normalized, `SET extra = COALESCE(a.extra, '{}'::jsonb) || '{"upstream_billing_probe_enabled": true}'::jsonb`)
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
 func TestAccountRepositoryListDueUpstreamBillingProbeAccountsBoundsQuery(t *testing.T) {
 	db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherRegexp))
 	require.NoError(t, err)

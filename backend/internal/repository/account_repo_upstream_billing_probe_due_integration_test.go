@@ -12,6 +12,53 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestEnableMissingUpstreamBillingProbesIsIdempotent(t *testing.T) {
+	ctx := context.Background()
+	tx := testEntTx(t)
+	repo := newAccountRepositoryWithSQL(tx.Client(), tx, nil)
+	// 隔离此测试的候选行；测试事务结束后回滚。
+	_, err := tx.ExecContext(ctx, `UPDATE accounts SET deleted_at = NOW() WHERE deleted_at IS NULL`)
+	require.NoError(t, err)
+	insert := func(platform, accountType, extra string, deleted bool) int64 {
+		t.Helper()
+		var id int64
+		err := scanSingleRow(ctx, tx, `
+			INSERT INTO accounts (name, platform, type, status, extra, schedulable, rate_multiplier, deleted_at)
+			VALUES ('probe-switch-repair', $1, $2, 'disabled', $3::jsonb, FALSE, 2.5, CASE WHEN $4 THEN NOW() END)
+			RETURNING id
+		`, []any{platform, accountType, extra, deleted}, &id)
+		require.NoError(t, err)
+		return id
+	}
+	missing := insert("anthropic", service.AccountTypeAPIKey, `{"other":7}`, false)
+	disabled := insert("gemini", service.AccountTypeAPIKey, `{"upstream_billing_probe_enabled":false,"other":7}`, false)
+	enabled := insert("grok", service.AccountTypeAPIKey, `{"upstream_billing_probe_enabled":true,"other":7}`, false)
+	oauth := insert("openai", service.AccountTypeOAuth, `{"other":7}`, false)
+	deleted := insert("grok", service.AccountTypeAPIKey, `{"other":7}`, true)
+	blank := insert("  ", service.AccountTypeAPIKey, `{"other":7}`, false)
+	check := func(id int64, wantEnabled bool) {
+		t.Helper()
+		var probeEnabled, preserved bool
+		err := scanSingleRow(ctx, tx, `SELECT extra @> '{"upstream_billing_probe_enabled":true}'::jsonb,
+			extra @> '{"other":7}'::jsonb AND status = 'disabled' AND NOT schedulable AND rate_multiplier = 2.5
+			FROM accounts WHERE id = $1`, []any{id}, &probeEnabled, &preserved)
+		require.NoError(t, err)
+		require.Equal(t, wantEnabled, probeEnabled, "account %d", id)
+		require.True(t, preserved)
+	}
+	for _, want := range []int{1, 1, 0} {
+		count, err := repo.EnableMissingUpstreamBillingProbes(ctx, 1)
+		require.NoError(t, err)
+		require.Equal(t, want, count)
+	}
+	for _, id := range []int64{missing, disabled, enabled} {
+		check(id, true)
+	}
+	for _, id := range []int64{oauth, deleted, blank} {
+		check(id, false)
+	}
+}
+
 func TestListDueUpstreamBillingProbeAccountsHandlesInvalidCalendarDate(t *testing.T) {
 	ctx := context.Background()
 	tx := testEntTx(t)
