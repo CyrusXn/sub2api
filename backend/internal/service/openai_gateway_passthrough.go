@@ -373,7 +373,7 @@ func (s *OpenAIGatewayService) forwardOpenAIPassthrough(
 			actualModel = reqModel
 		}
 		SetOpsUpstreamModel(c, actualModel)
-		upstreamCtx, releaseUpstreamCtx := detachUpstreamContext(ctx)
+		upstreamCtx, releaseUpstreamCtx := responsesRecoveryUpstreamContext(ctx, c)
 		syncOpenAIResponsesInstructionsEcho(c, body)
 		upstreamReq, buildErr := s.buildUpstreamRequestOpenAIPassthrough(upstreamCtx, c, account, body, token)
 		releaseUpstreamCtx()
@@ -2410,7 +2410,7 @@ func (s *OpenAIGatewayService) handleStreamingResponsePassthrough(
 	if requireTerminal {
 		firstOutputStage = newDefaultOpenAIFirstOutputStage()
 		defer firstOutputStage.Close()
-	} else {
+	} else if !ResponsesTextRecoveryActive(c) {
 		writeOpenAIPassthroughResponseHeaders(c.Writer.Header(), resp.Header, s.responseHeaderFilter)
 	}
 	observer := upstreamResponseModelObserverFromContext(c)
@@ -2423,7 +2423,7 @@ func (s *OpenAIGatewayService) handleStreamingResponsePassthrough(
 	c.Header("Cache-Control", "no-cache")
 	c.Header("Connection", "keep-alive")
 	c.Header("X-Accel-Buffering", "no")
-	if v := resp.Header.Get("x-request-id"); v != "" && !requireTerminal {
+	if v := resp.Header.Get("x-request-id"); v != "" && !requireTerminal && !ResponsesTextRecoveryActive(c) {
 		c.Header("x-request-id", v)
 	}
 
@@ -2671,8 +2671,12 @@ func (s *OpenAIGatewayService) handleStreamingResponsePassthrough(
 				suppressCurrentEvent = true
 			}
 			if requireTerminal && trimmedData == "[DONE]" && !sawTerminalEvent {
+				const msg = "OpenAI Responses stream ended without response.completed"
+				if failover := s.recoverResponsesTextStreamFailure(c, account, true, resp, mappedModel, nil, msg); failover != nil {
+					return resultWithUsage(), failover
+				}
 				if !openAIStreamClientOutputStarted(c, clientOutputStarted) {
-					return resultWithUsage(), s.newOpenAIResponsesCompletionFailover(c, account, true, resp, mappedModel, nil, "OpenAI Responses stream ended without response.completed")
+					return resultWithUsage(), s.newOpenAIResponsesCompletionFailover(c, account, true, resp, mappedModel, nil, msg)
 				}
 				_ = s.writeOpenAIResponsesReadFailure(ctx, c, account, true, resp, responseID, originalModel, mappedModel, createdAtTracker.Value(), ErrOpenAIUpstreamStreamTruncated)
 				return resultWithUsage(), newOpenAIUpstreamStreamReadError(ErrOpenAIUpstreamStreamTruncated)
@@ -2689,6 +2693,9 @@ func (s *OpenAIGatewayService) handleStreamingResponsePassthrough(
 					return resultWithUsage(), s.newOpenAIResponsesCompletionFailover(c, account, true, resp, mappedModel, dataBytes, message)
 				}
 				if retry {
+					if failover := s.recoverResponsesTextStreamFailure(c, account, true, resp, mappedModel, dataBytes, message); failover != nil {
+						return resultWithUsage(), failover
+					}
 					s.handleOpenAIStreamTerminalAccountSideEffects(c, account, dataBytes, message, resp.Header, mappedModel)
 				}
 				s.recordOpenAIStreamUpstreamError(c, account, true, upstreamRequestID, "stream_failed", dataBytes, message)
@@ -2735,6 +2742,11 @@ func (s *OpenAIGatewayService) handleStreamingResponsePassthrough(
 					})
 				}
 				outputStarted := openAIStreamClientOutputStarted(c, clientOutputStarted)
+				if outputStarted && !cyberHit && eventType == "response.failed" && openAIStreamFailedEventShouldFailover(dataBytes, failedMessage) {
+					if retry := s.recoverResponsesTextStreamFailure(c, account, true, resp, mappedModel, dataBytes, failedMessage); retry != nil {
+						return resultWithUsage(), retry
+					}
+				}
 				if !outputStarted && !cyberHit {
 					if recoveryErr := newOpenAIEncryptedContentRecoverySignal(dataBytes, failedMessage); recoveryErr != nil {
 						return resultWithUsage(), recoveryErr
@@ -2927,6 +2939,16 @@ func (s *OpenAIGatewayService) handleStreamingResponsePassthrough(
 			return resultWithUsage(), newOpenAIUpstreamStreamReadError(context.DeadlineExceeded)
 		}
 		return resultWithUsage(), s.newOpenAIFirstOutputTimeoutError(ctx, c, account, opsUpstreamProxyID(account), opsUpstreamProxyName(account), startTime, originalModel, effort, timeout, "semantic_output", resp.Header)
+	}
+	if codexFailureTerminal && sawBareError && !sawResponseFailed && !clientDisconnected && openAIStreamErrorEventShouldFailover(bareErrorPayload, failedMessage) {
+		if retry := s.recoverResponsesTextStreamFailure(c, account, true, resp, mappedModel, bareErrorPayload, failedMessage); retry != nil {
+			return resultWithUsage(), retry
+		}
+	}
+	if !sawDone && !sawTerminalEvent && !sawFailedEvent && !clientDisconnected {
+		if retry := s.recoverResponsesTextStreamFailure(c, account, true, resp, mappedModel, nil, "Upstream response stream ended before completion"); retry != nil {
+			return resultWithUsage(), retry
+		}
 	}
 	ensureResponseFailedTerminal()
 	if err := documentScanner.Err(); err != nil {

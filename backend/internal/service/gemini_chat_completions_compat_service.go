@@ -141,6 +141,9 @@ func (s *GeminiMessagesCompatService) forwardClaudeBodyAsOpenAI(
 	// checkedPolicy 是循环内对当前 resp 的错误策略检查结果，未检查时为 nil。
 	var checkedPolicy *ErrorPolicyResult
 	maxAttempts := s.geminiMaxAttemptsPerAccount()
+	if opts.protocol == geminiOpenAIProtocolResponses && ResponsesTextRecoveryActive(c) {
+		maxAttempts = 1 // 候选已经中断时，按排除集换号，不在故障账号上原地等待。
+	}
 	for attempt := 1; attempt <= maxAttempts; attempt++ {
 		upstreamReq, idHeader, err := buildReq(ctx)
 		if err != nil {
@@ -224,7 +227,7 @@ func (s *GeminiMessagesCompatService) forwardClaudeBodyAsOpenAI(
 	if requestID == "" {
 		requestID = resp.Header.Get("x-goog-request-id")
 	}
-	if requestID != "" {
+	if requestID != "" && !ResponsesTextRecoveryActive(c) {
 		c.Header("x-request-id", requestID)
 	}
 
@@ -281,6 +284,13 @@ func (s *GeminiMessagesCompatService) forwardClaudeBodyAsOpenAI(
 	if clientStream {
 		streamRes, err := s.handleOpenAIStreamingResponseFromGemini(ctx, c, resp, startTime, originalModel, account.Type == AccountTypeOAuth, opts)
 		if err != nil {
+			var failoverErr *UpstreamFailoverError
+			if ResponsesTextRecoveryActive(c) && errors.As(err, &failoverErr) && failoverErr.ShouldRetryNextAccount() {
+				appendOpsUpstreamError(c, OpsUpstreamErrorEvent{Platform: account.Platform, AccountID: account.ID, AccountName: account.Name, UpstreamRequestID: requestID, UpstreamStatusCode: failoverErr.StatusCode, Kind: "failover", Message: failoverErr.ClientMessage})
+				if len(failoverErr.ResponseBody) > 0 {
+					s.handleGeminiUpstreamError(ctx, account, failoverErr.StatusCode, resp.Header, failoverErr.ResponseBody)
+				}
+			}
 			return nil, err
 		}
 		usage = streamRes.usage
@@ -605,6 +615,12 @@ func (s *GeminiMessagesCompatService) handleOpenAIStreamingResponseFromGemini(
 	timing := textStreamTimingFromContext(c)
 	finishReason := ""
 	var responseSignal geminiResponseSignal
+	recoverTextStream := func(message string) *UpstreamFailoverError {
+		if opts.protocol != geminiOpenAIProtocolResponses {
+			return nil
+		}
+		return recoverCompatResponsesTextStreamFailure(c, message)
+	}
 	clientDisconnect := false
 	var finalResponse *apicompat.ResponsesResponse
 	stateSaved := false
@@ -703,7 +719,7 @@ func (s *GeminiMessagesCompatService) handleOpenAIStreamingResponseFromGemini(
 				}
 			}
 		}
-		if c.Writer.Written() && roleChunk == nil {
+		if roleChunk == nil && (c.Writer.Written() || opts.protocol == geminiOpenAIProtocolResponses && timing != nil && len(responsesEvents) > 0) {
 			flusher.Flush()
 		}
 		return false
@@ -814,8 +830,22 @@ func (s *GeminiMessagesCompatService) handleOpenAIStreamingResponseFromGemini(
 
 					var geminiResp map[string]any
 					if err := json.Unmarshal(rawBytes, &geminiResp); err == nil {
+						if opts.protocol == geminiOpenAIProtocolResponses && responsesTextRecovery(c) != nil {
+							reason := gjson.GetBytes(rawBytes, "promptFeedback.blockReason").String()
+							if reason != "" && reason != "BLOCK_REASON_UNSPECIFIED" {
+								// 提示词拦截可能没有 candidates 和 finishReason，不能按 EOF 换号。
+								return nil, &UpstreamFailoverError{StatusCode: http.StatusBadGateway, NextAccountAction: NextAccountStop}
+							}
+						}
 						if geminiResp["error"] != nil && timing != nil {
 							err := errors.New("Gemini 流返回错误事件")
+							code := gjson.GetBytes(rawBytes, "error.code").Int()
+							if code == http.StatusTooManyRequests || (code >= 500 && code < 600) {
+								if failover := recoverTextStream(err.Error()); failover != nil {
+									failover.StatusCode, failover.ResponseBody = int(code), bytes.Clone(rawBytes)
+									return nil, failover
+								}
+							}
 							if TextStreamAwaitingOutput(c) {
 								return nil, newTextStreamReadFailoverError(err)
 							}
@@ -976,6 +1006,9 @@ func (s *GeminiMessagesCompatService) handleOpenAIStreamingResponseFromGemini(
 				return streamResult(), nil
 			}
 			if timing != nil && (c.Request == nil || c.Request.Context().Err() == nil) && !errors.Is(err, context.Canceled) {
+				if failover := recoverTextStream("Gemini 流读取中断"); failover != nil {
+					return nil, failover
+				}
 				if TextStreamAwaitingOutput(c) {
 					return nil, newTextStreamReadFailoverError(err)
 				}
@@ -984,11 +1017,22 @@ func (s *GeminiMessagesCompatService) handleOpenAIStreamingResponseFromGemini(
 			return nil, fmt.Errorf("stream read error: %w", err)
 		}
 	}
+	if finishReason == "" && !clientDisconnect {
+		if failover := recoverTextStream("Gemini 流未返回结束原因"); failover != nil {
+			return nil, failover
+		}
+	}
 	if finishReason == "" && TextStreamAwaitingOutput(c) && firstTokenMs == nil && (c.Request == nil || c.Request.Context().Err() == nil) &&
 		!geminiHasBillableInputOnly(resp.StatusCode, false, responseSignal, &usage) {
 		return nil, newTextStreamReadFailoverError(io.EOF)
 	}
 
+	if opts.protocol == geminiOpenAIProtocolResponses && ResponsesTextRecoveryActive(c) && finishReason != "STOP" {
+		if finishReason == "MAX_TOKENS" {
+			return nil, NewResponsesTextRecoveryMismatch()
+		}
+		return nil, &UpstreamFailoverError{StatusCode: http.StatusBadGateway, NextAccountAction: NextAccountStop}
+	}
 	groundingInfo := grounding.Build()
 	if groundingInfo != nil {
 		if annotations := geminiGroundingToResponsesAnnotations(groundingInfo, seenText.seen.String()); len(annotations) > 0 {

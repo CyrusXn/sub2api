@@ -228,7 +228,7 @@ func (s *OpenAIGatewayService) sendCCUpstreamRequest(
 	if err := s.enforceOllamaCloudRequestPricingPreflight(ctx, c, account, body); err != nil {
 		return nil, err
 	}
-	upstreamCtx, releaseUpstreamCtx := detachUpstreamContext(ctx)
+	upstreamCtx, releaseUpstreamCtx := responsesRecoveryUpstreamContext(ctx, c)
 	upstreamReq, err := http.NewRequestWithContext(upstreamCtx, http.MethodPost, targetURL, bytes.NewReader(body))
 	releaseUpstreamCtx()
 	if err != nil {
@@ -307,6 +307,8 @@ type ccStreamScanState struct {
 	Err error
 	// RealOutput 只在扫描到真实文本或工具输出时置位；空白占位不算输出。
 	RealOutput bool
+	// 仅由传输中断或已明确可切号的协议错误置位，不用未知错误启动续接。
+	RecoverableError bool
 }
 
 // scanCCStream 驱动两条 CC 回退路径共享的 SSE 读循环：提取 data 行、在 [DONE]
@@ -326,6 +328,10 @@ func (s *OpenAIGatewayService) scanCCStream(
 ) ccStreamScanState {
 	var st ccStreamScanState
 	var terminal openAIRawStreamTerminalState
+	var candidateCanceled <-chan struct{}
+	if ResponsesTextRecoveryActive(c) && c.Request != nil {
+		candidateCanceled = c.Request.Context().Done()
+	}
 	needsOutput := func() bool {
 		return !st.RealOutput && textStreamTimingFromContext(c) != nil
 	}
@@ -341,6 +347,9 @@ func (s *OpenAIGatewayService) scanCCStream(
 	for {
 		var line string
 		select {
+		case <-candidateCanceled:
+			st.Err = c.Request.Context().Err()
+			return st
 		case <-placeholderCh:
 			writeTextStreamPlaceholder(c, c.Writer)
 			placeholderCh = nil
@@ -349,6 +358,7 @@ func (s *OpenAIGatewayService) scanCCStream(
 			var readErr error
 			line, readErr = pump.deliver(ev, ok)
 			if readErr != nil {
+				st.RecoverableError = !errors.Is(readErr, context.Canceled)
 				if readErr != io.EOF {
 					st.Err = readErr
 					if !errors.Is(readErr, context.Canceled) && !errors.Is(readErr, context.DeadlineExceeded) {
@@ -377,7 +387,8 @@ func (s *OpenAIGatewayService) scanCCStream(
 				message = "upstream stream returned an error event"
 			}
 			st.Err = fmt.Errorf("upstream stream error: %s", sanitizeUpstreamErrorMessage(message))
-			if !st.RealOutput {
+			st.RecoverableError = openAIStreamErrorEventShouldFailover([]byte(payload), message)
+			if !st.RealOutput && (responsesTextRecovery(c) == nil || st.RecoverableError) {
 				st.Err = newTextStreamReadFailoverError(st.Err)
 			}
 			return st

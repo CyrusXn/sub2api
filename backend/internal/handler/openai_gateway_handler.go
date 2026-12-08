@@ -731,6 +731,16 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 		c.Request.Context(), c, sessionHashBody, clientReqModel,
 	))
 	requireCompact := legacyCompact
+	var textRecovery *service.ResponsesTextRecovery
+	if h.cfg != nil && h.cfg.Gateway.ResponsesTextRecoveryEnabled && reqStream && isBareOpenAIResponsesPath(c) && !nativeV2 && !imageIntent {
+		textRecovery = service.EnableResponsesTextRecovery(c, body)
+		// 覆盖选槽、计费等提前退出路径，不能把已开始的客户流静默关掉。
+		defer func() {
+			if textRecovery.Active() && c.Request.Context().Err() == nil {
+				h.handleStreamingAwareError(c, http.StatusBadGateway, "upstream_error", "Upstream response could not be continued", true)
+			}
+		}()
+	}
 
 	maxAccountSwitches := h.maxAccountSwitches
 	switchCount := 0
@@ -980,7 +990,12 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 			}
 		}
 
-		accountReleaseFunc, slotResult := h.acquireResponsesAccountSlot(c, apiKey.GroupID, sessionHash, selection, reqStream, &streamStarted, reqLog)
+		var slotErrorWriter openAISlotErrorWriter
+		if textRecovery.Active() {
+			// 备用账号满载只影响本次尝试；不要提前结束已开始的客户流。
+			slotErrorWriter = func(int, string, string, string) {}
+		}
+		accountReleaseFunc, slotResult := h.acquireOpenAIAccountSlot(c, apiKey.GroupID, sessionHash, selection, reqStream, &streamStarted, reqLog, slotErrorWriter)
 		if slotResult == openAISlotAcquireProfitVetoed {
 			// 利润终检否决：排除该账号重新选号，全池耗尽由下一轮选号报错；
 			// 否决次数达上限则直接终止，避免排队抢槽后才终检的延迟放大。
@@ -991,6 +1006,10 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 			continue
 		}
 		if slotResult != openAISlotAcquireOK {
+			if textRecovery.Active() && !failoverClientGone(c) {
+				failedAccountIDs[account.ID] = struct{}{}
+				continue
+			}
 			return
 		}
 
@@ -1022,7 +1041,26 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 			if isPoolAttempt {
 				forwardCtx = attemptPolicy.AttemptCtx
 			}
-			return h.gatewayService.Forward(forwardCtx, c, account, attemptBody)
+			if textRecovery.Active() {
+				if account.Platform != service.PlatformOpenAI && account.Platform != service.PlatformGrok {
+					return nil, service.NewResponsesTextRecoveryMismatch()
+				}
+				var buildErr error
+				attemptBody, buildErr = textRecovery.BuildAttempt(attemptBody)
+				if buildErr != nil {
+					return nil, buildErr
+				}
+			}
+			res, forwardErr := h.gatewayService.Forward(forwardCtx, c, account, attemptBody)
+			if textRecovery.Active() && forwardErr == nil {
+				if forwardCtx.Err() != nil {
+					return nil, forwardCtx.Err()
+				}
+				if res == nil || !textRecovery.Commit(res) {
+					return nil, service.NewResponsesTextRecoveryMismatch()
+				}
+			}
+			return res, forwardErr
 		}()
 		if h.handleForwardRequestBodyMemoryOverload(c, err, streamStarted) {
 			return
@@ -1098,7 +1136,9 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 					zap.Int64("account_id", account.ID),
 					zap.Error(err),
 				)
-				submitResponsesUsage(result)
+				if !textRecovery.Active() {
+					submitResponsesUsage(result)
+				}
 				return
 			}
 			if failoverClientGone(c) {
@@ -1106,7 +1146,9 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 					zap.Int64("account_id", account.ID),
 					zap.Error(err),
 				)
-				submitResponsesUsage(result)
+				if !textRecovery.Active() {
+					submitResponsesUsage(result)
+				}
 				return
 			}
 			if result != nil && result.ImageCount > 0 {
@@ -1125,7 +1167,7 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 						)
 						return
 					}
-					if !openAIForwardMayFailover(c, writerSizeBeforeForward, failoverErr) {
+					if !textRecovery.Active() && !openAIForwardMayFailover(c, writerSizeBeforeForward, failoverErr) {
 						h.gatewayService.ObserveOpenAIAccountHealthFailure(c.Request.Context(), account, err)
 						h.handleFailoverExhausted(c, failoverErr, true)
 						return
@@ -1146,15 +1188,19 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 						h.gatewayService.ReportOpenAIAccountScheduleResult(account, openAIAccountScheduleModel(c, account, forwardModel, requireCompact, nil), false, nil, err)
 					}
 					if !failoverErr.ShouldRetryNextAccount() {
+						if textRecovery.Active() {
+							h.handleStreamingAwareError(c, http.StatusBadGateway, "upstream_error", "Upstream response could not be continued", true)
+							return
+						}
 						h.handleFailoverExhausted(c, failoverErr, streamStarted)
 						return
 					}
-					if !failoverErr.ExhaustBeforeFirstOutput && !service.IsOpenAIIdentityRoutingActive(c.Request.Context()) && openAIFirstOutputFailoverExhausted(failoverErr, &firstOutputTimeoutSwitchCount) {
+					if !textRecovery.Active() && !failoverErr.ExhaustBeforeFirstOutput && !service.IsOpenAIIdentityRoutingActive(c.Request.Context()) && openAIFirstOutputFailoverExhausted(failoverErr, &firstOutputTimeoutSwitchCount) {
 						h.handleFailoverExhausted(c, failoverErr, streamStarted)
 						return
 					}
 					// 池模式：同账号重试
-					if failoverErr.RetryableOnSameAccount && !service.IsOpenAIIdentityRoutingActive(c.Request.Context()) {
+					if !textRecovery.Active() && failoverErr.RetryableOnSameAccount && !service.IsOpenAIIdentityRoutingActive(c.Request.Context()) {
 						retryLimit := effectiveSameAccountRetryLimit(failoverErr, account)
 						if sameAccountRetryAllowedForPlatform(account.Platform, failoverErr, sameAccountRetryCount[account.ID], retryLimit) {
 							sameAccountRetryCount[account.ID]++
@@ -1180,12 +1226,13 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 					failedAccountIDs[account.ID] = struct{}{}
 					lastFailoverErr = failoverErr
 					// OpenAI 按本轮排除集遍历同组候选，不能被普通换号预算提前截断。
-					if switchCount >= maxAccountSwitches && account.Platform != service.PlatformOpenAI && !failoverErr.ExhaustBeforeFirstOutput && !service.IsOpenAIIdentityRoutingActive(c.Request.Context()) {
+					if !textRecovery.Active() && switchCount >= maxAccountSwitches && account.Platform != service.PlatformOpenAI && !failoverErr.ExhaustBeforeFirstOutput && !service.IsOpenAIIdentityRoutingActive(c.Request.Context()) {
 						h.handleFailoverExhausted(c, failoverErr, streamStarted)
 						return
 					}
 					switchCount++
-					if h.gatewayService.ShouldStopOpenAIOAuth429Failover(account, failoverErr.StatusCode, switchCount, &oauth429FailoverState) {
+					// 仅绕过首字前的固定尝试预算；恢复仍使用同组选路、冷却和去重排除集。
+					if !textRecovery.Active() && h.gatewayService.ShouldStopOpenAIOAuth429Failover(account, failoverErr.StatusCode, switchCount, &oauth429FailoverState) {
 						h.handleFailoverExhausted(c, failoverErr, streamStarted)
 						return
 					}
@@ -1208,6 +1255,10 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 					failoverSwitchFields = appendUpstreamRetryAfterField(failoverSwitchFields, failoverErr)
 					reqLog.Warn("openai.upstream_failover_switching", failoverSwitchFields...)
 					continue
+				}
+				if textRecovery.Active() {
+					h.handleStreamingAwareError(c, http.StatusBadGateway, "upstream_error", "Upstream response could not be continued", true)
+					return
 				}
 				h.gatewayService.ReportOpenAIAccountScheduleResult(account, openAIAccountScheduleModel(c, account, forwardModel, requireCompact, result), false, nil, err)
 				upstreamErrorAlreadyCommunicated := openAIForwardErrorAlreadyCommunicated(c, writerSizeBeforeForward, err)
@@ -4239,6 +4290,11 @@ func (h *OpenAIGatewayHandler) handleConcurrencyError(c *gin.Context, err error,
 }
 
 func (h *OpenAIGatewayHandler) handleFailoverExhausted(c *gin.Context, failoverErr *service.UpstreamFailoverError, streamStarted bool) {
+	if service.ResponsesTextRecoveryActive(c) {
+		// 原连接上的最终失败不能套用备用请求的错误透传规则。
+		h.handleStreamingAwareError(c, http.StatusBadGateway, "upstream_error", "Upstream response could not be continued", true)
+		return
+	}
 	if failoverErr == nil {
 		h.handleFailoverExhaustedSimple(c, http.StatusBadGateway, streamStarted)
 		return
@@ -4474,6 +4530,7 @@ func (h *OpenAIGatewayHandler) handleStreamingAwareErrorWithCode(
 	streamStarted bool,
 	countTowardsSLA bool,
 ) {
+	streamStarted = streamStarted || service.ResponsesTextRecoveryActive(c)
 	// body-signal compact 心跳可能已把响应头提交为 200：先停心跳（建立
 	// happens-before，接管 ResponseWriter），并升级为流内错误处理。
 	if service.StopOpenAICompactSSEKeepaliveCommitted(c) {
@@ -4490,6 +4547,9 @@ func (h *OpenAIGatewayHandler) handleStreamingAwareErrorWithCode(
 		// 通用 `event: error` 帧不被识别为终止事件，会导致
 		// "stream closed before response.completed"。
 		if inboundIsResponses(c) {
+			if service.WriteResponsesTextRecoveryFailure(c, firstNonEmptyString(code, errType), message) {
+				return
+			}
 			if writeResponsesFailedSSE(c, errType, code, message) {
 				return
 			}

@@ -261,11 +261,49 @@ func (s *OpenAIGatewayService) streamChatCompletionsAsResponses(
 		c.Writer.Flush()
 	}
 
+	var unsupportedOutput, refused bool
+	r := responsesTextRecovery(c)
 	scan := s.scanCCStream(c, resp, account, upstreamModel, "openai responses chat fallback", requestID, startTime, func(chunk *apicompat.ChatCompletionsChunk) {
+		for i := range chunk.Choices {
+			choice := &chunk.Choices[i]
+			if r != nil {
+				unsupportedOutput = unsupportedOutput || len(chunk.Choices) > 1 || choice.Index != 0 || len(choice.Delta.Annotations) > 0
+				refused = refused || (choice.Delta.Refusal != nil && strings.TrimSpace(*choice.Delta.Refusal) != "") ||
+					(choice.FinishReason != nil && *choice.FinishReason == "content_filter")
+			}
+			if state.Text.Len() == 0 && TextStreamAwaitingOutput(c) && choice.Delta.Content != nil &&
+				*choice.Delta.Content != "" && strings.TrimSpace(*choice.Delta.Content) == "" {
+				writeTextStreamPlaceholder(c, c.Writer)
+				choice.Delta.Content = nil
+			}
+		}
 		events := apicompat.ChatCompletionsChunkToResponsesEvents(chunk, state)
-		s.cacheReasoningItemsFromEvents(events)
+		if !r.Active() {
+			s.cacheReasoningItemsFromEvents(events)
+		}
 		writeEvents(events)
 	})
+	// CC 转换器为兼容旧上游可以从 EOF 合成 completed；续接不能把截断当成功。
+	// stop/length/内容策略等明确终态与传输断开不同，不能把后两类伪装成 stop。
+	if r != nil {
+		interrupted := state.FinishReason == "" && (scan.RecoverableError || (scan.SawDone && scan.Err == nil))
+		if refused && (r.Active() || interrupted) {
+			// 拒绝是本请求的终止条件，不是账号异常；换号不得绕过上游的明确拒绝。
+			r.start() // 如已交付部分正文，只沿用原 ID 和序号写唯一失败终态。
+			return nil, &UpstreamFailoverError{StatusCode: http.StatusBadGateway, Stage: GatewayFailureStageRequestCompatibility, NextAccountAction: NextAccountStop}
+		}
+		if r.Active() && unsupportedOutput {
+			return nil, NewResponsesTextRecoveryMismatch()
+		}
+		if interrupted && !unsupportedOutput {
+			if failover := s.recoverResponsesTextStreamFailure(c, account, false, resp, upstreamModel, nil, "Upstream Chat Completions stream ended before completion"); failover != nil {
+				return nil, failover
+			}
+		}
+		if r.Active() && scan.Err == nil && state.FinishReason != "stop" {
+			return nil, NewResponsesTextRecoveryMismatch()
+		}
+	}
 
 	if scan.Err != nil {
 		var failover *UpstreamFailoverError
@@ -311,7 +349,9 @@ func (s *OpenAIGatewayService) streamChatCompletionsAsResponses(
 	}
 
 	finalEvents := apicompat.FinalizeChatCompletionsResponsesStream(state)
-	s.cacheReasoningItemsFromEvents(finalEvents)
+	if !r.Active() {
+		s.cacheReasoningItemsFromEvents(finalEvents)
+	}
 	writeEvents(finalEvents)
 	if !clientDisconnected {
 		writeStreamHeaders()

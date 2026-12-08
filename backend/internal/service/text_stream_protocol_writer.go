@@ -30,6 +30,7 @@ type textStreamProtocolWriter struct {
 	sequence      int
 	inputUsage    map[string]any
 	passthrough   bool
+	recovery      *ResponsesTextRecovery
 }
 
 func installTextStreamProtocolWriter(c *gin.Context, state *textStreamTiming) {
@@ -40,7 +41,11 @@ func installTextStreamProtocolWriter(c *gin.Context, state *textStreamTiming) {
 	if !strings.HasSuffix(path, "/messages") && !strings.HasSuffix(path, "/responses") {
 		return
 	}
-	c.Writer = &textStreamProtocolWriter{ResponseWriter: c.Writer, c: c, state: state}
+	w := &textStreamProtocolWriter{ResponseWriter: c.Writer, c: c, state: state, recovery: responsesTextRecovery(c)}
+	if w.recovery != nil {
+		w.recovery.writer = w
+	}
+	c.Writer = w
 	state.protocolWriter = true
 }
 
@@ -50,7 +55,10 @@ func (w *textStreamProtocolWriter) Write(p []byte) (int, error) {
 	if w.err != nil {
 		return 0, w.err
 	}
-	if w.passthrough || w.Status() >= http.StatusBadRequest {
+	if w.recovery.Active() && !strings.Contains(w.Header().Get("Content-Type"), "text/event-stream") {
+		return len(p), nil // 候选 JSON 错误不能混进已经开始的 SSE。
+	}
+	if !w.recovery.Active() && (w.passthrough || w.Status() >= http.StatusBadRequest) {
 		w.passthrough = true
 		if w.pending != "" {
 			w.write(w.pending)
@@ -90,6 +98,18 @@ func (w *textStreamProtocolWriter) Flush() {
 		}
 		frame := w.pending[:end+2]
 		w.pending = w.pending[end+2:]
+		if w.recovery.Active() {
+			// 等待备用账号时仍要维持下游连接；只放行不携带上游数据的保活注释。
+			if frame == ": keepalive\n\n" || frame == ":\n\n" {
+				w.write(frame)
+				continue
+			}
+			event, payload := parseTextStreamSSEFrame(frame)
+			if payload != "" {
+				w.recovery.observe(firstNonEmpty(gjson.Get(payload, "type").String(), event), payload)
+			}
+			continue
+		}
 		if frame == ": \n\n" {
 			w.emitPlaceholder()
 			continue
@@ -215,6 +235,10 @@ func (w *textStreamProtocolWriter) placeholderItem() map[string]any {
 }
 
 func (w *textStreamProtocolWriter) emitFrame(frame string) {
+	if w.recovery != nil {
+		event, payload := parseTextStreamSSEFrame(frame)
+		w.recovery.observe(firstNonEmpty(gjson.Get(payload, "type").String(), event), payload)
+	}
 	if !w.placeholder {
 		w.write(frame)
 		return

@@ -67,8 +67,9 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 		}
 	}
 	guardFirstOutput := firstOutputTimeout > 0
-	stageFirstOutput := account != nil && account.Platform == PlatformOpenAI
-	requireTerminal := requireOpenAIResponsesTerminal(account)
+	guardRecovery := account != nil && account.Platform == PlatformGrok && responsesTextRecovery(c) != nil
+	stageFirstOutput := account != nil && (account.Platform == PlatformOpenAI || guardRecovery)
+	requireTerminal := requireOpenAIResponsesTerminal(account) || guardRecovery
 	var attemptResponseHeaders http.Header
 	if stageFirstOutput {
 		if s.responseHeaderFilter != nil {
@@ -411,6 +412,11 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 			// EOF dispatches the final SSE event even without a trailing blank line.
 			completeGuardedEvent(true)
 		}
+		if codexFailureTerminal && sawBareError && !sawResponseFailed && !clientDisconnected && openAIStreamErrorEventShouldFailover(bareErrorPayload, failedMessage) {
+			if retry := s.recoverResponsesTextStreamFailure(c, account, false, resp, mappedModel, bareErrorPayload, failedMessage); retry != nil {
+				return resultWithUsage(), retry
+			}
+		}
 		if codexFailureTerminal && sawBareError && !sawResponseFailed && bareErrorAccountSideEffectsPending {
 			s.handleOpenAIStreamTerminalAccountSideEffects(c, account, bareErrorPayload, failedMessage, resp.Header, mappedModel)
 			bareErrorAccountSideEffectsPending = false
@@ -448,6 +454,9 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 		}
 		flushPending("Client disconnected during final flush, returning collected usage")
 		if !sawTerminalEvent {
+			if retry := s.recoverResponsesTextStreamFailure(c, account, false, resp, mappedModel, nil, "Upstream response stream ended before completion"); retry != nil {
+				return resultWithUsage(), retry
+			}
 			if openAIStreamClientOutputStarted(c, clientOutputStarted) && !clientDisconnected {
 				s.recordOpenAIProxyStreamDisconnect(account, errors.New("stream ended before terminal event"), upstreamRequestID)
 				_ = s.writeOpenAIResponsesReadFailure(ctx, c, account, false, resp, responseID, originalModel, mappedModel, createdAtStamper.Value(), ErrOpenAIUpstreamStreamTruncated)
@@ -501,6 +510,11 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 		}
 		if errors.Is(scanErr, errOpenAISSEPanic) {
 			return resultWithUsage(), errOpenAISSEPanic, true
+		}
+		if !clientDisconnected && ctx.Err() == nil && !errors.Is(scanErr, bufio.ErrTooLong) {
+			if retry := s.recoverResponsesTextStreamFailure(c, account, false, resp, mappedModel, nil, "Upstream response stream interrupted"); retry != nil {
+				return resultWithUsage(), retry, true
+			}
 		}
 		// 客户端断开/取消请求时，上游读取往往会返回 context canceled。
 		// /v1/responses 的 SSE 事件必须符合 OpenAI 协议；这里不注入自定义 error event，避免下游 SDK 解析失败。
@@ -622,8 +636,11 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 				placeholderSeen = true
 			}
 			if requireTerminal && strings.TrimSpace(data) == "[DONE]" && !sawTerminalEvent {
-				if !openAIStreamClientOutputStarted(c, clientOutputStarted) {
-					streamEarlyErr = s.newOpenAIResponsesCompletionFailover(c, account, false, resp, mappedModel, nil, "OpenAI Responses stream ended without response.completed")
+				const msg = "OpenAI Responses stream ended without response.completed"
+				if failover := s.recoverResponsesTextStreamFailure(c, account, false, resp, mappedModel, nil, msg); failover != nil {
+					streamEarlyErr = failover
+				} else if !openAIStreamClientOutputStarted(c, clientOutputStarted) {
+					streamEarlyErr = s.newOpenAIResponsesCompletionFailover(c, account, false, resp, mappedModel, nil, msg)
 				} else {
 					_ = s.writeOpenAIResponsesReadFailure(ctx, c, account, false, resp, responseID, originalModel, mappedModel, createdAtStamper.Value(), ErrOpenAIUpstreamStreamTruncated)
 					streamEarlyErr = newOpenAIUpstreamStreamReadError(ErrOpenAIUpstreamStreamTruncated)
@@ -643,6 +660,10 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 					return
 				}
 				if retry {
+					if failover := s.recoverResponsesTextStreamFailure(c, account, false, resp, mappedModel, dataBytes, message); failover != nil {
+						streamEarlyErr = failover
+						return
+					}
 					s.handleOpenAIStreamTerminalAccountSideEffects(c, account, dataBytes, message, resp.Header, mappedModel)
 				}
 				s.recordOpenAIStreamUpstreamError(c, account, false, upstreamRequestID, "stream_failed", dataBytes, message)
@@ -696,6 +717,12 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 					})
 				}
 				outputStarted := openAIStreamClientOutputStarted(c, clientOutputStarted)
+				if outputStarted && !cyberHit && eventType == "response.failed" && openAIStreamFailedEventShouldFailover(dataBytes, failedMessage) {
+					if retry := s.recoverResponsesTextStreamFailure(c, account, false, resp, mappedModel, dataBytes, failedMessage); retry != nil {
+						streamEarlyErr = retry
+						return
+					}
+				}
 				if !outputStarted && !cyberHit {
 					if recoveryErr := newOpenAIEncryptedContentRecoverySignal(dataBytes, failedMessage); recoveryErr != nil {
 						sawFailedEvent = true
@@ -1140,6 +1167,10 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 			}
 			if clientDisconnected {
 				return resultWithUsage(), fmt.Errorf("stream usage incomplete after timeout")
+			}
+			if retry := s.recoverResponsesTextStreamFailure(c, account, false, resp, mappedModel, nil, "Upstream response stream timed out before completion"); retry != nil {
+				_ = resp.Body.Close()
+				return resultWithUsage(), retry
 			}
 			logger.LegacyPrintf("service.openai_gateway", "Stream data interval timeout: account=%d model=%s interval=%s", account.ID, originalModel, streamInterval)
 			// 处理流超时，可能标记账户为临时不可调度或错误状态
@@ -1814,6 +1845,10 @@ func (s *OpenAIGatewayService) BindOpenAIHTTPResponseOwner(
 }
 
 func (s *OpenAIGatewayService) bindHTTPResponseAccount(ctx context.Context, c *gin.Context, account *Account, responseID string) {
+	// 私有恢复候选的上游 Response ID 不能注册为客户可续接的会话。
+	if ResponsesTextRecoveryActive(c) {
+		return
+	}
 	if s == nil || account == nil || account.ID <= 0 {
 		return
 	}

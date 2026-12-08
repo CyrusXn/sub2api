@@ -3,14 +3,19 @@
 package handler
 
 import (
+	"bufio"
 	"bytes"
 	"context"
+	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/ctxkey"
@@ -23,24 +28,40 @@ import (
 )
 
 type geminiResponsesHandlerUpstreamStub struct {
-	mu      sync.Mutex
-	urls    []string
-	bodies  [][]byte
-	respond func(call int, req *http.Request, body []byte) *http.Response
+	mu        sync.Mutex
+	urls      []string
+	bodies    [][]byte
+	respond   func(call int, req *http.Request, body []byte) *http.Response
+	byAccount func(int64, *http.Request, []byte) *http.Response
 }
 
-func (u *geminiResponsesHandlerUpstreamStub) Do(req *http.Request, _ string, _ int64, _ int) (*http.Response, error) {
+func (u *geminiResponsesHandlerUpstreamStub) Do(req *http.Request, _ string, accountID int64, _ int) (*http.Response, error) {
 	body, _ := io.ReadAll(req.Body)
 	u.mu.Lock()
 	idx := len(u.bodies)
 	u.urls = append(u.urls, req.URL.String())
 	u.bodies = append(u.bodies, body)
 	u.mu.Unlock()
+	if u.byAccount != nil {
+		return u.byAccount(accountID, req, body), nil
+	}
 	return u.respond(idx, req, body), nil
 }
 
 func (u *geminiResponsesHandlerUpstreamStub) DoWithTLS(req *http.Request, proxyURL string, accountID int64, concurrency int, _ *tlsfingerprint.Profile) (*http.Response, error) {
 	return u.Do(req, proxyURL, accountID, concurrency)
+}
+
+type responsesRecoverySchedulerCache struct{ *groupScopedSchedulerCache }
+
+func (c *responsesRecoverySchedulerCache) GetAccount(ctx context.Context, id int64) (*service.Account, error) {
+	account, err := c.groupScopedSchedulerCache.GetAccount(ctx, id)
+	if account == nil || err != nil {
+		return account, err
+	}
+	// 真实 Redis GetAccount 每次解码出独立副本，不能让请求修改测试快照的母本。
+	copy := *account
+	return &copy, nil
 }
 
 func TestGatewayHandlerResponses_RoutesGeminiGroupNativelyWithPreviousResponseID(t *testing.T) {
@@ -148,4 +169,269 @@ func TestGatewayHandlerResponses_RoutesGeminiGroupNativelyWithPreviousResponseID
 	require.Equal(t, "Remember number 777", gjson.GetBytes(upstream.bodies[1], "contents.0.parts.0.text").String())
 	require.Equal(t, "Remembered 777.", gjson.GetBytes(upstream.bodies[1], "contents.1.parts.0.text").String())
 	require.Equal(t, "What was the number?", gjson.GetBytes(upstream.bodies[1], "contents.2.parts.0.text").String())
+}
+
+func TestCompatResponsesRecoveryOverHTTP(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	testCompatResponsesRecoveryOverHTTP(t, nil)
+}
+
+func testCompatResponsesRecoveryOverHTTP(t *testing.T, wave *recoveryReplayWave) {
+	for _, tc := range []struct {
+		platform, model, path, candidateFault string
+		parallel                              int
+	}{
+		{service.PlatformAnthropic, "claude-sonnet-4", "/v1/messages", "wrong_anchor", 1},
+		{service.PlatformAnthropic, "claude-sonnet-4", "/v1/messages", "busy_backup", 1},
+		{service.PlatformAnthropic, "claude-sonnet-4", "/v1/messages", "slow_header", 1},
+		{service.PlatformAnthropic, "claude-sonnet-4", "/v1/messages", "no_terminal", 56},
+		{service.PlatformGemini, "gemini-4-hydrogen", ":streamGenerateContent", "wrong_anchor", 1},
+		{service.PlatformGemini, "gemini-4-hydrogen", ":streamGenerateContent", "busy_backup", 1},
+		{service.PlatformGemini, "gemini-4-hydrogen", ":streamGenerateContent", "slow_header", 1},
+		{service.PlatformGemini, "gemini-4-hydrogen", ":streamGenerateContent", "no_terminal", 56},
+		{service.PlatformGemini, "gemini-4-hydrogen", ":streamGenerateContent", "content_policy", 1},
+		{service.PlatformGemini, "gemini-4-hydrogen", ":streamGenerateContent", "prompt_blocked", 1},
+	} {
+		if wave != nil {
+			if tc.platform != service.PlatformAnthropic || tc.candidateFault != "no_terminal" {
+				continue
+			}
+			tc.parallel = wave.perPlatform
+		}
+		t.Run(tc.platform+"/"+tc.candidateFault, func(t *testing.T) {
+			if wave != nil {
+				t.Parallel()
+			}
+			const prefix, suffix = "第一段已送达。", "后半段已恢复。"
+			const groupID int64 = 12345
+			group := &service.Group{ID: groupID, Hydrated: true, Platform: tc.platform, Status: service.StatusActive}
+			gid := groupID
+			var accounts []*service.Account
+			for i := 0; i < 3; i++ {
+				id := int64(101 + i)
+				accounts = append(accounts, &service.Account{ID: id, Platform: tc.platform, Status: service.StatusActive, Type: service.AccountTypeAPIKey, Schedulable: true, Concurrency: tc.parallel, Priority: i + 1,
+					AccountGroups: []service.AccountGroup{{AccountID: id, GroupID: gid}}, Credentials: map[string]any{"base_url": "https://api.example.test", "api_key": "sk-test"}})
+			}
+			cfg := &config.Config{RunMode: config.RunModeSimple, Security: config.SecurityConfig{URLAllowlist: config.URLAllowlistConfig{AllowInsecureHTTP: true}}}
+			cfg.Gateway.ResponsesTextRecoveryEnabled = true
+			groups := &groupMapRepo{fakeGroupRepo: &fakeGroupRepo{}, groups: map[int64]*service.Group{groupID: group}}
+			snapshot := service.NewSchedulerSnapshotService(&responsesRecoverySchedulerCache{&groupScopedSchedulerCache{fakeSchedulerCache: &fakeSchedulerCache{accounts: accounts}}}, nil, nil, nil, nil)
+			clientSawPrefix := make(chan struct{})
+			var prefixCount atomic.Int32
+			var accountCalls [3]atomic.Int32
+			var unblock sync.Once
+			allowFault := func() { unblock.Do(func() { close(clientSawPrefix) }) }
+			frame := func(kind string, data gin.H) string {
+				data["type"] = kind
+				payload, _ := json.Marshal(data)
+				return fmt.Sprintf("event: %s\ndata: %s\n\n", kind, payload)
+			}
+			geminiFrame := func(text, stop string) string {
+				candidate := gin.H{"content": gin.H{"role": "model", "parts": []gin.H{{"text": text}}}}
+				if stop != "" {
+					candidate["finishReason"] = stop
+				}
+				payload, _ := json.Marshal(gin.H{"candidates": []gin.H{candidate}, "usageMetadata": gin.H{"promptTokenCount": 20, "candidatesTokenCount": 9}})
+				return "data: " + string(payload) + "\n\n"
+			}
+			upstream := &geminiResponsesHandlerUpstreamStub{byAccount: func(accountID int64, req *http.Request, body []byte) *http.Response {
+				call := int(accountID - 101)
+				accountCalls[call].Add(1)
+				if call == 1 && tc.candidateFault == "slow_header" {
+					timer := time.NewTimer(service.TextStreamPlaceholderDelay + 300*time.Millisecond)
+					defer timer.Stop()
+					select {
+					case <-timer.C:
+					case <-req.Context().Done():
+					}
+				}
+				if !strings.Contains(req.URL.Path, tc.path) || !bytes.Contains(body, []byte("original question")) || (call > 0 && (!bytes.Contains(body, []byte(prefix)) || !bytes.Contains(body, []byte("继续")))) {
+					return &http.Response{StatusCode: 400, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(`{"error":{"message":"invalid fixture request"}}`))}
+				}
+				id := fmt.Sprintf("msg_fixture_%d", call)
+				p, w := io.Pipe()
+				go func() {
+					defer w.Close()
+					write := func(s string) { _, _ = io.WriteString(w, s) }
+					candidateTruncates := call == 1 && (tc.candidateFault == "no_terminal" || tc.candidateFault == "slow_header")
+					text := prefix
+					if call == 1 {
+						text += "失败候选内容不可见"
+						if tc.candidateFault == "wrong_anchor" {
+							text = "错误锚点不可见"
+						}
+					}
+					if call == 2 {
+						text += suffix
+					}
+					if tc.platform == service.PlatformGemini {
+						stop := "STOP"
+						if call == 0 || candidateTruncates {
+							stop = ""
+						}
+						if call == 1 && tc.candidateFault == "content_policy" {
+							stop = "SAFETY"
+						}
+						if call == 1 && tc.candidateFault == "prompt_blocked" {
+							write(`data: {"promptFeedback":{"blockReason":"SAFETY"}}` + "\n\n")
+						} else {
+							write(geminiFrame(text, stop))
+						}
+					} else {
+						write(frame("message_start", gin.H{"message": gin.H{"id": id, "type": "message", "role": "assistant", "model": tc.model, "content": []any{}, "usage": gin.H{"input_tokens": 20}}}))
+						write(frame("content_block_start", gin.H{"index": 0, "content_block": gin.H{"type": "text", "text": ""}}))
+						write(frame("content_block_delta", gin.H{"index": 0, "delta": gin.H{"type": "text_delta", "text": text}}))
+						if call > 0 {
+							write(frame("content_block_stop", gin.H{"index": 0}))
+							write(frame("message_delta", gin.H{"delta": gin.H{"stop_reason": "end_turn"}, "usage": gin.H{"output_tokens": 9}}))
+							if !candidateTruncates {
+								write(frame("message_stop", gin.H{}))
+							}
+						}
+					}
+					if call == 0 {
+						select {
+						case <-clientSawPrefix:
+						case <-req.Context().Done():
+							return
+						case <-time.After(3 * time.Second):
+							return
+						}
+						if tc.platform == service.PlatformGemini {
+							write("data: {\"error\":{\"code\":503,\"status\":\"UNAVAILABLE\"}}\n\n")
+						} else {
+							write(frame("error", gin.H{"error": gin.H{"type": "overloaded_error", "message": "mock incident"}}))
+						}
+					}
+				}()
+				return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": []string{"text/event-stream"}}, Body: p}
+			}}
+			billingCache := service.NewBillingCacheService(nil, nil, nil, nil, nil, nil, cfg, nil)
+			t.Cleanup(billingCache.Stop)
+			concurrency := service.NewConcurrencyService(&fakeConcurrencyCache{})
+			if wave != nil {
+				concurrency = service.NewConcurrencyService(wave)
+			}
+			var schedulerConcurrency *service.ConcurrencyService
+			if tc.candidateFault == "busy_backup" {
+				concurrency = service.NewConcurrencyService(&responsesRecoveryBusyAccountCache{busyID: 102})
+				schedulerConcurrency = concurrency
+				cfg.Gateway.Scheduling.FallbackWaitTimeout = 20 * time.Millisecond
+			}
+			gateway := service.NewGatewayService(nil, groups, nil, nil, nil, nil, nil, nil, cfg, snapshot, schedulerConcurrency, nil, nil, nil, nil, upstream, &service.DeferredService{}, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+			h := &GatewayHandler{gatewayService: gateway, geminiCompatService: service.NewGeminiMessagesCompatService(nil, groups, nil, snapshot, nil, nil, upstream, nil, cfg), billingCacheService: billingCache,
+				concurrencyHelper: NewConcurrencyHelper(concurrency, SSEPingFormatClaude, 0), maxAccountSwitches: 1, maxAccountSwitchesGemini: 1, cfg: cfg}
+			router := gin.New()
+			router.POST("/v1/responses", func(c *gin.Context) {
+				c.Request = c.Request.WithContext(context.WithValue(c.Request.Context(), ctxkey.Group, group))
+				c.Set(string(middleware.ContextKeyAPIKey), &service.APIKey{ID: 19, UserID: 29, GroupID: &gid, Group: group, Status: service.StatusActive, User: &service.User{ID: 29, Concurrency: tc.parallel, Balance: 100}})
+				c.Set(string(middleware.ContextKeyUser), middleware.AuthSubject{UserID: 29, Concurrency: tc.parallel})
+				h.Responses(c)
+			})
+			srv := httptest.NewServer(router)
+			defer srv.Close()
+			defer allowFault()
+			client := srv.Client()
+			client.Timeout = 7 * time.Second
+			type result struct {
+				status    int
+				frames    []string
+				keepalive bool
+				err       error
+			}
+			results := make(chan result, tc.parallel)
+			for range tc.parallel {
+				go func() {
+					res, err := client.Post(srv.URL+"/v1/responses", "application/json", strings.NewReader(fmt.Sprintf(`{"model":%q,"input":"original question","stream":true,"store":false}`, tc.model)))
+					if err != nil {
+						results <- result{err: err}
+						return
+					}
+					defer res.Body.Close()
+					r := result{status: res.StatusCode}
+					scanner := bufio.NewScanner(res.Body)
+					var sawPrefix bool
+					for scanner.Scan() {
+						if scanner.Text() == ": keepalive" {
+							r.keepalive = true
+						}
+						if data, ok := strings.CutPrefix(scanner.Text(), "data: "); ok {
+							r.frames = append(r.frames, data)
+							if !sawPrefix && gjson.Get(data, "type").String() == "response.output_text.delta" && gjson.Get(data, "delta").String() == prefix {
+								sawPrefix = true
+								if wave != nil {
+									wave.sawPrefix(29)
+								}
+								if prefixCount.Add(1) == int32(tc.parallel) && wave == nil {
+									allowFault()
+								}
+							}
+						}
+					}
+					r.err = scanner.Err()
+					results <- r
+				}()
+			}
+			if wave != nil {
+				go func() { <-wave.releaseFaults; allowFault() }()
+			}
+			blocked := tc.candidateFault == "content_policy" || tc.candidateFault == "prompt_blocked"
+			for range tc.parallel {
+				r := <-results
+				require.NoError(t, r.err)
+				require.Equal(t, http.StatusOK, r.status)
+				if tc.candidateFault == "slow_header" {
+					require.True(t, r.keepalive, "等待恢复账号响应头时需要协议保活，不发正文")
+				}
+				var text strings.Builder
+				var responseID string
+				var created, completed, failed int
+				for _, data := range r.frames {
+					require.NotContains(t, data, "继续")
+					require.NotContains(t, data, "错误锚点")
+					require.NotContains(t, data, "失败候选内容")
+					switch gjson.Get(data, "type").String() {
+					case "response.created":
+						created++
+						responseID = gjson.Get(data, "response.id").String()
+					case "response.output_text.delta":
+						text.WriteString(gjson.Get(data, "delta").String())
+					case "response.completed":
+						completed++
+						require.Equal(t, responseID, gjson.Get(data, "response.id").String())
+						require.Equal(t, prefix+suffix, gjson.Get(data, "response.output.0.content.0.text").String())
+					case "response.failed":
+						if blocked {
+							failed++
+							require.Equal(t, responseID, gjson.Get(data, "response.id").String())
+							continue
+						}
+						fallthrough
+					case "error":
+						t.Fatalf("客户连接收到错误：%s；已收到文本 %q", data, text.String())
+					}
+				}
+				require.Equal(t, 1, created)
+				if blocked {
+					require.Equal(t, prefix, text.String())
+					require.Equal(t, 1, failed)
+					require.Zero(t, completed)
+				} else {
+					require.Equal(t, prefix+suffix, text.String())
+					require.Equal(t, 1, completed)
+				}
+			}
+			require.EqualValues(t, tc.parallel, accountCalls[0].Load())
+			if tc.candidateFault == "busy_backup" {
+				require.Zero(t, accountCalls[1].Load(), "不能绕过并发准入调用满载的账号")
+			} else {
+				require.EqualValues(t, tc.parallel, accountCalls[1].Load())
+			}
+			if blocked {
+				require.Zero(t, accountCalls[2].Load(), "内容拦截不能再换号")
+			} else {
+				require.EqualValues(t, tc.parallel, accountCalls[2].Load())
+			}
+		})
+	}
 }

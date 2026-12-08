@@ -625,6 +625,25 @@ func TestOpenAIGatewayService_BindHTTPResponseAccount_DetachesCanceledRequestCon
 	require.Contains(t, cache.sessionBindings, openAIWSResponseAccountCacheKey("resp_http_canceled_001"))
 }
 
+func TestOpenAIGatewayService_BindHTTPResponseAccount_SkipsPrivateRecoveryAttempt(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
+	groupID := int64(4201)
+	c.Set("api_key", &APIKey{ID: 501, GroupID: &groupID})
+	SetOpenAIHTTPResponseOwner(c, 601, 501)
+	c.Set(responsesTextRecoveryKey, &ResponsesTextRecovery{active: true})
+	svc := &OpenAIGatewayService{}
+	account := &Account{ID: 37001, Platform: PlatformOpenAI, Type: AccountTypeAPIKey}
+	svc.bindHTTPResponseAccount(context.Background(), c, account, "resp_private")
+	got, err := svc.getOpenAIWSStateStore().GetResponseAccount(context.Background(), groupID, "resp_private")
+	require.NoError(t, err)
+	require.Zero(t, got, "内部续写的 ID 不能注册为客户会话")
+	owned, err := svc.ValidateOpenAIHTTPResponseOwner(context.Background(), groupID, "resp_private", 601, 501)
+	require.NoError(t, err)
+	require.False(t, owned)
+}
+
 func TestOpenAIGatewayService_GenerateExplicitSessionHash_SkipsContentFallback(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	svc := &OpenAIGatewayService{}

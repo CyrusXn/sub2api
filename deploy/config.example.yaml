@@ -265,6 +265,8 @@ gateway:
   openai_first_output_timeout_seconds: 0
   # Optional high/xhigh/max override (seconds, 0=use the standard timeout)
   openai_high_effort_first_output_timeout_seconds: 0
+  # HTTP Responses 纯文本断流续接。默认关闭，仅用于隔离环境验收。
+  responses_text_recovery_enabled: false
   # Max request body size in bytes (default: 256MB)
   # 请求体最大字节数（默认 256MB）
   max_body_size: 268435456

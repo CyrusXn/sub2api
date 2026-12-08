@@ -75,6 +75,20 @@ func TestRelayOpenAICodexTurnState_ClearsStaleValueWhenUpstreamAbsent(t *testing
 	require.False(t, ok)
 }
 
+func TestRelayOpenAICodexTurnState_KeepsOriginalStateDuringPrivateRecovery(t *testing.T) {
+	svc := &OpenAIGatewayService{}
+	c, _ := newTurnStateTestContext(t, 7, "sess-recovery")
+	svc.relayOpenAICodexTurnState(c, &Account{ID: 42}, http.Header{"X-Codex-Turn-State": {"original"}})
+	c.Set(responsesTextRecoveryKey, &ResponsesTextRecovery{active: true})
+	svc.relayOpenAICodexTurnState(c, &Account{ID: 43}, http.Header{"X-Codex-Turn-State": {"private"}})
+	// 透传分支另外直接记录溯源，也不能覆盖已交付给客户端的原始状态。
+	svc.noteOpenAICodexTurnStateProvenance(c, &Account{ID: 43})
+	require.Equal(t, "original", c.Writer.Header().Get("X-Codex-Turn-State"))
+	raw, ok := svc.openaiCodexTurnStateOrigins.Load(openAICodexTurnStateSeed(c))
+	require.True(t, ok)
+	require.EqualValues(t, 42, raw.(openAICodexTurnStateOrigin).accountID)
+}
+
 func TestStageOpenAICodexTurnState_StagedHeaders(t *testing.T) {
 	svc := &OpenAIGatewayService{}
 	c, _ := newTurnStateTestContext(t, 9, "sess-staged")

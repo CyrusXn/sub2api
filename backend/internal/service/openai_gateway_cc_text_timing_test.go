@@ -32,9 +32,9 @@ func TestCCTextTimingWhitespaceAndErrorRemainRetryable(t *testing.T) {
 			var err error
 			var result *OpenAIForwardResult
 			if path == "/v1/messages" {
-				result, err = svc.streamChatCompletionsAsAnthropic(c, resp, "model", "model", "model", nil, nil, started)
+				result, err = svc.streamChatCompletionsAsAnthropic(c, resp, nil, "model", "model", "model", nil, nil, started)
 			} else {
-				result, err = svc.streamChatCompletionsAsResponses(c, resp, "model", nil, nil, false, nil, "model", "model", nil, nil, started)
+				result, err = svc.streamChatCompletionsAsResponses(c, resp, nil, "model", nil, nil, false, nil, "model", "model", nil, nil, started)
 			}
 			var failover *UpstreamFailoverError
 			require.ErrorAs(t, err, &failover)
@@ -54,7 +54,7 @@ func TestCCTextTimingEmptyEOFIsRetryable(t *testing.T) {
 	SetTextStreamRequestStart(c, time.Now(), "model")
 	ensureTextStreamTimingForRequest(c, time.Now())
 	svc := &OpenAIGatewayService{cfg: rawChatCompletionsTestConfig()}
-	st := svc.scanCCStream(c, &http.Response{Body: io.NopCloser(strings.NewReader("data: [DONE]\n\n"))}, "test", "", time.Now(), func(*apicompat.ChatCompletionsChunk) {})
+	st := svc.scanCCStream(c, &http.Response{Body: io.NopCloser(strings.NewReader("data: [DONE]\n\n"))}, nil, "model", "test", "", time.Now(), func(*apicompat.ChatCompletionsChunk) {})
 	var failover *UpstreamFailoverError
 	require.ErrorAs(t, st.Err, &failover)
 }
@@ -73,7 +73,7 @@ func TestCCTextTimingBodyWaitSendsPlaceholder(t *testing.T) {
 		_ = writer.Close()
 	}()
 	svc := &OpenAIGatewayService{cfg: rawChatCompletionsTestConfig()}
-	result, err := svc.streamChatCompletionsAsAnthropic(c, &http.Response{Header: http.Header{}, Body: reader}, "model", "model", "model", nil, nil, started)
+	result, err := svc.streamChatCompletionsAsAnthropic(c, &http.Response{Header: http.Header{}, Body: reader}, nil, "model", "model", "model", nil, nil, started)
 	require.NoError(t, err)
 	require.NotNil(t, result.FirstTokenMs)
 	require.NotNil(t, TextStreamFirstPacketMs(c))

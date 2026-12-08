@@ -276,14 +276,16 @@ func writeTextStreamPlaceholder(c *gin.Context, w gin.ResponseWriter) bool {
 
 // 等待响应头阶段复用现有串行移交写入权的保活器，避免并发写 Gin。
 func withTextStreamHeaderKeepalive(c *gin.Context, send func() (*http.Response, error)) (*http.Response, error) {
+	pending := false
 	if state := textStreamTimingFromContext(c); state != nil {
 		state.mu.Lock()
-		pending := state.placeholderEnabled && !state.placeholder && !state.realOutput
+		pending = state.placeholderEnabled && !state.placeholder && !state.realOutput
 		state.mu.Unlock()
-		if pending {
-			stop := startOpenAISSEKeepalive(c, TextStreamPlaceholderDelay)
-			defer stop()
-		}
+	}
+	// 恢复期间原连接已经发送正文；等待上游响应头仍需用 SSE 注释保活。
+	if pending || ResponsesTextRecoveryActive(c) {
+		stop := startOpenAISSEKeepalive(c, TextStreamPlaceholderDelay)
+		defer stop()
 	}
 	return send()
 }

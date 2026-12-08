@@ -147,6 +147,9 @@ func (s *GatewayService) ForwardAsResponses(
 	var resp *http.Response
 	for retriedRotatedToken := false; ; {
 		upstreamCtx, releaseUpstreamCtx := detachStreamUpstreamContext(ctx, reqStream)
+		if ResponsesTextRecoveryActive(c) {
+			upstreamCtx, releaseUpstreamCtx = ctx, func() {}
+		}
 		upstreamReq, forwardedBody, err = s.buildUpstreamRequest(upstreamCtx, c, account, anthropicBody, token, tokenType, mappedModel, reqStream, shouldMimicClaudeCode)
 		releaseUpstreamCtx()
 		if err != nil {
@@ -254,7 +257,17 @@ func (s *GatewayService) ForwardAsResponses(
 		writerSizeBeforeStream := c.Writer.Size()
 		result, handleErr = s.handleResponsesStreamingResponse(resp, c, originalModel, mappedModel, reasoningEffort, startTime, clientToolMapping)
 		var sseErr *sseStreamErrorEventError
+		var failoverErr *UpstreamFailoverError
 		switch {
+		case ResponsesTextRecoveryActive(c) && errors.As(handleErr, &failoverErr):
+			if failoverErr.StatusCode != 0 && failoverErr.ShouldRetryNextAccount() {
+				appendOpsUpstreamError(c, OpsUpstreamErrorEvent{Platform: account.Platform, AccountID: account.ID, AccountName: account.Name, UpstreamRequestID: resp.Header.Get("x-request-id"), UpstreamStatusCode: failoverErr.StatusCode, Kind: "failover", Message: failoverErr.ClientMessage})
+				if s.rateLimitService != nil && len(failoverErr.ResponseBody) > 0 {
+					s.rateLimitService.HandleUpstreamError(ctx, account, failoverErr.StatusCode, resp.Header, failoverErr.ResponseBody, mappedModel)
+				} else if s.rateLimitService != nil && failoverErr.StatusCode == http.StatusGatewayTimeout {
+					s.rateLimitService.HandleStreamTimeout(ctx, account, mappedModel)
+				}
+			}
 		case errors.As(handleErr, &sseErr):
 			return nil, s.sseStreamErrorEventFailover(ctx, c, account, resp, sseErr.RawData, mappedModel, c.Writer.Size() != writerSizeBeforeStream)
 		case errors.Is(handleErr, errAnthropicNativeStreamIdle) && s.rateLimitService != nil:
@@ -687,6 +700,7 @@ func (s *GatewayService) handleResponsesStreamingResponse(
 
 	stream := newAnthropicCompatStream(s.cfg, c, resp, "forward_as_responses", requestID)
 	defer stream.stop()
+	var sawMessageStop bool
 
 	resultWithUsage := func() *ForwardResult {
 		return &ForwardResult{
@@ -769,12 +783,40 @@ func (s *GatewayService) handleResponsesStreamingResponse(
 
 	finalizeStream := func() (*ForwardResult, error) {
 		if failure := stream.failure(); failure != nil {
+			// Anthropic 流内的请求错误和安全拒绝不能换号；仅接受明确的瞬态故障。
+			switch failure.errType {
+			case "api_error", "overloaded_error", "rate_limit_error", "stream_timeout", "stream_incomplete", "stream_read_error":
+				if failover := recoverCompatResponsesTextStreamFailure(c, failure.message); failover != nil {
+					switch failure.errType {
+					case "overloaded_error":
+						failover.StatusCode = 529
+					case "rate_limit_error":
+						failover.StatusCode = http.StatusTooManyRequests
+					case "stream_timeout":
+						failover.StatusCode = http.StatusGatewayTimeout
+					}
+					failover.ResponseBody = []byte(stream.upstreamErrPayload)
+					return nil, failover
+				}
+			}
 			return finishAnthropicCompatStreamFailure(c, writerSizeBeforeStream, failure, resultWithUsage(), func() {
 				writeAnthropicCompatResponsesStreamFailure(c, state, clientToolRestorer, failure)
 			})
 		}
 		if stream.clientDisconnected {
 			return resultWithUsage(), nil
+		}
+		if ResponsesTextRecoveryActive(c) {
+			// Responses 转换器会为老客户端补结束帧，但候选必须由上游明确完成。
+			if !sawMessageStop {
+				return nil, &UpstreamFailoverError{StatusCode: http.StatusBadGateway, ClientMessage: "上游续接流未正常结束"}
+			}
+			if state.StopReason == "refusal" {
+				return nil, &UpstreamFailoverError{StatusCode: http.StatusBadGateway, NextAccountAction: NextAccountStop}
+			}
+			if state.StopReason != "end_turn" && state.StopReason != "stop_sequence" {
+				return nil, NewResponsesTextRecoveryMismatch()
+			}
 		}
 		if finalEvents := apicompat.FinalizeAnthropicResponsesStream(state); len(finalEvents) > 0 {
 			for _, evt := range finalEvents {
@@ -831,6 +873,7 @@ func (s *GatewayService) handleResponsesStreamingResponse(
 
 			observer.ObserveAnthropic(payload)
 			stream.observe(&event, string(payload))
+			sawMessageStop = sawMessageStop || event.Type == "message_stop"
 			if stream.upstreamErrType != "" {
 				break
 			}

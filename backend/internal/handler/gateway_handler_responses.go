@@ -236,6 +236,15 @@ func (h *GatewayHandler) Responses(c *gin.Context) {
 	if groupPlatform == service.PlatformGemini {
 		fs = NewFailoverState(h.maxAccountSwitchesGemini, false)
 	}
+	var textRecovery *service.ResponsesTextRecovery
+	if h.cfg != nil && h.cfg.Gateway.ResponsesTextRecoveryEnabled && reqStream && isBareOpenAIResponsesPath(c) {
+		textRecovery = service.EnableResponsesTextRecovery(c, body)
+		defer func() {
+			if textRecovery.Active() && !failoverClientGone(c) {
+				h.handleStreamingAwareError(c, http.StatusBadGateway, "upstream_error", "Upstream response could not be continued", true)
+			}
+		}()
+	}
 	var lastPolicyFailure compositePoolAttemptPolicyFailure
 	schedAPIKey := apiKey
 	schedChannelMapping := channelMapping
@@ -271,6 +280,10 @@ func (h *GatewayHandler) Responses(c *gin.Context) {
 					message = "No available accounts: " + err.Error()
 				}
 				h.responsesErrorResponse(c, cls.Status, cls.ErrType, message)
+				return
+			}
+			if textRecovery.Active() {
+				h.handleResponsesFailoverExhausted(c, fs.LastFailoverErr, true)
 				return
 			}
 			action := fs.HandleSelectionExhausted(requestCtx)
@@ -409,6 +422,11 @@ func (h *GatewayHandler) Responses(c *gin.Context) {
 		if !selection.Acquired {
 			if selection.WaitPlan == nil {
 				markOpsRoutingCapacityLimited(c)
+				if textRecovery.Active() {
+					h.gatewayService.ReleaseAccountSession(context.WithoutCancel(requestCtx), account, selectionSessionHash)
+					fs.FailedAccountIDs[account.ID] = struct{}{}
+					continue
+				}
 				h.responsesErrorResponse(c, http.StatusServiceUnavailable, "api_error", "No available accounts")
 				return
 			}
@@ -422,6 +440,14 @@ func (h *GatewayHandler) Responses(c *gin.Context) {
 			)
 			if err != nil {
 				reqLog.Warn("gateway.responses.account_slot_acquire_failed", zap.Int64("account_id", account.ID), zap.Error(err))
+				if textRecovery.Active() {
+					h.gatewayService.ReleaseAccountSession(context.WithoutCancel(requestCtx), account, selectionSessionHash)
+					if failoverClientGone(c) {
+						return
+					}
+					fs.FailedAccountIDs[account.ID] = struct{}{}
+					continue
+				}
 				h.handleConcurrencyError(c, err, "account", streamStarted)
 				return
 			}
@@ -499,7 +525,18 @@ func (h *GatewayHandler) Responses(c *gin.Context) {
 		if isPoolRequest {
 			attemptCtx = compositePoolAttemptContext(attemptCtx, account)
 		}
-		if account.Platform == service.PlatformGemini {
+		if textRecovery.Active() {
+			switch account.Platform {
+			case service.PlatformAnthropic, service.PlatformGemini, service.PlatformOpenAI, service.PlatformGrok:
+				forwardBody, err = textRecovery.BuildAttempt(forwardBody)
+			default:
+				err = service.NewResponsesTextRecoveryMismatch()
+			}
+		}
+		switch {
+		case err != nil:
+			// 不把恢复请求发送到未支持该续接协议的账号。
+		case account.Platform == service.PlatformGemini:
 			if h.geminiCompatService == nil {
 				h.responsesErrorResponse(c, http.StatusBadGateway, "upstream_error", "Gemini compatibility service is not configured")
 				if accountReleaseFunc != nil {
@@ -508,7 +545,7 @@ func (h *GatewayHandler) Responses(c *gin.Context) {
 				return
 			}
 			result, err = h.geminiCompatService.ForwardAsResponses(attemptCtx, c, account, forwardBody)
-		} else if shouldUseAntigravityCompat(account) {
+		case shouldUseAntigravityCompat(account):
 			if h.antigravityGatewayService == nil {
 				h.responsesErrorResponse(c, http.StatusBadGateway, "upstream_error", "Antigravity compatibility service is not configured")
 				if accountReleaseFunc != nil {
@@ -518,7 +555,7 @@ func (h *GatewayHandler) Responses(c *gin.Context) {
 			}
 			setActualUpstreamEndpoint(c, EndpointAntigravityGenerateContent)
 			result, err = h.antigravityGatewayService.ForwardAsResponses(attemptCtx, c, account, forwardBody, parsedReq)
-		} else if compositeOrPoolDispatchActive(isPoolRequest, schedAPIKey) && compositePoolAccountDelegatesResponsesToOpenAI(account) {
+		case compositeOrPoolDispatchActive(isPoolRequest, schedAPIKey) && compositePoolAccountDelegatesResponsesToOpenAI(account):
 			// 纯 OpenAI 族 / 原生 Responses 账号在池激活时委派 OpenAI 网关 Responses
 			// 链：入站同族优先（零或近零转换），响应写回与 failover 错误信封都由该
 			// 链完成，错误信封已是 OpenAI Responses 风格，不再二次包装。
@@ -529,10 +566,17 @@ func (h *GatewayHandler) Responses(c *gin.Context) {
 			delegatedResult = openAIResult
 			result = adaptOpenAIForwardResultToForwardResult(openAIResult)
 			err = delegateErr
-		} else {
+		default:
 			result, err = h.gatewayService.ForwardAsResponses(attemptCtx, c, account, forwardBody, parsedReq)
 		}
 
+		if textRecovery.Active() && err == nil {
+			if attemptCtx.Err() != nil {
+				err = attemptCtx.Err()
+			} else if (delegated && !textRecovery.Commit(delegatedResult)) || (!delegated && !textRecovery.CommitCompat(result)) {
+				err = service.NewResponsesTextRecoveryMismatch()
+			}
+		}
 		if accountReleaseFunc != nil {
 			accountReleaseFunc()
 		}
@@ -607,6 +651,19 @@ func (h *GatewayHandler) Responses(c *gin.Context) {
 			var failoverErr *service.UpstreamFailoverError
 			if errors.As(err, &failoverErr) {
 				// 协议空格只提交占位首字；真实语义内容到达前仍允许切号。
+				if textRecovery.Active() {
+					h.gatewayService.ReleaseAccountSession(context.Background(), account, selectionSessionHash)
+					if failoverClientGone(c) {
+						return
+					}
+					fs.LastFailoverErr = failoverErr
+					if !failoverErr.ShouldRetryNextAccount() {
+						h.handleResponsesFailoverExhausted(c, failoverErr, true)
+						return
+					}
+					fs.FailedAccountIDs[account.ID] = struct{}{}
+					continue
+				}
 				if c.Writer.Size() != writerSizeBeforeForward && !service.TextStreamAwaitingOutput(c) {
 					h.handleResponsesFailoverExhausted(c, failoverErr, true)
 					return
@@ -622,6 +679,10 @@ func (h *GatewayHandler) Responses(c *gin.Context) {
 					failoverClientGone(c)
 					return
 				}
+			}
+			if textRecovery.Active() {
+				h.gatewayService.ReleaseAccountSession(context.Background(), account, selectionSessionHash)
+				return // defer 负责在原流上写一次失败。
 			}
 			upstreamErrorAlreadyCommunicated := compositePoolDelegatedForwardErrorAlreadyCommunicated(c, delegated, writerSizeBeforeForward, err)
 			wroteFallback := false
@@ -659,6 +720,10 @@ func (h *GatewayHandler) Responses(c *gin.Context) {
 
 // responsesErrorResponse writes an error in OpenAI Responses API format.
 func (h *GatewayHandler) responsesErrorResponse(c *gin.Context, status int, code, message string) {
+	if service.ResponsesTextRecoveryActive(c) {
+		h.handleResponsesFailoverExhausted(c, nil, true)
+		return
+	}
 	if service.TextStreamAwaitingOutput(c) {
 		if c.Writer.Written() {
 			service.MarkOpsStreamError(c, code, message, status)
@@ -677,6 +742,10 @@ func (h *GatewayHandler) responsesErrorResponse(c *gin.Context, status int, code
 
 // handleResponsesFailoverExhausted writes a failover-exhausted error in Responses format.
 func (h *GatewayHandler) handleResponsesFailoverExhausted(c *gin.Context, lastErr *service.UpstreamFailoverError, streamStarted bool) {
+	if service.ResponsesTextRecoveryActive(c) {
+		h.handleStreamingAwareError(c, http.StatusBadGateway, "upstream_error", "Upstream response could not be continued", true)
+		return
+	}
 	if lastErr != nil {
 		applyRateLimitRetryAfter(c, lastErr, h.cfg)
 	}

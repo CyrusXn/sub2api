@@ -102,7 +102,7 @@ func (s *OpenAIGatewayService) forwardGrokResponses(
 		return nil, err
 	}
 
-	upstreamCtx, releaseUpstreamCtx := detachUpstreamContext(ctx)
+	upstreamCtx, releaseUpstreamCtx := responsesRecoveryUpstreamContext(ctx, c)
 	defer releaseUpstreamCtx()
 
 	proxyURL := ""

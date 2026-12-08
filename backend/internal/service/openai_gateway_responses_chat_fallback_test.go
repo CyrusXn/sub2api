@@ -44,7 +44,7 @@ func TestChatFallbackZeroOutputBilledTerminal(t *testing.T) {
 			ensureTextStreamTiming(c, started)
 			svc := &OpenAIGatewayService{cfg: rawChatCompletionsTestConfig()}
 			resp := &http.Response{StatusCode: tt.status, Body: io.NopCloser(strings.NewReader(tt.stream))}
-			result := svc.scanCCStream(c, resp, "test", "", started, func(*apicompat.ChatCompletionsChunk) {})
+			result := svc.scanCCStream(c, resp, nil, "model", "test", "", started, func(*apicompat.ChatCompletionsChunk) {})
 			if tt.wantUsage == (OpenAIUsage{}) {
 				var failover *UpstreamFailoverError
 				require.ErrorAs(t, result.Err, &failover)
