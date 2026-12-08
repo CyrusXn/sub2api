@@ -26,7 +26,7 @@ import type { Account } from '@/types'
 const props = defineProps<{ account: Account }>()
 const { t } = useI18n()
 
-const eligible = computed(() => props.account.platform === 'openai' && props.account.type === 'apikey')
+const eligible = computed(() => props.account.type === 'apikey')
 const snapshot = computed(() => props.account.extra?.upstream_billing_probe)
 
 const displayAmount = computed(() => {

@@ -23,13 +23,14 @@ const account = (overrides: Partial<Account> = {}) => ({
 } as Account)
 
 describe('UpstreamAccountBalanceCell', () => {
-  it('shows the live upstream web account balance', () => {
+  it.each(['openai', 'anthropic', 'gemini', 'grok'])('shows the upstream balance for %s API keys', (platform) => {
     const wrapper = mount(UpstreamAccountBalanceCell, {
       props: {
         account: account({
+          platform,
           extra: {
             upstream_billing_probe: {
-              status: 'ok',
+              status: platform === 'anthropic' ? 'failed' : 'ok',
               last_attempt_at: '2026-07-28T08:00:00Z',
               next_probe_at: '2026-07-28T08:30:00Z',
               balance: {
@@ -51,6 +52,7 @@ describe('UpstreamAccountBalanceCell', () => {
     const wrapper = mount(UpstreamAccountBalanceCell, {
       props: {
         account: account({
+          platform: 'anthropic',
           extra: {
             upstream_billing_probe: {
               status: 'failed',

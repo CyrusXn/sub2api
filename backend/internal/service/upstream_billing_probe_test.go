@@ -2006,6 +2006,57 @@ func TestUpstreamBillingProbeUnsupportedBackoffDefersRunnerButNotManualProbe(t *
 	require.Equal(t, 2, manual.FailureCount)
 }
 
+type upstreamBillingProbeRepairRepo struct {
+	*upstreamBillingProbeAccountRepo
+	repairs int
+	err     error
+}
+
+func (r *upstreamBillingProbeRepairRepo) EnableMissingUpstreamBillingProbes(_ context.Context, _ int) (int, error) {
+	r.repairs++
+	if r.err != nil {
+		return 0, r.err
+	}
+	account := r.accounts[1]
+	if upstreamBillingProbeEnabled(account) {
+		return 0, nil
+	}
+	account.Extra[UpstreamBillingProbeEnabledExtraKey] = true
+	return 1, nil
+}
+
+func TestUpstreamBillingProbeRunnerRepairsMissingSwitchAndRespectsMaster(t *testing.T) {
+	account := &Account{ID: 1, Platform: PlatformGemini, Type: AccountTypeAPIKey, Status: StatusDisabled, Extra: map[string]any{}}
+	repo := &upstreamBillingProbeRepairRepo{upstreamBillingProbeAccountRepo: &upstreamBillingProbeAccountRepo{accounts: map[int64]*Account{1: account}}}
+	settings := &upstreamBillingProbeSettingRepo{values: map[string]string{SettingKeyUpstreamBillingProbeSettings: `{"enabled":false}`}}
+	upstream := &upstreamBillingProbeHTTPStub{}
+	svc := newUpstreamBillingProbeTestService(repo, upstream, settings)
+	now := time.Date(2026, time.December, 8, 2, 0, 0, 0, time.UTC)
+	svc.now = func() time.Time { return now }
+	ctx := context.Background()
+	require.NoError(t, svc.RunDue(ctx))
+	require.Zero(t, repo.repairs)
+	require.False(t, upstreamBillingProbeEnabled(account))
+	require.NoError(t, settings.Set(ctx, SettingKeyUpstreamBillingProbeSettings, `{"enabled":true}`))
+	require.NoError(t, svc.RunDue(ctx))
+	require.Equal(t, 1, repo.repairs)
+	require.True(t, upstreamBillingProbeEnabled(account))
+	account.Extra[UpstreamBillingProbeEnabledExtraKey] = false
+	now = now.Add(time.Minute)
+	require.NoError(t, svc.RunDue(ctx))
+	require.Equal(t, 1, repo.repairs)
+	require.False(t, upstreamBillingProbeEnabled(account))
+	now = now.Add(4 * time.Minute)
+	repo.err = errors.New("repair temporarily unavailable")
+	require.NoError(t, svc.RunDue(ctx), "补开失败不能阻断现有探测轮次")
+	require.Equal(t, 2, repo.repairs)
+	repo.err = nil
+	require.NoError(t, svc.RunDue(ctx))
+	require.Equal(t, 3, repo.repairs)
+	require.True(t, upstreamBillingProbeEnabled(account))
+	require.Zero(t, upstream.calls.Load(), "补开停用账号的开关不会发送上游请求")
+}
+
 func TestUpstreamBillingProbeEmptyResponseIsPersistedAsFailure(t *testing.T) {
 	account := &Account{
 		ID:          21,
