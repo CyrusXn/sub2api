@@ -10,7 +10,8 @@ import (
 )
 
 type announcementRepoStub struct {
-	item *Announcement
+	item   *Announcement
+	active []Announcement
 }
 
 func (s *announcementRepoStub) Create(_ context.Context, a *Announcement) error {
@@ -38,8 +39,36 @@ func (*announcementRepoStub) List(context.Context, pagination.PaginationParams, 
 	return nil, nil, nil
 }
 
-func (*announcementRepoStub) ListActive(context.Context, time.Time) ([]Announcement, error) {
-	return nil, nil
+func (s *announcementRepoStub) ListActive(context.Context, time.Time) ([]Announcement, error) {
+	return s.active, nil
+}
+
+func TestAnnouncementServiceListPublicOnlyExplicitActiveUndirected(t *testing.T) {
+	now := time.Now()
+	future := now.Add(time.Hour)
+	expired := now.Add(-time.Hour)
+	public := AnnouncementTargeting{PublicOnHome: true}
+	targeted := AnnouncementTargeting{PublicOnHome: true, AnyOf: []AnnouncementConditionGroup{{AllOf: []AnnouncementCondition{{
+		Type: AnnouncementConditionTypeBalance, Operator: AnnouncementOperatorGTE, Value: 0,
+	}}}}}
+	svc := NewAnnouncementService(&announcementRepoStub{active: []Announcement{
+		{ID: 7, Status: AnnouncementStatusActive, Targeting: targeted},
+		{ID: 6, Status: AnnouncementStatusActive},
+		{ID: 5, Status: AnnouncementStatusDraft, Targeting: public},
+		{ID: 4, Status: AnnouncementStatusArchived, Targeting: public},
+		{ID: 3, Status: AnnouncementStatusActive, Targeting: public, StartsAt: &future},
+		{ID: 2, Status: AnnouncementStatusActive, Targeting: public, EndsAt: &expired},
+		{ID: 1, Status: AnnouncementStatusActive, Targeting: public, Title: "公开公告"},
+	}}, nil, nil, nil)
+	items, err := svc.ListPublic(context.Background())
+	require.NoError(t, err)
+	require.Len(t, items, 1)
+	require.Equal(t, int64(1), items[0].ID)
+	_, err = targeted.NormalizeAndValidate()
+	require.ErrorIs(t, err, ErrAnnouncementInvalidTarget)
+	normalized, err := public.NormalizeAndValidate()
+	require.NoError(t, err)
+	require.True(t, normalized.PublicOnHome)
 }
 
 func TestAnnouncementServiceCreateRejectsEqualStartEndTimes(t *testing.T) {

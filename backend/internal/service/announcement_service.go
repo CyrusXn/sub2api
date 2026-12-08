@@ -224,6 +224,26 @@ func (s *AnnouncementService) List(ctx context.Context, params pagination.Pagina
 	return s.announcementRepo.List(ctx, params, filters)
 }
 
+func (s *AnnouncementService) ListPublic(ctx context.Context) ([]Announcement, error) {
+	const homeLimit = 5
+	now := time.Now()
+	items, err := s.announcementRepo.ListActive(ctx, now)
+	if err != nil {
+		return nil, fmt.Errorf("list active announcements: %w", err)
+	}
+	visible := make([]Announcement, 0, homeLimit)
+	for _, item := range items {
+		if !item.Targeting.PublicOnHome || len(item.Targeting.AnyOf) != 0 || !item.IsActiveAt(now) {
+			continue
+		}
+		visible = append(visible, item)
+		if len(visible) == homeLimit {
+			break
+		}
+	}
+	return visible, nil
+}
+
 func (s *AnnouncementService) ListForUser(ctx context.Context, userID int64, unreadOnly bool) ([]UserAnnouncement, error) {
 	user, err := s.userRepo.GetByID(ctx, userID)
 	if err != nil {

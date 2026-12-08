@@ -33,7 +33,7 @@ func TestModelFactoryPublicAccountModelsAndPrices(t *testing.T) {
 	}}
 	accounts := &factoryAccountRepo{accounts: []Account{
 		{Platform: PlatformOpenAI, GroupIDs: []int64{1, 2}, Credentials: map[string]any{"model_mapping": map[string]any{"demo-model": "upstream-model", "gpt-*": "*", "*": "*"}}},
-		{Platform: PlatformOpenAI, GroupIDs: []int64{1}, Credentials: map[string]any{"model_mapping": map[string]any{"demo-model": "another-upstream-model"}}},
+		{Platform: PlatformOpenAI, Status: StatusActive, Schedulable: true, GroupIDs: []int64{1}, Credentials: map[string]any{"model_mapping": map[string]any{"demo-model": "another-upstream-model"}}},
 	}}
 	billing := NewBillingService(&config.Config{}, nil)
 	plaza := NewModelPlazaService(nil, groups, nil, billing, NewModelPricingResolver(nil, billing))
@@ -47,9 +47,14 @@ func TestModelFactoryPublicAccountModelsAndPrices(t *testing.T) {
 	require.Equal(t, 0.15, public.RateMultiplier)
 	require.Len(t, public.Models, 1)
 	require.Equal(t, "demo-model", public.Models[0].Name)
+	require.Equal(t, "schedulable", public.Models[0].Availability)
 	require.NotNil(t, public.Models[0].Pricing)
 	require.Equal(t, input, *public.Models[0].Pricing.InputPrice)
 	require.Equal(t, cache, *public.Models[0].Pricing.CacheReadPrice)
+	accounts.accounts[1].Schedulable = false
+	result, err = svc.ListGroups(context.Background())
+	require.NoError(t, err)
+	require.Equal(t, "unavailable", result[1].Models[0].Availability)
 	accounts.err = errors.New("unavailable")
 	_, err = svc.ListGroups(context.Background())
 	require.Error(t, err)

@@ -343,6 +343,7 @@ export interface AnnouncementConditionGroup {
 
 export interface AnnouncementTargeting {
   any_of?: AnnouncementConditionGroup[]
+  public_on_home?: boolean
 }
 
 export interface Announcement {

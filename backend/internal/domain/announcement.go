@@ -40,6 +40,8 @@ var (
 type AnnouncementTargeting struct {
 	// AnyOf 表示 OR：任意一个条件组满足即可展示。
 	AnyOf []AnnouncementConditionGroup `json:"any_of,omitempty"`
+	// 首页访客只能看到显式公开且没有定向条件的公告。
+	PublicOnHome bool `json:"public_on_home,omitempty"`
 }
 
 type AnnouncementConditionGroup struct {
@@ -130,14 +132,16 @@ func (c AnnouncementCondition) Matches(balance float64, activeSubscriptionGroupI
 }
 
 func (t AnnouncementTargeting) NormalizeAndValidate() (AnnouncementTargeting, error) {
-	normalized := AnnouncementTargeting{AnyOf: make([]AnnouncementConditionGroup, 0, len(t.AnyOf))}
+	normalized := AnnouncementTargeting{
+		AnyOf: make([]AnnouncementConditionGroup, 0, len(t.AnyOf)), PublicOnHome: t.PublicOnHome,
+	}
 
 	// 允许空 targeting（展示给所有用户）
 	if len(t.AnyOf) == 0 {
 		return normalized, nil
 	}
 
-	if len(t.AnyOf) > 50 {
+	if t.PublicOnHome || len(t.AnyOf) > 50 {
 		return AnnouncementTargeting{}, ErrAnnouncementInvalidTarget
 	}
 

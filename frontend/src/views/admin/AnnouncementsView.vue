@@ -212,9 +212,22 @@
         </div>
 
         <AnnouncementTargetingEditor
-          v-model="form.targeting"
+          :model-value="form.targeting"
           :groups="subscriptionGroups"
+          @update:model-value="updateTargeting"
         />
+        <label class="flex items-start gap-3 rounded-xl border border-gray-200 p-3 dark:border-dark-700">
+          <input
+            v-model="form.public_on_home"
+            type="checkbox"
+            :disabled="Boolean(form.targeting.any_of?.length)"
+            class="mt-0.5 h-4 w-4 shrink-0 rounded border-gray-300 text-primary-600 focus:ring-primary-500 disabled:opacity-50 dark:border-dark-600 dark:bg-dark-800"
+          />
+          <span>
+            <span class="block text-sm font-medium">{{ t('admin.announcements.form.publicOnHome') }}</span>
+            <span class="input-hint">{{ t('admin.announcements.form.publicOnHomeHint') }}</span>
+          </span>
+        </label>
       </form>
 
       <template #footer>
@@ -340,6 +353,7 @@ const statusLabel = (status: string) => {
 
 const targetingSummary = (targeting: AnnouncementTargeting) => {
   const anyOf = targeting?.any_of ?? []
+  if (anyOf.length === 0 && targeting?.public_on_home) return t('admin.announcements.form.publicOnHome')
   if (!anyOf || anyOf.length === 0) return t('admin.announcements.targetingSummaryAll')
   return t('admin.announcements.targetingSummaryCustom', { groups: anyOf.length })
 }
@@ -434,8 +448,23 @@ const form = reactive({
   notify_mode: 'silent',
   starts_at_str: '',
   ends_at_str: '',
+  public_on_home: false,
   targeting: { any_of: [] } as AnnouncementTargeting
 })
+
+function updateTargeting(targeting: AnnouncementTargeting) {
+  form.targeting = targeting
+  // 选择定向后清除旧授权；切回所有用户也必须重新勾选才会公开。
+  if (targeting.any_of?.length) form.public_on_home = false
+}
+
+function targetingPayload(): AnnouncementTargeting {
+  const anyOf = form.targeting.any_of ?? []
+  return {
+    any_of: anyOf,
+    ...(anyOf.length === 0 && form.public_on_home ? { public_on_home: true } : {})
+  }
+}
 
 const subscriptionGroups = ref<AdminGroup[]>([])
 
@@ -456,6 +485,7 @@ function resetForm() {
   form.notify_mode = 'silent'
   form.starts_at_str = ''
   form.ends_at_str = ''
+  form.public_on_home = false
   form.targeting = { any_of: [] }
 }
 
@@ -469,7 +499,8 @@ function fillFormFromAnnouncement(a: Announcement) {
   form.starts_at_str = a.starts_at ? formatDateTimeLocalInput(Math.floor(new Date(a.starts_at).getTime() / 1000)) : ''
   form.ends_at_str = a.ends_at ? formatDateTimeLocalInput(Math.floor(new Date(a.ends_at).getTime() / 1000)) : ''
 
-  form.targeting = a.targeting ?? { any_of: [] }
+  form.targeting = { any_of: a.targeting?.any_of ?? [] }
+  form.public_on_home = form.targeting.any_of?.length === 0 && a.targeting?.public_on_home === true
 }
 
 function openCreateDialog() {
@@ -498,7 +529,7 @@ function buildCreatePayload() {
     content: form.content,
     status: form.status as any,
     notify_mode: form.notify_mode as any,
-    targeting: form.targeting,
+    targeting: targetingPayload(),
     starts_at: startsAt ?? undefined,
     ends_at: endsAt ?? undefined
   }
@@ -526,9 +557,12 @@ function buildUpdatePayload(original: Announcement) {
     payload.ends_at = newEnds === null ? 0 : newEnds
   }
 
-  // targeting: do shallow compare by JSON
-  if (JSON.stringify(form.targeting ?? {}) !== JSON.stringify(original.targeting ?? {})) {
-    payload.targeting = form.targeting
+  const targeting = targetingPayload()
+  if (
+    Boolean(targeting.public_on_home) !== Boolean(original.targeting?.public_on_home) ||
+    JSON.stringify(targeting.any_of) !== JSON.stringify(original.targeting?.any_of ?? [])
+  ) {
+    payload.targeting = targeting
   }
 
   return payload

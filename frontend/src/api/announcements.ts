@@ -5,6 +5,20 @@
 import { apiClient } from './client'
 import type { UserAnnouncement } from '@/types'
 
+export interface PublicAnnouncement {
+  id: number
+  title: string
+  content: string
+  published_at: string
+}
+
+export async function listPublic(options?: { signal?: AbortSignal }): Promise<PublicAnnouncement[]> {
+  const { data } = await apiClient.get<PublicAnnouncement[]>('/public-announcements', {
+    signal: options?.signal
+  })
+  return data
+}
+
 export async function list(unreadOnly: boolean = false): Promise<UserAnnouncement[]> {
   const { data } = await apiClient.get<UserAnnouncement[]>('/announcements', {
     params: unreadOnly ? { unread_only: 1 } : {}
