@@ -750,6 +750,7 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 	failedAccountIDs := make(map[int64]struct{})
 	sameAccountRetryCount := make(map[int64]int)
 	var lastFailoverErr *service.UpstreamFailoverError
+	var recoveryRounds responsesRecoveryRounds
 	var oauth429FailoverState service.OpenAIOAuth429FailoverState
 	var passthroughFailoverState openAIPassthroughFailoverState
 
@@ -816,6 +817,10 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 			requestPlatform,
 		)
 		if err != nil {
+			if textRecovery != nil && recoveryRounds.next(c.Request.Context(), err, failedAccountIDs) {
+				reqLog.Info("openai.responses_retry_account_round", zap.Int("round", recoveryRounds.retries+1))
+				continue
+			}
 			if failoverClientGone(c) {
 				reqLog.Info("openai.account_select_aborted_client_disconnected", zap.Error(err))
 				return
@@ -824,6 +829,10 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 				zap.Error(openAICompatibleSelectionErrorForLog(err, requestPlatform)),
 				zap.Int("excluded_account_count", len(failedAccountIDs)),
 			)
+			if textRecovery != nil && lastFailoverErr != nil {
+				h.handleFailoverExhausted(c, lastFailoverErr, streamStarted || c.Writer.Written())
+				return
+			}
 			if len(failedAccountIDs) == 0 {
 				if legacyCompact && errors.Is(err, service.ErrNoAvailableCompactAccounts) {
 					markOpsRoutingCapacityLimitedIfNoAvailable(c, err)
@@ -857,6 +866,10 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 			return
 		}
 		if selection == nil || selection.Account == nil {
+			if textRecovery.Active() {
+				h.handleFailoverExhausted(c, lastFailoverErr, true)
+				return
+			}
 			cls := classifyNoAccountErrorFromGin(c, h.gatewayService, apiKey, reqModel, reqModel, requestPlatform)
 			if !cls.ModelNotFound {
 				markOpsRoutingCapacityLimited(c)
@@ -1167,7 +1180,8 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 						)
 						return
 					}
-					if !textRecovery.Active() && !openAIForwardMayFailover(c, writerSizeBeforeForward, failoverErr) {
+					if !textRecovery.Active() && !openAIForwardMayFailover(c, writerSizeBeforeForward, failoverErr) &&
+						!(textRecovery != nil && service.TextStreamAwaitingOutput(c)) {
 						h.gatewayService.ObserveOpenAIAccountHealthFailure(c.Request.Context(), account, err)
 						h.handleFailoverExhausted(c, failoverErr, true)
 						return
@@ -1184,8 +1198,9 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 					if c.Writer.Written() {
 						streamStarted = true
 					}
+					scheduleModel := openAIAccountScheduleModel(c, account, forwardModel, requireCompact, nil)
 					if failoverErr.ShouldReportAccountScheduleFailure() {
-						h.gatewayService.ReportOpenAIAccountScheduleResult(account, openAIAccountScheduleModel(c, account, forwardModel, requireCompact, nil), false, nil, err)
+						h.gatewayService.ReportOpenAIAccountScheduleResult(account, scheduleModel, false, nil, err)
 					}
 					if !failoverErr.ShouldRetryNextAccount() {
 						if textRecovery.Active() {
@@ -1195,12 +1210,12 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 						h.handleFailoverExhausted(c, failoverErr, streamStarted)
 						return
 					}
-					if !textRecovery.Active() && !failoverErr.ExhaustBeforeFirstOutput && !service.IsOpenAIIdentityRoutingActive(c.Request.Context()) && openAIFirstOutputFailoverExhausted(failoverErr, &firstOutputTimeoutSwitchCount) {
+					if textRecovery == nil && !failoverErr.ExhaustBeforeFirstOutput && !service.IsOpenAIIdentityRoutingActive(c.Request.Context()) && openAIFirstOutputFailoverExhausted(failoverErr, &firstOutputTimeoutSwitchCount) {
 						h.handleFailoverExhausted(c, failoverErr, streamStarted)
 						return
 					}
 					// 池模式：同账号重试
-					if !textRecovery.Active() && failoverErr.RetryableOnSameAccount && !service.IsOpenAIIdentityRoutingActive(c.Request.Context()) {
+					if textRecovery == nil && failoverErr.RetryableOnSameAccount && !service.IsOpenAIIdentityRoutingActive(c.Request.Context()) {
 						retryLimit := effectiveSameAccountRetryLimit(failoverErr, account)
 						if sameAccountRetryAllowedForPlatform(account.Platform, failoverErr, sameAccountRetryCount[account.ID], retryLimit) {
 							sameAccountRetryCount[account.ID]++
@@ -1224,15 +1239,18 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 					}
 					h.gatewayService.RecordOpenAIAccountSwitch()
 					failedAccountIDs[account.ID] = struct{}{}
+					if textRecovery != nil {
+						recoveryRounds.record(account, failoverErr, h.gatewayService, scheduleModel)
+					}
 					lastFailoverErr = failoverErr
 					// OpenAI 按本轮排除集遍历同组候选，不能被普通换号预算提前截断。
-					if !textRecovery.Active() && switchCount >= maxAccountSwitches && account.Platform != service.PlatformOpenAI && !failoverErr.ExhaustBeforeFirstOutput && !service.IsOpenAIIdentityRoutingActive(c.Request.Context()) {
+					if textRecovery == nil && switchCount >= maxAccountSwitches && account.Platform != service.PlatformOpenAI && !failoverErr.ExhaustBeforeFirstOutput && !service.IsOpenAIIdentityRoutingActive(c.Request.Context()) {
 						h.handleFailoverExhausted(c, failoverErr, streamStarted)
 						return
 					}
 					switchCount++
-					// 仅绕过首字前的固定尝试预算；恢复仍使用同组选路、冷却和去重排除集。
-					if !textRecovery.Active() && h.gatewayService.ShouldStopOpenAIOAuth429Failover(account, failoverErr.StatusCode, switchCount, &oauth429FailoverState) {
+					// 文本恢复用轮次限制换号，账号自身的 OAuth 限流和冷却仍由调度器执行。
+					if textRecovery == nil && h.gatewayService.ShouldStopOpenAIOAuth429Failover(account, failoverErr.StatusCode, switchCount, &oauth429FailoverState) {
 						h.handleFailoverExhausted(c, failoverErr, streamStarted)
 						return
 					}

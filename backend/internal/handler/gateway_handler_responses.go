@@ -246,6 +246,7 @@ func (h *GatewayHandler) Responses(c *gin.Context) {
 		}()
 	}
 	var lastPolicyFailure compositePoolAttemptPolicyFailure
+	recoveryRounds := responsesRecoveryRounds{compatGateway: h.gatewayService}
 	schedAPIKey := apiKey
 	schedChannelMapping := channelMapping
 	schedReqModel := reqModel
@@ -265,8 +266,16 @@ func (h *GatewayHandler) Responses(c *gin.Context) {
 		}
 		selection, err := h.gatewayService.SelectAccountWithLoadAwareness(selectCtx, schedAPIKey.GroupID, selectionSessionHash, schedReqModel, fs.FailedAccountIDs, "", int64(0))
 		if err != nil {
+			if textRecovery != nil && recoveryRounds.next(requestCtx, err, fs.FailedAccountIDs) {
+				reqLog.Info("gateway.responses_retry_account_round", zap.Int("round", recoveryRounds.retries+1))
+				continue
+			}
 			if failoverClientGone(c) {
 				reqLog.Info("gateway.responses.account_select_aborted_client_disconnected", zap.Error(err))
+				return
+			}
+			if textRecovery != nil && fs.LastFailoverErr != nil {
+				h.handleResponsesFailoverExhausted(c, fs.LastFailoverErr, streamStarted || c.Writer.Written())
 				return
 			}
 			if len(fs.FailedAccountIDs) == 0 {
@@ -280,10 +289,6 @@ func (h *GatewayHandler) Responses(c *gin.Context) {
 					message = "No available accounts: " + err.Error()
 				}
 				h.responsesErrorResponse(c, cls.Status, cls.ErrType, message)
-				return
-			}
-			if textRecovery.Active() {
-				h.handleResponsesFailoverExhausted(c, fs.LastFailoverErr, true)
 				return
 			}
 			action := fs.HandleSelectionExhausted(requestCtx)
@@ -651,17 +656,24 @@ func (h *GatewayHandler) Responses(c *gin.Context) {
 			var failoverErr *service.UpstreamFailoverError
 			if errors.As(err, &failoverErr) {
 				// 协议空格只提交占位首字；真实语义内容到达前仍允许切号。
-				if textRecovery.Active() {
+				if textRecovery.Active() || (textRecovery != nil && (c.Writer.Size() == writerSizeBeforeForward || service.TextStreamAwaitingOutput(c))) {
 					h.gatewayService.ReleaseAccountSession(context.Background(), account, selectionSessionHash)
 					if failoverClientGone(c) {
 						return
 					}
 					fs.LastFailoverErr = failoverErr
 					if !failoverErr.ShouldRetryNextAccount() {
-						h.handleResponsesFailoverExhausted(c, failoverErr, true)
+						h.handleResponsesFailoverExhausted(c, failoverErr, streamStarted || c.Writer.Written())
 						return
 					}
 					fs.FailedAccountIDs[account.ID] = struct{}{}
+					upstreamModel := firstNonEmptyString(attemptChannelMapping.MappedModel, schedReqModel)
+					if delegated {
+						upstreamModel = openAIAccountScheduleModel(c, account, upstreamModel, false, delegatedResult)
+					} else {
+						upstreamModel = account.GetMappedModel(upstreamModel)
+					}
+					recoveryRounds.record(account, failoverErr, h.openAIGatewayService, upstreamModel)
 					continue
 				}
 				if c.Writer.Size() != writerSizeBeforeForward && !service.TextStreamAwaitingOutput(c) {

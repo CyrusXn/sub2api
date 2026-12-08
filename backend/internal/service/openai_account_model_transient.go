@@ -167,6 +167,16 @@ func (s *openAIAccountModelTransientState) isBlocked(accountID int64, model stri
 	return !entry.blockUntil.IsZero() && now.Before(entry.blockUntil)
 }
 
+func (s *openAIAccountModelTransientState) cooldownUntil(accountID int64, model string) time.Time {
+	key, ok := openAIAccountModelTransientKey(accountID, model)
+	if s == nil || !ok {
+		return time.Time{}
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.entries[key].blockUntil
+}
+
 func (s *openAIAccountModelTransientState) size() int {
 	if s == nil {
 		return 0

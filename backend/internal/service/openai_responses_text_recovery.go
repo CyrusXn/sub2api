@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/apicompat"
 	"github.com/gin-gonic/gin"
@@ -307,6 +308,79 @@ func responsesRecoveryClientUsage(raw string) *apicompat.ResponsesUsage {
 
 func NewResponsesTextRecoveryMismatch() *UpstreamFailoverError {
 	return &UpstreamFailoverError{StatusCode: http.StatusBadGateway, Stage: GatewayFailureStageRequestCompatibility, ClientMessage: "Upstream response could not be continued"}
+}
+
+// ResponsesRecoveryAccountStates 只在兼容流本轮无号可选时批量读持久化的调度状态。
+// 查询失败时不放回兼容账号；无仓库的内存测试仍由正常选号器检查。
+func (s *GatewayService) ResponsesRecoveryAccountStates(ctx context.Context, ids []int64) map[int64]*Account {
+	if s == nil || s.accountRepo == nil {
+		return nil
+	}
+	states := make(map[int64]*Account, len(ids))
+	accounts, err := s.accountRepo.GetByIDs(ctx, ids)
+	if err == nil {
+		for _, account := range accounts {
+			if account != nil {
+				states[account.ID] = account
+			}
+		}
+	}
+	return states
+}
+
+// ResponsesRecoveryRoundRetryDelay 只允许真正发给上游后遇到的瞬时失败进入下一轮。
+// 轮次只影响请求内排除集，不能解除调度器保存的账号、模型和团队冷却。
+func ResponsesRecoveryRoundRetryDelay(err *UpstreamFailoverError) (time.Duration, bool) {
+	if !err.ShouldRetryNextAccount() || err.IsCredentialFailure() || err.Stage == GatewayFailureStageRequestCompatibility || err.BoundUpstreamPassthrough {
+		return 0, false
+	}
+	switch err.StatusCode {
+	case http.StatusTooManyRequests, http.StatusInternalServerError, http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout, 520, 521, 522, 523, 524, 529:
+		if containsOpsAccountBalanceEvidence([]string{string(err.ResponseBody), string(err.Reason)}) || (err.StreamFailedFrame != nil && containsOpsAccountBalanceEvidence([]string{string(err.StreamFailedFrame.Payload)})) {
+			return 0, false
+		}
+		delay, _ := parseUpstreamRetryAfterDelay(err.ResponseHeaders, err.ResponseBody)
+		if err.StreamFailedFrame != nil {
+			if streamDelay, ok := parseUpstreamRetryAfterDelay(nil, err.StreamFailedFrame.Payload); ok && streamDelay > delay {
+				delay = streamDelay
+			}
+		}
+		for _, candidate := range []time.Duration{err.UpstreamRetryAfter, err.SameAccountRetryDelay} {
+			if candidate > delay {
+				delay = candidate
+			}
+		}
+		return delay, true
+	default:
+		return 0, false
+	}
+}
+
+// ResponsesRecoveryCooldownUntil 读取已知冷却的下限；不修改状态，最终资格仍由正常调度审核。
+func (s *OpenAIGatewayService) ResponsesRecoveryCooldownUntil(account *Account, model string) time.Time {
+	if account == nil {
+		return time.Time{}
+	}
+	var until time.Time
+	for _, deadline := range []*time.Time{account.RateLimitResetAt, account.OverloadUntil, account.TempUnschedulableUntil, account.modelRateLimitResetAt(model)} {
+		if deadline != nil && deadline.After(until) {
+			until = *deadline
+		}
+	}
+	if account.Platform == PlatformAnthropic && isAnthropicFableModel(model) {
+		if deadline := account.modelRateLimitResetAt(anthropicFableRateLimitKey); deadline != nil && deadline.After(until) {
+			until = *deadline
+		}
+	}
+	if s != nil && isOpenAIAccount(account) {
+		if deadline := s.getOpenAIAccountModelTransientState().cooldownUntil(account.ID, model); deadline.After(until) {
+			until = deadline
+		}
+		if snapshot := s.peekOpenAIAccountRuntimeBlock(account); snapshot.blocked && snapshot.until.After(until) {
+			until = snapshot.until
+		}
+	}
+	return until
 }
 
 func ResponsesTextRecoveryActive(c *gin.Context) bool { return responsesTextRecovery(c).Active() }

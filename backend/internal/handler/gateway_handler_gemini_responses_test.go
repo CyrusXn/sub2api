@@ -182,10 +182,12 @@ func testCompatResponsesRecoveryOverHTTP(t *testing.T, wave *recoveryReplayWave)
 		parallel                              int
 	}{
 		{service.PlatformAnthropic, "claude-sonnet-4", "/v1/messages", "wrong_anchor", 1},
+		{service.PlatformAnthropic, "claude-sonnet-4", "/v1/messages", "next_round", 1},
 		{service.PlatformAnthropic, "claude-sonnet-4", "/v1/messages", "busy_backup", 1},
 		{service.PlatformAnthropic, "claude-sonnet-4", "/v1/messages", "slow_header", 1},
 		{service.PlatformAnthropic, "claude-sonnet-4", "/v1/messages", "no_terminal", 56},
 		{service.PlatformGemini, "gemini-4-hydrogen", ":streamGenerateContent", "wrong_anchor", 1},
+		{service.PlatformGemini, "gemini-4-hydrogen", ":streamGenerateContent", "next_round", 1},
 		{service.PlatformGemini, "gemini-4-hydrogen", ":streamGenerateContent", "busy_backup", 1},
 		{service.PlatformGemini, "gemini-4-hydrogen", ":streamGenerateContent", "slow_header", 1},
 		{service.PlatformGemini, "gemini-4-hydrogen", ":streamGenerateContent", "no_terminal", 56},
@@ -193,7 +195,7 @@ func testCompatResponsesRecoveryOverHTTP(t *testing.T, wave *recoveryReplayWave)
 		{service.PlatformGemini, "gemini-4-hydrogen", ":streamGenerateContent", "prompt_blocked", 1},
 	} {
 		if wave != nil {
-			if tc.platform != service.PlatformAnthropic || tc.candidateFault != "no_terminal" {
+			if tc.platform != service.PlatformAnthropic || tc.candidateFault != "next_round" {
 				continue
 			}
 			tc.parallel = wave.perPlatform
@@ -236,7 +238,14 @@ func testCompatResponsesRecoveryOverHTTP(t *testing.T, wave *recoveryReplayWave)
 			}
 			upstream := &geminiResponsesHandlerUpstreamStub{byAccount: func(accountID int64, req *http.Request, body []byte) *http.Response {
 				call := int(accountID - 101)
-				accountCalls[call].Add(1)
+				attempt := accountCalls[call].Add(1)
+				nextRound := tc.candidateFault == "next_round"
+				if nextRound && call != 0 {
+					return &http.Response{StatusCode: 502, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(`{"error":{"message":"test transient fault"}}`))}
+				}
+				if nextRound && attempt > int32(tc.parallel) {
+					call = 2 // 重回首个账号，它这轮已恢复，按成功候选返回。
+				}
 				if call == 1 && tc.candidateFault == "slow_header" {
 					timer := time.NewTimer(service.TextStreamPlaceholderDelay + 300*time.Millisecond)
 					defer timer.Stop()
@@ -421,7 +430,11 @@ func testCompatResponsesRecoveryOverHTTP(t *testing.T, wave *recoveryReplayWave)
 					require.Equal(t, 1, completed)
 				}
 			}
-			require.EqualValues(t, tc.parallel, accountCalls[0].Load())
+			firstCalls := tc.parallel
+			if tc.candidateFault == "next_round" {
+				firstCalls += tc.parallel
+			}
+			require.EqualValues(t, firstCalls, accountCalls[0].Load())
 			if tc.candidateFault == "busy_backup" {
 				require.Zero(t, accountCalls[1].Load(), "不能绕过并发准入调用满载的账号")
 			} else {

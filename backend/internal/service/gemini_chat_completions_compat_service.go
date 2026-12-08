@@ -141,8 +141,8 @@ func (s *GeminiMessagesCompatService) forwardClaudeBodyAsOpenAI(
 	// checkedPolicy 是循环内对当前 resp 的错误策略检查结果，未检查时为 nil。
 	var checkedPolicy *ErrorPolicyResult
 	maxAttempts := s.geminiMaxAttemptsPerAccount()
-	if opts.protocol == geminiOpenAIProtocolResponses && ResponsesTextRecoveryActive(c) {
-		maxAttempts = 1 // 候选已经中断时，按排除集换号，不在故障账号上原地等待。
+	if opts.protocol == geminiOpenAIProtocolResponses && responsesTextRecovery(c) != nil {
+		maxAttempts = 1 // 文本恢复请求由组内轮次退避，不在故障账号上原地重试。
 	}
 	for attempt := 1; attempt <= maxAttempts; attempt++ {
 		upstreamReq, idHeader, err := buildReq(ctx)
@@ -265,6 +265,7 @@ func (s *GeminiMessagesCompatService) forwardClaudeBodyAsOpenAI(
 			return nil, &UpstreamFailoverError{
 				StatusCode:             resp.StatusCode,
 				ResponseBody:           evBody,
+				ResponseHeaders:        resp.Header.Clone(),
 				RetryableOnSameAccount: account.IsPoolMode() && account.IsPoolModeRetryableStatus(resp.StatusCode) && !isGeminiUpstreamServerError(resp.StatusCode),
 			}
 		}
@@ -286,6 +287,7 @@ func (s *GeminiMessagesCompatService) forwardClaudeBodyAsOpenAI(
 		if err != nil {
 			var failoverErr *UpstreamFailoverError
 			if ResponsesTextRecoveryActive(c) && errors.As(err, &failoverErr) && failoverErr.ShouldRetryNextAccount() {
+				failoverErr.ResponseHeaders = resp.Header.Clone()
 				appendOpsUpstreamError(c, OpsUpstreamErrorEvent{Platform: account.Platform, AccountID: account.ID, AccountName: account.Name, UpstreamRequestID: requestID, UpstreamStatusCode: failoverErr.StatusCode, Kind: "failover", Message: failoverErr.ClientMessage})
 				if len(failoverErr.ResponseBody) > 0 {
 					s.handleGeminiUpstreamError(ctx, account, failoverErr.StatusCode, resp.Header, failoverErr.ResponseBody)

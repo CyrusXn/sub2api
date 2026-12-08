@@ -47,25 +47,28 @@ func (r *responsesRecoveryAccounts) SetTempUnschedulable(context.Context, int64,
 
 type responsesRecoveryUpstream struct {
 	service.HTTPUpstream
-	mu         sync.Mutex
-	counts     map[int64]int
-	total      int
-	barriers   map[int64]chan struct{}
-	whitespace bool
-	double502  bool
-	model      string
-	bareDone   bool
-	slowBackup bool
-	echoPrompt bool
-	finalID    int64
-	chatOutput string
-	readPrefix <-chan struct{}
-	started    chan<- struct{}
+	mu              sync.Mutex
+	counts          map[int64]int
+	total           int
+	barriers        map[int64]chan struct{}
+	whitespace      bool
+	double502       bool
+	model           string
+	bareDone        bool
+	slowBackup      bool
+	echoPrompt      bool
+	finalID         int64
+	returnToFirstAt int
+	firstFaultInSSE bool
+	chatOutput      string
+	readPrefix      <-chan struct{}
+	started         chan<- struct{}
 }
 
 func (u *responsesRecoveryUpstream) Do(req *http.Request, _ string, id int64, _ int) (*http.Response, error) {
 	u.mu.Lock()
 	u.counts[id]++
+	call := u.counts[id]
 	barrier := u.barriers[id]
 	if barrier != nil && u.counts[id] == u.total {
 		close(barrier)
@@ -82,8 +85,12 @@ func (u *responsesRecoveryUpstream) Do(req *http.Request, _ string, id int64, _ 
 	reply := func(status int, contentType, body string) (*http.Response, error) {
 		return &http.Response{StatusCode: status, Header: http.Header{"Content-Type": {contentType}}, Body: io.NopCloser(strings.NewReader(body))}, nil
 	}
-	if id == 9910 || (u.double502 && id == 9911) {
+	returnToFirst := id == 9910 && u.returnToFirstAt > 0 && call > (u.returnToFirstAt-1)*u.total
+	if (id == 9910 && !returnToFirst && !u.firstFaultInSSE) || (u.double502 && id == 9911) {
 		return reply(502, "application/json", `{"error":{"type":"server_error","message":"first branch down"}}`)
+	}
+	if id == 9912 && call > u.total {
+		return reply(503, "application/json", `{"error":{"type":"server_error","message":"original stream account remains unavailable"}}`)
 	}
 	body, err := io.ReadAll(req.Body)
 	if err != nil {
@@ -146,7 +153,11 @@ func (u *responsesRecoveryUpstream) Do(req *http.Request, _ string, id int64, _ 
 	delta := func(text string) string {
 		return frame("response.output_text.delta", gin.H{"output_index": 0, "item_id": itemID, "content_index": 0, "delta": text})
 	}
-	switch id {
+	scenarioID := id
+	if id == 9910 && !returnToFirst && u.firstFaultInSSE {
+		scenarioID = 9911 // Grok 的 HTTP 502 会停调两分钟；用实际可短时复试的流内 503 验证三轮。
+	}
+	switch scenarioID {
 	case 9911: // 上游自己发的纯空白不算正文，随后流内 503。
 		if u.whitespace {
 			sse += delta(" ")
@@ -178,7 +189,7 @@ func (u *responsesRecoveryUpstream) Do(req *http.Request, _ string, id int64, _ 
 			return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {"text/event-stream"}}, Body: p}, nil
 		}
 		sse += failure
-	case 9913, 9914, 9915:
+	case 9910, 9913, 9914, 9915:
 		if !strings.Contains(gjson.GetBytes(body, "input.2.content").String(), "继续") ||
 			gjson.GetBytes(body, "input.0.content").String() != "original question" ||
 			gjson.GetBytes(body, "input.1.content").String() != prefix {
@@ -322,6 +333,8 @@ func testOpenAIResponsesRecovery(t *testing.T, wave *recoveryReplayWave) {
 		{"gpt_third_continuation_is_tried", 1, false, false, service.PlatformOpenAI, "gpt-6.2-astra", "third_continuation"},
 		{"gpt_candidate_echoes_private_prompt", 1, false, false, service.PlatformOpenAI, "gpt-6.2-astra", "echo_prompt"},
 		{"gpt_pool_exhausted", 1, false, false, service.PlatformOpenAI, "gpt-6.2-astra", "exhausted"},
+		{"gpt_returns_to_first_account", 1, false, false, service.PlatformOpenAI, "gpt-6.2-astra", "round_2"},
+		{"grok_returns_to_first_account", 1, false, false, service.PlatformGrok, "grok-4.5", "round_3"},
 		{"gpt_client_cancel", 1, false, false, service.PlatformOpenAI, "gpt-6.2-astra", "cancel"},
 		{"gpt_responses_via_chat_upstream", 1, false, true, service.PlatformOpenAI, "gpt-6.2-astra", "chat_upstream"},
 		{"gpt_chat_extra_choice_tries_next_account", 1, false, false, service.PlatformOpenAI, "gpt-6.2-astra", "chat_upstream_extra_choice"},
@@ -334,10 +347,11 @@ func testOpenAIResponsesRecovery(t *testing.T, wave *recoveryReplayWave) {
 		{"gpt_strict_json_preserves_original_failure", 1, false, false, service.PlatformOpenAI, "gpt-6.2-astra", "legacy_json"},
 	} {
 		if wave != nil {
-			if tc.name != "gpt_passthrough_56_inflight" && tc.name != "grok_responses" {
+			if tc.name != "gpt_returns_to_first_account" && tc.name != "grok_returns_to_first_account" {
 				continue
 			}
 			tc.concurrent = wave.perPlatform
+			tc.mode = "round_2"
 		}
 		t.Run(tc.name, func(t *testing.T) {
 			var userID int64 = 1704
@@ -372,13 +386,20 @@ func testOpenAIResponsesRecovery(t *testing.T, wave *recoveryReplayWave) {
 			if tc.mode == "exhausted" {
 				upstream.finalID = -1
 			}
+			if tc.mode == "round_2" || tc.mode == "round_3" {
+				upstream.finalID, upstream.returnToFirstAt = 9910, 2
+				upstream.firstFaultInSSE = tc.platform == service.PlatformGrok
+				if tc.mode == "round_3" {
+					upstream.returnToFirstAt = 3
+				}
+			}
 			cfg := &config.Config{RunMode: config.RunModeSimple}
 			cfg.Gateway.ResponsesTextRecoveryEnabled = tc.mode != "legacy_disabled"
 			cfg.Default.RateMultiplier = 1
 			cfg.Gateway.MaxAccountSwitches = 1
 			cache := service.NewBillingCacheService(nil, nil, nil, nil, nil, nil, cfg, nil)
 			t.Cleanup(cache.Stop)
-			slots := &helperConcurrencyCacheStub{userSeq: make([]bool, tc.concurrent), accountSeq: make([]bool, len(accounts)*tc.concurrent)}
+			slots := &helperConcurrencyCacheStub{userSeq: make([]bool, tc.concurrent), accountSeq: make([]bool, len(accounts)*tc.concurrent*responsesRecoveryMaxRounds)}
 			for i := range slots.userSeq {
 				slots.userSeq[i] = true
 			}
@@ -557,7 +578,10 @@ func testOpenAIResponsesRecovery(t *testing.T, wave *recoveryReplayWave) {
 						}
 						fallthrough
 					case "error":
-						t.Fatalf("用户端收到中间错误：%s", body)
+						upstream.mu.Lock()
+						counts := fmt.Sprint(upstream.counts)
+						upstream.mu.Unlock()
+						t.Fatalf("用户端收到错误（上游调用次数 %s）：%s", counts, body)
 					}
 				}
 				require.Equal(t, 1, created)
@@ -585,10 +609,25 @@ func testOpenAIResponsesRecovery(t *testing.T, wave *recoveryReplayWave) {
 			defer upstream.mu.Unlock()
 			for i := range count {
 				want := tc.concurrent
+				if upstream.returnToFirstAt > 0 {
+					want = (upstream.returnToFirstAt - 1) * tc.concurrent
+					if i == 0 {
+						want += tc.concurrent
+					}
+				}
+				if tc.mode == "exhausted" {
+					want = responsesRecoveryMaxRounds
+				}
 				if (chatOutput == "original_refusal" && i >= 3) || (chatOutput == "candidate_refusal" && i >= 4) || (tc.mode == "busy_backup" && i == 3) {
 					want = 0
 				}
-				require.Equal(t, want, upstream.counts[int64(9910+i)])
+				id := int64(9910 + i)
+				if wave != nil && i >= 3 {
+					// 同波其他请求可先触发候选账号冷却；未复试该候选不算回切失败。
+					require.LessOrEqual(t, upstream.counts[id], want, "候选账号 %d", id)
+					continue
+				}
+				require.Equal(t, want, upstream.counts[id], "账号 %d，实际调用分布 %v", id, upstream.counts)
 			}
 		})
 	}
