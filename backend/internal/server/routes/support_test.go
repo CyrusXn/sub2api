@@ -1,10 +1,17 @@
 package routes
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
+	"time"
 
+	"github.com/DATA-DOG/go-sqlmock"
+	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/Wei-Shaw/sub2api/internal/server/middleware"
+	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/Wei-Shaw/sub2api/internal/support"
 	"github.com/alicebob/miniredis/v2"
 	"github.com/gin-gonic/gin"
@@ -15,7 +22,7 @@ func TestPublicSupportRoutesAllowAnonymousStatusButRequireConversationCredential
 	rdb := redis.NewClient(&redis.Options{Addr: miniredis.RunT(t).Addr()})
 	t.Cleanup(func() { _ = rdb.Close() })
 	r := gin.New()
-	RegisterPublicSupportRoutes(r.Group("/api/v1"), &support.Handler{}, rdb)
+	RegisterSupportRoutes(r.Group("/api/v1"), &support.Handler{}, rdb, middleware.NewJWTAuthMiddleware(nil, nil, nil, nil))
 	for _, tc := range []struct {
 		method, path string
 		status       int
@@ -29,6 +36,93 @@ func TestPublicSupportRoutesAllowAnonymousStatusButRequireConversationCredential
 		r.ServeHTTP(res, httptest.NewRequest(tc.method, "/api/v1/support"+tc.path, nil))
 		if res.Code != tc.status || res.Header().Get("Cache-Control") != "no-store" {
 			t.Errorf("%s %s: status=%d want=%d; cache=%q", tc.method, tc.path, res.Code, tc.status, res.Header().Get("Cache-Control"))
+		}
+	}
+}
+
+type supportUsers struct {
+	service.UserRepository
+	user *service.User
+}
+
+func (s supportUsers) GetByID(_ context.Context, id int64) (*service.User, error) {
+	if id == s.user.ID {
+		return s.user, nil
+	}
+	return nil, service.ErrUserNotFound
+}
+
+func (s supportUsers) GetUserAvatar(context.Context, int64) (*service.UserAvatar, error) {
+	return nil, nil
+}
+
+func (s supportUsers) UpdateUserLastActiveAt(context.Context, int64, time.Time) error {
+	return nil
+}
+
+func TestSupportAuthenticatedRoutesRequireValidUserJWT(t *testing.T) {
+	rdb := redis.NewClient(&redis.Options{Addr: miniredis.RunT(t).Addr()})
+	t.Cleanup(func() { _ = rdb.Close() })
+	db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherEqual))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	user := &service.User{ID: 42, Status: service.StatusActive, TokenVersionResolved: true}
+	cfg := &config.Config{}
+	cfg.JWT.Secret, cfg.JWT.AccessTokenExpireMinutes = "test-only-support-jwt-secret", 60
+	users := supportUsers{user: user}
+	auth := service.NewAuthService(nil, users, nil, nil, cfg, nil, nil, nil, nil, nil, nil, nil, nil)
+	jwtAuth := middleware.NewJWTAuthMiddleware(auth, service.NewUserService(users, nil, nil, nil), nil, nil)
+	token, err := auth.GenerateToken(context.Background(), user)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := gin.New()
+	RegisterSupportRoutes(r.Group("/api/v1"), support.NewHandler(db), rdb, jwtAuth)
+	request := func(path, header, body string) *httptest.ResponseRecorder {
+		res := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/support"+path, strings.NewReader(body))
+		req.Header.Set("Authorization", header)
+		r.ServeHTTP(res, req)
+		return res
+	}
+	for _, path := range []string{"/conversations/authenticated", "/trial"} {
+		for _, header := range []string{"", "Support " + token, "Bearer not-a-jwt"} {
+			if res := request(path, header, ""); res.Code != http.StatusUnauthorized || res.Header().Get("Cache-Control") != "no-store" {
+				t.Fatalf("%s: wanted no-cache 401, got %d", path, res.Code)
+			}
+		}
+	}
+	mock.ExpectExec(`DELETE FROM support_conversations WHERE id IN (
+  SELECT id FROM support_conversations WHERE updated_at < NOW() - INTERVAL '30 days'
+  ORDER BY updated_at LIMIT 20 FOR UPDATE SKIP LOCKED) AND updated_at < NOW() - INTERVAL '30 days'`).WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectExec(`INSERT INTO support_conversations (credential_hash, user_id) VALUES ($1, NULLIF($2, 0))`).
+		WithArgs(sqlmock.AnyArg(), int64(42)).WillReturnResult(sqlmock.NewResult(0, 1))
+	if res := request("/conversations/authenticated", "Bearer "+token, `{"user_id":99}`); res.Code != http.StatusCreated || !strings.Contains(res.Body.String(), `"token":`) {
+		t.Fatalf("verified JWT create failed: %d %s", res.Code, res.Body)
+	}
+	if res := request("/trial", "Bearer "+token, `{"contact_type":"qq","contact":"012345"}`); res.Code != http.StatusBadRequest {
+		t.Fatalf("verified JWT trial did not reach validation: %d %s", res.Code, res.Body)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestSupportAdminUnreadAndMarkReadRoutesKeepStaffJWTBoundary(t *testing.T) {
+	r := gin.New()
+	admin := r.Group("/api/v1/admin", func(c *gin.Context) {
+		c.Set("auth_method", "admin_api_key")
+	})
+	registerAdminSupportRoutes(admin, &support.Handler{})
+	for _, route := range []struct{ method, path string }{
+		{http.MethodGet, "/unread"}, {http.MethodPost, "/7/read"},
+	} {
+		res := httptest.NewRecorder()
+		r.ServeHTTP(res, httptest.NewRequest(route.method, "/api/v1/admin/support/conversations"+route.path, nil))
+		if res.Code != http.StatusForbidden || res.Header().Get("Cache-Control") != "no-store" {
+			t.Errorf("%s: wanted no-cache 403, got %d", route.path, res.Code)
 		}
 	}
 }

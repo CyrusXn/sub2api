@@ -1,5 +1,7 @@
 import { flushPromises, mount, RouterLinkStub } from '@vue/test-utils'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { createPinia } from 'pinia'
+import { createMemoryHistory, createRouter } from 'vue-router'
 import { createI18n } from 'vue-i18n'
 import en from '@/i18n/locales/en/support'
 import zh from '@/i18n/locales/zh/support'
@@ -9,7 +11,7 @@ import { SupportError, visitorSupport, type SupportDetail } from '@/api/support'
 
 vi.mock('@/api/support', async importOriginal => ({
   ...await importOriginal<typeof import('@/api/support')>(),
-  visitorSupport: { status: vi.fn(), create: vi.fn(), detail: vi.fn(), send: vi.fn(), handoff: vi.fn() },
+  visitorSupport: { status: vi.fn(), create: vi.fn(), detail: vi.fn(), send: vi.fn(), handoff: vi.fn(), submitTrial: vi.fn(), createAuthenticated: vi.fn() },
 }))
 
 vi.mock('../notifications', async importOriginal => ({
@@ -22,11 +24,15 @@ const baseDetail: SupportDetail = {
   updated_at: '2026-12-08T01:00:00Z', messages: [],
 }
 
-function mountSupport() {
+function testRouter() {
+  return createRouter({ history: createMemoryHistory(), routes: ['/', '/login'].map(path => ({ path, component: { template: '<div />' } })) })
+}
+
+function mountSupport(userId?: number, router = testRouter()) {
   return mount(VisitorSupport, {
-    props: { showLauncher: true },
+    props: { showLauncher: true, userId },
     global: {
-      plugins: [createI18n({ legacy: false, missingWarn: false, fallbackWarn: false })],
+      plugins: [createPinia(), router, createI18n({ legacy: false, missingWarn: false, fallbackWarn: false })],
       stubs: {
         Teleport: true,
         BaseDialog: { props: ['show'], template: '<div v-if="show"><slot /></div>' },
@@ -39,6 +45,7 @@ function mountSupport() {
 describe('游客客服', () => {
   beforeEach(() => {
     localStorage.clear()
+    sessionStorage.clear()
     vi.resetAllMocks()
     vi.mocked(visitorSupport.status).mockResolvedValue({ ai_enabled: true, human_open: false })
     vi.mocked(visitorSupport.create).mockResolvedValue({ token: 'visitor-test-session' })
@@ -46,12 +53,12 @@ describe('游客客服', () => {
     vi.mocked(visitorSupport.send).mockResolvedValue(baseDetail)
   })
 
-  it.each([['zh', zh], ['en', en]] as const)('%s 申领表单使用真实翻译并保留邮箱示例', async (locale, support) => {
+  it.each([['zh', zh], ['en', en]] as const)('%s 申领表单使用真实翻译并默认选择 QQ', async (locale, support) => {
     const wrapper = mount(VisitorSupport, {
       attachTo: document.body,
-      props: { showLauncher: true },
+      props: { showLauncher: true, userId: 42 },
       global: {
-        plugins: [createI18n({ legacy: false, locale, messages: { [locale]: { support } }, missingWarn: false, fallbackWarn: false })],
+        plugins: [createPinia(), testRouter(), createI18n({ legacy: false, locale, messages: { [locale]: { support } }, missingWarn: false, fallbackWarn: false })],
         stubs: { RouterLink: RouterLinkStub },
       },
     })
@@ -60,26 +67,47 @@ describe('游客客服', () => {
       await flushPromises()
       const input = document.querySelector('[role="dialog"] #support-contact')
       expect(input).not.toBeNull()
-      expect(input?.getAttribute('placeholder')).toMatch(/123456@qq\.com$/)
+      expect(input?.getAttribute('placeholder')).toBe('123456')
       expect(input?.hasAttribute('required')).toBe(true)
     } finally { wrapper.unmount() }
   })
 
-  it('从首页直接进入体验额度表单，只向人工申领接口提交联系方式', async () => {
-    const wrapper = mountSupport()
+  it('未登录申领后转登录，且仅当先点过领取时才打开一次独立弹窗', async () => {
+    const router = testRouter()
+    const guest = mountSupport(undefined, router)
+    openTrialSupport()
+    await flushPromises()
+    expect(router.currentRoute.value.path).toBe('/login')
+    expect(guest.find('#support-contact').exists()).toBe(false)
+    guest.unmount()
+    const signedIn = mountSupport(42)
+    try {
+      await flushPromises()
+      expect(signedIn.text()).toContain('support.contactNote')
+      expect(signedIn.find('textarea').exists()).toBe(false)
+      expect(signedIn.text()).not.toContain('support.wechatAfterHours')
+    } finally { signedIn.unmount() }
+    const direct = mountSupport(42)
+    try { expect(direct.find('#support-contact').exists()).toBe(false) }
+    finally { direct.unmount() }
+  })
+
+  it('独立申领只提交经过类型验证的联系方式，不写入普通对话', async () => {
+    const wrapper = mountSupport(42)
     try {
       openTrialSupport()
       await flushPromises()
-      expect(wrapper.text()).toContain('support.wechatAfterHours')
-      expect(wrapper.text()).toContain('support.contactNote')
-      await wrapper.get('#support-contact').setValue('QQ test-contact')
-      vi.mocked(visitorSupport.handoff).mockResolvedValue({ ...baseDetail, mode: 'human', kind: 'trial' })
+      await wrapper.get('#support-contact').setValue('1@qq.com')
+      await wrapper.get('form').trigger('submit')
+      expect(visitorSupport.submitTrial).not.toHaveBeenCalled()
+      await wrapper.get('input[value="wechat"]').setValue(true)
+      await wrapper.get('#support-contact').setValue('Example_123')
       await wrapper.get('form').trigger('submit')
       await flushPromises()
-      expect(visitorSupport.handoff).toHaveBeenCalledWith('visitor-test-session', 'trial', 'QQ test-contact')
+      expect(visitorSupport.submitTrial).toHaveBeenCalledWith('wechat', 'Example_123')
       expect(visitorSupport.send).not.toHaveBeenCalled()
-      expect(wrapper.find('#support-contact').exists()).toBe(false)
-      expect(wrapper.text()).toContain('support.humanMode')
+      expect(visitorSupport.handoff).not.toHaveBeenCalled()
+      expect(wrapper.text()).toContain('support.trialSubmitted')
     } finally { wrapper.unmount() }
   })
 
@@ -139,7 +167,6 @@ describe('游客客服', () => {
   it('客服接口 404 不冒充旧会话过期，也不清空草稿或重试写请求', async () => {
     localStorage.setItem('support:token', 'old-credential')
     vi.mocked(visitorSupport.status).mockRejectedValue(new SupportError(404))
-    vi.mocked(visitorSupport.detail).mockRejectedValue(new SupportError(404))
     vi.mocked(visitorSupport.send).mockRejectedValue(new SupportError(404))
     const wrapper = mountSupport()
     try {
@@ -154,6 +181,44 @@ describe('游客客服', () => {
       expect(localStorage.getItem('support:token')).toBe('old-credential')
       expect(visitorSupport.create).not.toHaveBeenCalled()
       expect(visitorSupport.send).toHaveBeenCalledTimes(1)
+    } finally { wrapper.unmount() }
+  })
+
+  it('恢复会话失败时不猜测客服模式，也不把消息发给 AI', async () => {
+    localStorage.setItem('support:token', 'old-credential')
+    vi.mocked(visitorSupport.detail).mockRejectedValue(new SupportError(502))
+    const wrapper = mountSupport()
+    try {
+      await wrapper.get('button').trigger('click')
+      await flushPromises()
+      expect(wrapper.get('textarea').attributes('readonly')).toBeDefined()
+      await wrapper.get('form').trigger('submit')
+      expect(visitorSupport.send).not.toHaveBeenCalled()
+    } finally { wrapper.unmount() }
+  })
+
+  it('从人工返回 AI 再进入人工时恢复原人工会话', async () => {
+    localStorage.setItem('support:token', 'human-session')
+    vi.mocked(visitorSupport.detail).mockImplementation(async token => token === 'human-session'
+      ? { ...baseDetail, mode: 'human' }
+      : { ...baseDetail, id: 2 })
+    const wrapper = mountSupport()
+    const choose = async (label: string) => {
+      await wrapper.findAll('button').find(button => button.text() === label)!.trigger('click')
+      await flushPromises()
+    }
+    try {
+      await wrapper.get('button').trigger('click')
+      await flushPromises()
+      await choose('support.backToAI')
+      expect(localStorage.getItem('support:token:human')).toBe('human-session')
+      await wrapper.get('textarea').setValue('普通咨询')
+      await wrapper.get('form').trigger('submit')
+      await flushPromises()
+      expect(visitorSupport.send).toHaveBeenCalledWith('visitor-test-session', '普通咨询', true)
+      await choose('support.handoff')
+      expect(localStorage.getItem('support:token')).toBe('human-session')
+      expect(visitorSupport.handoff).not.toHaveBeenCalled()
     } finally { wrapper.unmount() }
   })
 

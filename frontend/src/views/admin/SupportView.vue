@@ -4,6 +4,7 @@ import { useI18n } from 'vue-i18n'
 import AppLayout from '@/components/layout/AppLayout.vue'
 import SupportMessages from '@/components/support/SupportMessages.vue'
 import SupportNotificationButton from '@/components/support/SupportNotificationButton.vue'
+import { formatSupportTitle, handleSendEnter, unreadBadge } from '@/components/support/interactions'
 import { adminSupport, type SupportConversation, type SupportDetail } from '@/api/support'
 
 const { t, locale } = useI18n()
@@ -22,6 +23,28 @@ let syncing = false
 let detailRequest = 0
 let inboxRequest = 0
 let poll: ReturnType<typeof setInterval> | undefined
+const readThrough = new Map<number, number>()
+const pendingRead = new Set<number>()
+
+const title = (item: SupportConversation) => formatSupportTitle(item, id => t('support.visitorLabel', { id }))
+function unread(item: SupportConversation) {
+  return item.latest_visitor_id <= (readThrough.get(item.id) || 0) ? 0 : item.unread_count || 0
+}
+
+async function acknowledge() {
+  const item = detail.value
+  if (!active || !item || item.id !== current.value || !unread(item) || pendingRead.has(item.id) || document.visibilityState !== 'visible' || !document.hasFocus()) return
+  pendingRead.add(item.id)
+  try {
+    await adminSupport.markRead(item.id, item.latest_visitor_id)
+    if (active) {
+      readThrough.set(item.id, item.latest_visitor_id)
+      items.value = [...items.value]
+      void loadInbox()
+    }
+  } catch { /* 保留未读，下次同步重试。 */ }
+  finally { pendingRead.delete(item.id) }
+}
 
 const formatDate = (date: string) => new Intl.DateTimeFormat(locale.value, {
   month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Shanghai',
@@ -47,6 +70,7 @@ async function loadDetail(id: number) {
     if (active && current.value === id && seq === detailRequest && !busy.value) {
       detail.value = result
       if (replyError.value === 'unavailable') replyError.value = ''
+      void acknowledge()
     }
   } catch { if (active && current.value === id && seq === detailRequest) replyError.value = 'unavailable' }
 }
@@ -81,8 +105,20 @@ async function sync() {
   try { await Promise.all([loadInbox(), current.value ? loadDetail(current.value) : undefined]) }
   finally { syncing = false }
 }
-onMounted(() => { active = true; void sync(); poll = setInterval(() => void sync(), 12000) })
-onUnmounted(() => { active = false; clearInterval(poll) })
+function syncVisible() { if (document.visibilityState === 'visible') void sync() }
+onMounted(() => {
+  active = true
+  void sync()
+  poll = setInterval(() => void sync(), 5000)
+  window.addEventListener('focus', syncVisible)
+  document.addEventListener('visibilitychange', syncVisible)
+})
+onUnmounted(() => {
+  active = false
+  clearInterval(poll)
+  window.removeEventListener('focus', syncVisible)
+  document.removeEventListener('visibilitychange', syncVisible)
+})
 </script>
 
 <template>
@@ -103,9 +139,9 @@ onUnmounted(() => { active = false; clearInterval(poll) })
           <ul class="max-h-[34rem] divide-y divide-slate-100 overflow-y-auto dark:divide-dark-800">
             <li v-for="item in items" :key="item.id">
               <button type="button" :aria-pressed="item.id === current" :disabled="busy" class="flex w-full flex-wrap items-center justify-between gap-1 px-4 py-3 text-left text-sm hover:bg-teal-50 dark:hover:bg-teal-950/40" :class="item.id === current ? 'bg-teal-50 dark:bg-teal-950/40' : ''" @click="select(item.id)">
-                <span class="font-semibold">#{{ item.id }} · {{ t(item.kind === 'trial' ? 'support.trialKind' : 'support.generalKind') }}</span>
-                <span v-if="item.needs_reply" class="rounded-full bg-amber-100 px-2 py-0.5 text-xs font-semibold text-amber-900">{{ t('support.waiting') }}</span>
-                <span class="w-full text-xs text-slate-500 dark:text-dark-300">{{ formatDate(item.updated_at) }}</span>
+                <span class="min-w-0 flex-1 truncate font-semibold" :title="title(item)">{{ title(item) }}</span>
+                <span v-if="unread(item)" class="rounded-full bg-amber-200 px-2 py-0.5 text-xs font-bold text-amber-950" :aria-label="t('support.unreadMessages', { count: unread(item) })">{{ unreadBadge(unread(item)) }}</span>
+                <span class="w-full text-xs text-slate-500 dark:text-dark-300">{{ t(item.kind === 'trial' ? 'support.trialKind' : 'support.generalKind') }} · {{ formatDate(item.updated_at) }}</span>
               </button>
             </li>
           </ul>
@@ -117,12 +153,13 @@ onUnmounted(() => { active = false; clearInterval(poll) })
         <section class="card min-w-0 overflow-hidden" :aria-label="t('support.messages')">
           <template v-if="detail">
             <header class="space-y-1 border-b border-slate-200 px-4 py-3 dark:border-dark-700">
-              <h2 class="font-bold">#{{ detail.id }} · {{ t(detail.kind === 'trial' ? 'support.trialKind' : 'support.generalKind') }}</h2>
+              <h2 class="break-all font-bold">{{ title(detail) }}</h2>
               <p v-if="detail.contact" class="break-all text-sm">{{ t('support.contactLabel') }}：<span class="select-all font-mono">{{ detail.contact }}</span></p>
             </header>
             <SupportMessages :messages="detail.messages" :conversation-id="detail.id" staff class="h-[clamp(14rem,52dvh,36rem)]" />
             <form class="space-y-2 border-t border-slate-200 p-4 dark:border-dark-700" @submit.prevent="reply">
-              <textarea v-model="draft" class="input" rows="3" maxlength="1600" :aria-label="t('support.writeReply')" :placeholder="t('support.writeReply')" :readonly="busy" />
+              <textarea v-model="draft" class="input" rows="3" maxlength="1600" :aria-label="t('support.writeReply')" :placeholder="t('support.writeReply')" :readonly="busy" @keydown.enter="handleSendEnter($event, reply)" />
+              <p class="text-xs text-slate-500 dark:text-dark-300">{{ t('support.sendShortcuts') }}</p>
               <p v-if="replyError" role="alert" class="text-sm text-red-700 dark:text-red-300">{{ t(`support.errors.${replyError}`) }}</p>
               <button type="submit" class="btn btn-primary" :disabled="busy || !draft.trim()">{{ t(busy ? 'support.sending' : 'support.sendReply') }}</button>
             </form>

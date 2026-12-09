@@ -14,8 +14,18 @@ import (
 
 type supportStoreStub struct {
 	store
-	read func(lookup) (snapshot, error)
-	edit func(lookup, change) (conversation, int64, error)
+	read   func(lookup) (snapshot, error)
+	edit   func(lookup, change) (conversation, int64, error)
+	submit func(string, int64, string) error
+	mark   func(int64, int64) error
+}
+
+func (s supportStoreStub) createTrial(_ context.Context, hash string, userID int64, contact string) error {
+	return s.submit(hash, userID, contact)
+}
+
+func (s supportStoreStub) markRead(_ context.Context, id, visitorID int64) error {
+	return s.mark(id, visitorID)
 }
 
 func (s supportStoreStub) detail(_ context.Context, key lookup) (snapshot, error) {
@@ -24,6 +34,39 @@ func (s supportStoreStub) detail(_ context.Context, key lookup) (snapshot, error
 
 func (s supportStoreStub) write(_ context.Context, key lookup, op change) (conversation, int64, error) {
 	return s.edit(key, op)
+}
+
+func TestSupportPublicHandoffRejectsTrial(t *testing.T) {
+	token, _, err := newCredential()
+	if err != nil {
+		t.Fatal(err)
+	}
+	writes := 0
+	h := &Handler{store: supportStoreStub{
+		edit: func(_ lookup, _ change) (conversation, int64, error) { writes++; return conversation{}, 0, nil },
+		read: func(lookup) (snapshot, error) { return snapshot{}, nil },
+	}}
+	r := gin.New()
+	r.POST("/handoff", h.Handoff)
+	for _, tc := range []struct {
+		body string
+		code int
+	}{
+		{`{"kind":"trial","contact":"12345"}`, http.StatusBadRequest},
+		{`{"kind":"general","contact":"12345"}`, http.StatusBadRequest},
+		{`{"kind":"general"}`, http.StatusOK},
+	} {
+		req := httptest.NewRequest(http.MethodPost, "/handoff", strings.NewReader(tc.body))
+		req.Header.Set("Authorization", "Support "+token)
+		res := httptest.NewRecorder()
+		r.ServeHTTP(res, req)
+		if res.Code != tc.code {
+			t.Errorf("handoff %s: got %d want %d", tc.body, res.Code, tc.code)
+		}
+	}
+	if writes != 1 {
+		t.Fatalf("只有普通转接才应写入，实际写入 %d 次", writes)
+	}
 }
 
 func TestSupportContactIsOnlyReturnedToStaff(t *testing.T) {
@@ -36,7 +79,10 @@ func TestSupportContactIsOnlyReturnedToStaff(t *testing.T) {
 		if l != (lookup{hash: hash}) && l != (lookup{id: 2}) {
 			return snapshot{}, sql.ErrNoRows
 		}
-		return snapshot{conversation: conversation{ID: 2, Contact: contact}}, nil
+		return snapshot{
+			conversation: conversation{ID: 2, Contact: contact},
+			staffFields:  &staffFields{Account: "verified@example.test", Username: "verified-user", UnreadCount: 2},
+		}, nil
 	}}}
 	r := gin.New()
 	r.GET("/visitor", h.VisitorDetail)
@@ -58,6 +104,80 @@ func TestSupportContactIsOnlyReturnedToStaff(t *testing.T) {
 		if res.Code != tc.code || strings.Contains(res.Body.String(), contact) != tc.showContact {
 			t.Errorf("%s: status=%d want=%d; contact visible=%v", tc.path, res.Code, tc.code, tc.showContact)
 		}
+		for _, key := range []string{`"account"`, `"username"`, `"unread_count"`} {
+			if strings.Contains(res.Body.String(), key) != tc.showContact {
+				t.Errorf("%s: unexpected visibility of %s", tc.path, key)
+			}
+		}
+	}
+}
+
+func TestSupportTrialContactValidationAndPrivateResponse(t *testing.T) {
+	for _, tc := range []struct{ kind, contact, want string }{
+		{"qq", "12345", "QQ：12345"}, {"qq", "9999999999", "QQ：9999999999"},
+		{"qq", "012345", ""}, {"qq", "1234", ""}, {"qq", "12345678901", ""},
+		{"qq", " 12345", ""}, {"qq", "12345\n", ""}, {"qq", "１２３４５", ""},
+		{"wechat", "a1_-BC", "微信：a1_-BC"}, {"wechat", "A1234567890123456789", "微信：A1234567890123456789"},
+		{"wechat", "a1234", ""}, {"wechat", "a12345678901234567890", ""},
+		{"wechat", "1abcde", ""}, {"wechat", "a2345!", ""}, {"wechat", "a2345中", ""},
+		{"phone", "12345678901", ""}, {"QQ", "12345", ""}, {"", "", ""},
+	} {
+		t.Run(tc.kind+"/"+tc.contact, func(t *testing.T) {
+			created := false
+			h := &Handler{store: supportStoreStub{submit: func(hash string, userID int64, contact string) error {
+				created = true
+				if len(hash) != 64 || userID != 42 || contact != tc.want || tc.want == "" {
+					t.Errorf("invalid trial write: digest=%t user=%d contact=%q", len(hash) == 64, userID, contact)
+				}
+				return nil
+			}}}
+			r := gin.New()
+			r.POST("/trial", func(c *gin.Context) { h.CreateTrial(c, 42) })
+			body, err := json.Marshal(map[string]any{"contact_type": tc.kind, "contact": tc.contact, "user_id": 99})
+			if err != nil {
+				t.Fatal(err)
+			}
+			res := httptest.NewRecorder()
+			r.ServeHTTP(res, httptest.NewRequest(http.MethodPost, "/trial", strings.NewReader(string(body))))
+			if tc.want == "" {
+				if res.Code != http.StatusBadRequest || created {
+					t.Fatalf("invalid contact accepted: %d %s", res.Code, res.Body)
+				}
+				return
+			}
+			if res.Code != http.StatusOK || !created || res.Body.String() != `{"code":0,"message":"success"}` {
+				t.Fatalf("unexpected trial response: %d %s", res.Code, res.Body)
+			}
+		})
+	}
+}
+
+func TestSupportMarkReadRequiresPositiveCursorAndDoesNotFetchDetail(t *testing.T) {
+	marked := 0
+	h := &Handler{store: supportStoreStub{mark: func(id, visitorID int64) error {
+		marked++
+		if id != 2 || visitorID != 8 {
+			t.Fatalf("unexpected read cursor: %d/%d", id, visitorID)
+		}
+		return nil
+	}}}
+	r := gin.New()
+	r.POST("/staff/:id/read", h.MarkRead)
+	for _, tc := range []struct {
+		body string
+		code int
+	}{
+		{`{}`, http.StatusBadRequest}, {`{"latest_visitor_id":-1}`, http.StatusBadRequest},
+		{`{"latest_visitor_id":8}`, http.StatusOK},
+	} {
+		res := httptest.NewRecorder()
+		r.ServeHTTP(res, httptest.NewRequest(http.MethodPost, "/staff/2/read", strings.NewReader(tc.body)))
+		if res.Code != tc.code {
+			t.Errorf("got %d want %d for %s", res.Code, tc.code, tc.body)
+		}
+	}
+	if marked != 1 {
+		t.Fatalf("unexpected read updates: %d", marked)
 	}
 }
 

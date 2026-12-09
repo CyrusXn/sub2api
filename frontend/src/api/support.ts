@@ -13,6 +13,9 @@ export interface SupportConversation {
   kind: 'general' | 'trial'
   contact?: string
   needs_reply: boolean
+  unread_count?: number
+  account?: string
+  username?: string
   latest_visitor_id: number
   updated_at: string
 }
@@ -54,6 +57,10 @@ async function publicRequest<T>(path: string, token?: string, body?: object): Pr
 export const visitorSupport = {
   status: () => publicRequest<SupportStatus>('/status'),
   create: () => publicRequest<{ token: string }>('/conversations', undefined, {}),
+  createAuthenticated: async () => (await apiClient.post<{ token: string }>('/support/conversations/authenticated')).data,
+  submitTrial: async (contact_type: 'qq' | 'wechat', contact: string) => {
+    await apiClient.post('/support/trial', { contact_type, contact })
+  },
   detail: (token: string) => publicRequest<SupportDetail>('/conversation', token),
   send: (token: string, body: string, allow_ai: boolean) => publicRequest<SupportDetail>('/conversation/messages', token, { body, allow_ai }),
   handoff: (token: string, kind: SupportConversation['kind'], contact = '') =>
@@ -64,6 +71,10 @@ const adminPath = '/admin/support/conversations'
 export const adminSupport = {
   inbox: async (offset = 0) => (await apiClient.get<{ items: SupportConversation[]; has_more: boolean }>(adminPath, { params: { offset } })).data,
   detail: async (id: number) => (await apiClient.get<SupportDetail>(`${adminPath}/${id}`)).data,
+  unread: async () => (await apiClient.get<{ items: SupportConversation[] }>(`${adminPath}/unread`)).data,
+  markRead: async (id: number, latest_visitor_id: number) => {
+    await apiClient.post(`${adminPath}/${id}/read`, { latest_visitor_id })
+  },
   reply: async (id: number, body: string, latest_visitor_id: number) =>
     (await apiClient.post<SupportDetail>(`${adminPath}/${id}/reply`, { body, latest_visitor_id })).data,
 }

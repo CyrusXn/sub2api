@@ -152,6 +152,7 @@ var auditActionOverrides = map[string]string{
 var auditBodyOmittedRoutes = map[string]struct{}{
 	"POST /api/v1/support/conversation/handoff":                  {},
 	"POST /api/v1/support/conversation/messages":                 {},
+	"POST /api/v1/support/trial":                                 {},
 	"POST /api/v1/admin/support/conversations/:id/reply":         {},
 	"POST /api/v1/admin/balance-center/interactions/:id/resolve": {},
 	"POST /api/v1/auth/passkey/login/finish":                     {},

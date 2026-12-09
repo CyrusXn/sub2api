@@ -86,8 +86,9 @@ func TestSupportStorePersistsOnlyExplicitAssistantConsent(t *testing.T) {
 	mock.ExpectQuery(`SELECT COUNT(*) FROM support_messages WHERE conversation_id=$1`).WithArgs(int64(2)).WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(3))
 	mock.ExpectQuery(`INSERT INTO support_messages (conversation_id, role, body, ai_allowed) VALUES ($1,$2,$3,$4) RETURNING id`).
 		WithArgs(int64(2), "visitor", "how-to", true).WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(int64(9)))
-	mock.ExpectQuery(`UPDATE support_conversations SET mode=$2, kind=$3, contact=$4, needs_reply=$5, latest_visitor_id=$6, updated_at=NOW() WHERE id=$1 RETURNING updated_at`).
-		WithArgs(int64(2), modeAssistant, "general", "", false, int64(9)).WillReturnRows(sqlmock.NewRows([]string{"updated_at"}).AddRow(time.Now()))
+	mock.ExpectQuery(`UPDATE support_conversations SET mode=$2, needs_reply=$3, latest_visitor_id=$4,
+  staff_read_visitor_id=GREATEST(staff_read_visitor_id, $5), updated_at=NOW() WHERE id=$1 RETURNING updated_at`).
+		WithArgs(int64(2), modeAssistant, false, int64(9), int64(0)).WillReturnRows(sqlmock.NewRows([]string{"updated_at"}).AddRow(time.Now()))
 	mock.ExpectCommit()
 	_, id, err := (sqlStore{db}).write(context.Background(), lookup{hash: "digest"}, change{role: "visitor", body: "how-to", aiAllowed: true})
 	if err != nil || id != 9 {
@@ -120,6 +121,54 @@ func TestSupportStoreReadsConsentWithoutExposingItThroughJSON(t *testing.T) {
 	}
 	if strings.Contains(string(encoded), "ai_allowed") {
 		t.Fatalf("internal consent leaked to public response: %s", encoded)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestSupportTrialRollsBackOnInitialMessageFailure(t *testing.T) {
+	db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherEqual))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	mock.ExpectBegin()
+	mock.ExpectQuery(`INSERT INTO support_conversations (credential_hash, user_id, mode, kind, contact, needs_reply)
+  VALUES ($1, $2, 'human', 'trial', $3, TRUE) RETURNING id`).WithArgs("digest", int64(42), "QQ：12345").
+		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(27))
+	failed := errors.New("test message write failure")
+	mock.ExpectQuery(`INSERT INTO support_messages (conversation_id, role, body) VALUES ($1, 'system', $2) RETURNING id`).
+		WithArgs(int64(27), "已提交体验额度申请，等待人工核实。").WillReturnError(failed)
+	mock.ExpectRollback()
+	if err := (sqlStore{db}).createTrial(context.Background(), "digest", 42, "QQ：12345"); !errors.Is(err, failed) {
+		t.Fatalf("want message write error, got %v", err)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestSupportStaffReplyAdvancesReadCursorInSameTransaction(t *testing.T) {
+	db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherEqual))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	mock.ExpectBegin()
+	mock.ExpectQuery(`SELECT id, mode, kind, contact, needs_reply, latest_visitor_id, updated_at FROM support_conversations WHERE id = $1 AND mode = 'human' AND updated_at >= NOW() - INTERVAL '30 days' FOR UPDATE`).
+		WithArgs(int64(2)).WillReturnRows(supportConversationRow(modeHuman))
+	mock.ExpectQuery(`SELECT COUNT(*) FROM support_messages WHERE conversation_id=$1`).WithArgs(int64(2)).
+		WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(3))
+	mock.ExpectQuery(`INSERT INTO support_messages (conversation_id, role, body, ai_allowed) VALUES ($1,$2,$3,$4) RETURNING id`).
+		WithArgs(int64(2), "staff", "reply", false).WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(9))
+	mock.ExpectQuery(`UPDATE support_conversations SET mode=$2, needs_reply=$3, latest_visitor_id=$4,
+  staff_read_visitor_id=GREATEST(staff_read_visitor_id, $5), updated_at=NOW() WHERE id=$1 RETURNING updated_at`).
+		WithArgs(int64(2), modeHuman, false, int64(8), int64(8)).WillReturnRows(sqlmock.NewRows([]string{"updated_at"}).AddRow(time.Now()))
+	mock.ExpectCommit()
+	conv, id, err := (sqlStore{db}).write(context.Background(), lookup{id: 2}, change{role: "staff", body: "reply", expectedVisitorID: 8})
+	if err != nil || id != 9 || conv.NeedsReply || conv.LatestVisitorID != 8 {
+		t.Fatalf("reply state: id=%d conversation=%+v err=%v", id, conv, err)
 	}
 	if err := mock.ExpectationsWereMet(); err != nil {
 		t.Fatal(err)

@@ -7,12 +7,13 @@ import (
 
 	ratelimit "github.com/Wei-Shaw/sub2api/internal/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/response"
+	"github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/support"
 	"github.com/gin-gonic/gin"
 	"github.com/redis/go-redis/v9"
 )
 
-func RegisterPublicSupportRoutes(v1 *gin.RouterGroup, h *support.Handler, redisClient *redis.Client) {
+func RegisterSupportRoutes(v1 *gin.RouterGroup, h *support.Handler, redisClient *redis.Client, jwtAuth middleware.JWTAuthMiddleware) {
 	if h == nil {
 		return
 	}
@@ -36,6 +37,19 @@ func RegisterPublicSupportRoutes(v1 *gin.RouterGroup, h *support.Handler, redisC
 	api.GET("/conversation", rate("read", 120, time.Minute), h.VisitorDetail)
 	api.POST("/conversation/messages", rate("message", 10, time.Minute), h.Send(allowAI))
 	api.POST("/conversation/handoff", rate("handoff", 10, time.Hour), h.Handoff)
+	api.POST("/conversations/authenticated", gin.HandlerFunc(jwtAuth), rate("create", 12, time.Hour), withSupportUser(h.CreateAuthenticated))
+	api.POST("/trial", gin.HandlerFunc(jwtAuth), rate("trial", 10, time.Hour), withSupportUser(h.CreateTrial))
+}
+
+func withSupportUser(handle func(*gin.Context, int64)) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		subject, ok := middleware.GetAuthSubjectFromContext(c)
+		if !ok || subject.UserID <= 0 {
+			response.Unauthorized(c, "请登录后继续")
+			return
+		}
+		handle(c, subject.UserID)
+	}
 }
 
 func noSupportCache(c *gin.Context) {
@@ -59,6 +73,8 @@ func registerAdminSupportRoutes(admin *gin.RouterGroup, h *support.Handler) {
 	}
 	api := admin.Group("/support/conversations", noSupportCache, supportStaffOnly)
 	api.GET("", h.Inbox)
+	api.GET("/unread", h.Unread)
 	api.GET("/:id", h.AdminDetail)
+	api.POST("/:id/read", h.MarkRead)
 	api.POST("/:id/reply", h.Reply)
 }

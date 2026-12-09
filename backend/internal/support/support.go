@@ -23,6 +23,7 @@ var (
 	beijing                = time.FixedZone("北京时间", 8*60*60)
 	errConversationFull    = errors.New("support conversation full")
 	errConversationChanged = errors.New("support conversation changed")
+	errInvalidReadCursor   = errors.New("invalid support read cursor")
 )
 
 // 国务院办公厅公布的 2026、2027 年调休日历：节假日优先于星期判断，调休工作日覆盖周末。
@@ -109,18 +110,6 @@ type conversation struct {
 	UpdatedAt       time.Time `json:"updated_at"`
 }
 
-func (s *conversation) handoff(kind, contact string) bool {
-	changed := s.Mode != modeHuman
-	if kind == "trial" && (s.Kind != kind || s.Contact != contact) {
-		s.Kind, s.Contact = kind, contact
-		changed = true
-	}
-	if changed {
-		s.Mode, s.NeedsReply = modeHuman, true
-	}
-	return changed
-}
-
 type message struct {
 	ID        int64     `json:"id"`
 	Role      string    `json:"role"`
@@ -129,15 +118,46 @@ type message struct {
 	AIAllowed bool      `json:"-"`
 }
 
+func (s *conversation) handoff() bool {
+	if s.Mode == modeHuman {
+		return false
+	}
+	s.Mode, s.NeedsReply = modeHuman, true
+	return true
+}
+
 type snapshot struct {
 	conversation
+	*staffFields
 	Messages []message `json:"messages"`
 }
 
+type staffFields struct {
+	Account     string `json:"account"`
+	Username    string `json:"username"`
+	UnreadCount int    `json:"unread_count"`
+}
+
+type inboxItem struct {
+	conversation
+	staffFields
+}
+
+type unreadItem struct {
+	ID              int64     `json:"id"`
+	Mode            string    `json:"mode"`
+	Kind            string    `json:"kind"`
+	NeedsReply      bool      `json:"needs_reply"`
+	LatestVisitorID int64     `json:"latest_visitor_id"`
+	UpdatedAt       time.Time `json:"updated_at"`
+	UnreadCount     int       `json:"unread_count"`
+}
+
 func (s *snapshot) visitor() snapshot {
-	// 同一快照用于管理端与游客端，结构化联系方式只提供给管理员。
+	// 游客凭证不授予员工字段的访问权限。
 	out := *s
 	out.Contact = ""
+	out.staffFields = nil
 	return out
 }
 

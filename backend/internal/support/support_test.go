@@ -55,18 +55,12 @@ func TestVisitorCredentials(t *testing.T) {
 
 func TestHandoffState(t *testing.T) {
 	s := conversation{Mode: modeAssistant}
-	if !s.handoff("", "") || s.Mode != modeHuman || !s.NeedsReply {
+	if !s.handoff() || s.Mode != modeHuman || !s.NeedsReply {
 		t.Fatal(s)
 	}
 	s.NeedsReply = false
-	if s.handoff("", "") || s.NeedsReply {
+	if s.handoff() || s.NeedsReply {
 		t.Fatal("repeat handoff requeued the conversation")
-	}
-	if !s.handoff("trial", "QQ 12345678") || s.Contact == "" || s.Kind != "trial" || !s.NeedsReply {
-		t.Fatal(s)
-	}
-	if s.handoff("trial", "QQ 12345678") {
-		t.Fatal("duplicate trial handoff")
 	}
 }
 

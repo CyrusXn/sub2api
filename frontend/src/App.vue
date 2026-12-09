@@ -13,6 +13,7 @@ import { FeatureFlags, isFeatureFlagEnabled } from '@/utils/featureFlags'
 import { resolveSiteBillingMode } from '@/utils/siteBillingMode'
 import { sanitizeUrl } from '@/utils/url'
 import VisitorSupport from '@/components/support/VisitorSupport.vue'
+import { requestSupportNotificationPermission } from '@/components/support/notifications'
 
 const router = useRouter()
 const route = useRoute()
@@ -146,6 +147,7 @@ onBeforeUnmount(() => {
 })
 
 onMounted(async () => {
+  if (route.path !== '/setup') void requestSupportNotificationPermission()
   window.addEventListener('admin-compliance-required', onAdminComplianceRequired)
 
   // Check if setup is needed
@@ -173,6 +175,6 @@ onMounted(async () => {
   <Toast />
   <AnnouncementPopup />
   <AdminComplianceDialog />
-  <VisitorSupport :show-launcher="showSupportLauncher" :doc-url="supportDocUrl" />
+  <VisitorSupport :key="authStore.user?.id ?? 'visitor'" :user-id="authStore.user?.id" :show-launcher="showSupportLauncher" :doc-url="supportDocUrl" />
   <AdminSupportNotifier v-if="authStore.isAdmin && authStore.user" :key="authStore.user.id" :admin-id="authStore.user.id" />
 </template>

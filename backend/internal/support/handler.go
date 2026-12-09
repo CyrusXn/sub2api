@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"net/http"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -13,9 +14,12 @@ import (
 )
 
 type store interface {
-	create(context.Context, string) error
+	create(context.Context, string, int64) error
+	createTrial(context.Context, string, int64, string) error
 	detail(context.Context, lookup) (snapshot, error)
-	inbox(context.Context, int) ([]conversation, error)
+	inbox(context.Context, int) ([]inboxItem, error)
+	unread(context.Context) ([]unreadItem, error)
+	markRead(context.Context, int64, int64) error
 	write(context.Context, lookup, change) (conversation, int64, error)
 }
 
@@ -31,15 +35,59 @@ func (h *Handler) Status(c *gin.Context) {
 }
 
 func (h *Handler) Create(c *gin.Context) {
+	h.create(c, 0)
+}
+
+// CreateAuthenticated 的 userID 只由严格 JWT 路由传入。
+func (h *Handler) CreateAuthenticated(c *gin.Context, userID int64) {
+	h.create(c, userID)
+}
+
+func (h *Handler) create(c *gin.Context, userID int64) {
 	token, hash, err := newCredential()
 	if err == nil {
-		err = h.store.create(c.Request.Context(), hash)
+		err = h.store.create(c.Request.Context(), hash, userID)
 	}
 	if err != nil {
 		respondError(c, err)
 		return
 	}
 	response.Created(c, gin.H{"token": token})
+}
+
+var (
+	trialQQ     = regexp.MustCompile(`^[1-9][0-9]{4,9}$`)
+	trialWeChat = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_-]{5,19}$`)
+)
+
+func (h *Handler) CreateTrial(c *gin.Context, userID int64) {
+	var req struct {
+		ContactType string `json:"contact_type"`
+		Contact     string `json:"contact"`
+	}
+	if !bind(c, &req) {
+		return
+	}
+	var contact string
+	switch {
+	case req.ContactType == "qq" && trialQQ.MatchString(req.Contact):
+		contact = "QQ：" + req.Contact
+	case req.ContactType == "wechat" && trialWeChat.MatchString(req.Contact):
+		contact = "微信：" + req.Contact
+	default:
+		response.BadRequest(c, "请填写有效的 QQ 号或微信号")
+		return
+	}
+	// 试用申领仅供员工处理，不把这条独立会话的凭证交给浏览器。
+	_, hash, err := newCredential()
+	if err == nil {
+		err = h.store.createTrial(c.Request.Context(), hash, userID, contact)
+	}
+	if err != nil {
+		respondError(c, err)
+		return
+	}
+	response.Success(c, nil)
 }
 
 func respondError(c *gin.Context, err error) {
@@ -168,7 +216,6 @@ func (h *Handler) Handoff(c *gin.Context) {
 		return
 	}
 	body := "已转接人工客服。客服回复后可在此对话查看。"
-	contact := ""
 	switch req.Kind {
 	case "general":
 		if req.Contact != "" {
@@ -176,12 +223,8 @@ func (h *Handler) Handoff(c *gin.Context) {
 			return
 		}
 	case "trial":
-		contact, ok = cleanText(req.Contact, 100)
-		if !ok || strings.ContainsAny(contact, "\r\n") {
-			response.BadRequest(c, "请填写一种有效的联系方式（不超过 100 字）")
-			return
-		}
-		body = "已提交体验额度申请，等待人工核实。"
+		response.BadRequest(c, "请登录后通过体验额度表单提交申请")
+		return
 	default:
 		response.BadRequest(c, "无效的咨询类型")
 		return
@@ -189,7 +232,7 @@ func (h *Handler) Handoff(c *gin.Context) {
 	if !isOpen(time.Now()) {
 		body += " 当前不在人工接待时段；可先留言，或添加微信 ncwqwert。"
 	}
-	_, _, err := h.store.write(c.Request.Context(), key, change{role: "system", body: body, kind: req.Kind, contact: contact})
+	_, _, err := h.store.write(c.Request.Context(), key, change{role: "system", body: body})
 	if err != nil {
 		respondVisitorError(c, err)
 		return
@@ -219,6 +262,41 @@ func (h *Handler) AdminDetail(c *gin.Context) {
 	if key, ok := adminKey(c); ok {
 		h.respondDetail(c, key)
 	}
+}
+
+func (h *Handler) Unread(c *gin.Context) {
+	items, err := h.store.unread(c.Request.Context())
+	if err != nil {
+		respondError(c, err)
+		return
+	}
+	response.Success(c, gin.H{"items": items})
+}
+
+func (h *Handler) MarkRead(c *gin.Context) {
+	key, ok := adminKey(c)
+	if !ok {
+		return
+	}
+	var req struct {
+		LatestVisitorID int64 `json:"latest_visitor_id"`
+	}
+	if !bind(c, &req) {
+		return
+	}
+	if req.LatestVisitorID <= 0 {
+		response.BadRequest(c, "请提供已查看的访客消息编号")
+		return
+	}
+	if err := h.store.markRead(c.Request.Context(), key.id, req.LatestVisitorID); err != nil {
+		if err == errInvalidReadCursor {
+			response.BadRequest(c, "该消息不能标记为已读")
+			return
+		}
+		respondError(c, err)
+		return
+	}
+	response.Success(c, nil)
 }
 
 func (h *Handler) Reply(c *gin.Context) {

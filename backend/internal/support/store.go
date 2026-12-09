@@ -27,14 +27,41 @@ func findConversation(ctx context.Context, tx *sql.Tx, key lookup, lock bool) (c
 
 type sqlStore struct{ db *sql.DB }
 
-func (s sqlStore) create(ctx context.Context, hash string) error {
+func (s sqlStore) create(ctx context.Context, hash string, userID int64) error {
 	// 分批清理过期会话，避免额外后台调度。失败不影响新咨询，读写仍强制检查过期。
 	_, _ = s.db.ExecContext(ctx, `DELETE FROM support_conversations WHERE id IN (
   SELECT id FROM support_conversations WHERE updated_at < NOW() - INTERVAL '30 days'
   ORDER BY updated_at LIMIT 20 FOR UPDATE SKIP LOCKED) AND updated_at < NOW() - INTERVAL '30 days'`)
-	_, err := s.db.ExecContext(ctx, `INSERT INTO support_conversations (credential_hash) VALUES ($1)`, hash)
+	_, err := s.db.ExecContext(ctx, `INSERT INTO support_conversations (credential_hash, user_id) VALUES ($1, NULLIF($2, 0))`, hash, userID)
 	return err
 }
+
+func (s sqlStore) createTrial(ctx context.Context, hash string, userID int64, contact string) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var id, messageID int64
+	if err = tx.QueryRowContext(ctx, `INSERT INTO support_conversations (credential_hash, user_id, mode, kind, contact, needs_reply)
+  VALUES ($1, $2, 'human', 'trial', $3, TRUE) RETURNING id`, hash, userID, contact).Scan(&id); err != nil {
+		return err
+	}
+	if err = tx.QueryRowContext(ctx, `INSERT INTO support_messages (conversation_id, role, body) VALUES ($1, 'system', $2) RETURNING id`,
+		id, "已提交体验额度申请，等待人工核实。").Scan(&messageID); err != nil {
+		return err
+	}
+	if _, err = tx.ExecContext(ctx, `UPDATE support_conversations SET latest_visitor_id=$2 WHERE id=$1`, id, messageID); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// 普通转接的系统提示不计入未读；独立申领用一条系统消息表示申请本身。
+const unreadCountSQL = `(SELECT COUNT(*) FROM support_messages m WHERE m.conversation_id=c.id
+  AND m.id > c.staff_read_visitor_id AND (m.role='visitor' OR (c.kind='trial' AND m.role='system')))`
+
+const staffFieldsSQL = `COALESCE(u.email,''), COALESCE(u.username,''), ` + unreadCountSQL
 
 func (s sqlStore) detail(ctx context.Context, key lookup) (snapshot, error) {
 	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
@@ -46,12 +73,19 @@ func (s sqlStore) detail(ctx context.Context, key lookup) (snapshot, error) {
 	if err != nil {
 		return snapshot{}, err
 	}
+	out := snapshot{conversation: conv, Messages: []message{}}
+	if key.id != 0 {
+		out.staffFields = &staffFields{}
+		if err := tx.QueryRowContext(ctx, `SELECT `+staffFieldsSQL+` FROM support_conversations c
+  LEFT JOIN users u ON u.id=c.user_id WHERE c.id=$1`, conv.ID).Scan(&out.Account, &out.Username, &out.UnreadCount); err != nil {
+			return snapshot{}, err
+		}
+	}
 	rows, err := tx.QueryContext(ctx, `SELECT id, role, body, created_at, ai_allowed FROM support_messages WHERE conversation_id=$1 ORDER BY id`, conv.ID)
 	if err != nil {
 		return snapshot{}, err
 	}
 	defer rows.Close()
-	out := snapshot{conversation: conv, Messages: []message{}}
 	for rows.Next() {
 		var item message
 		if err := rows.Scan(&item.ID, &item.Role, &item.Body, &item.CreatedAt, &item.AIAllowed); err != nil {
@@ -62,19 +96,21 @@ func (s sqlStore) detail(ctx context.Context, key lookup) (snapshot, error) {
 	return out, rows.Err()
 }
 
-func (s sqlStore) inbox(ctx context.Context, offset int) ([]conversation, error) {
+func (s sqlStore) inbox(ctx context.Context, offset int) ([]inboxItem, error) {
 	// 收件箱不主动下发所有访客的联系方式。
-	rows, err := s.db.QueryContext(ctx, `SELECT id, mode, kind, '', needs_reply, latest_visitor_id, updated_at
-  FROM support_conversations WHERE mode='human' AND `+liveConversation+`
-  ORDER BY needs_reply DESC, updated_at DESC, id DESC LIMIT 51 OFFSET $1`, offset)
+	rows, err := s.db.QueryContext(ctx, `SELECT c.id, c.mode, c.kind, '', c.needs_reply, c.latest_visitor_id, c.updated_at, `+staffFieldsSQL+`
+  FROM (SELECT * FROM support_conversations WHERE mode='human' AND `+liveConversation+`
+    ORDER BY needs_reply DESC, updated_at DESC, id DESC LIMIT 51 OFFSET $1) c
+  LEFT JOIN users u ON u.id=c.user_id ORDER BY c.needs_reply DESC, c.updated_at DESC, c.id DESC`, offset)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	out := []conversation{}
+	out := []inboxItem{}
 	for rows.Next() {
-		item, err := scanConversation(rows)
-		if err != nil {
+		var item inboxItem
+		if err := rows.Scan(&item.ID, &item.Mode, &item.Kind, &item.Contact, &item.NeedsReply, &item.LatestVisitorID, &item.UpdatedAt,
+			&item.Account, &item.Username, &item.UnreadCount); err != nil {
 			return nil, err
 		}
 		out = append(out, item)
@@ -82,10 +118,59 @@ func (s sqlStore) inbox(ctx context.Context, offset int) ([]conversation, error)
 	return out, rows.Err()
 }
 
+func (s sqlStore) unread(ctx context.Context) ([]unreadItem, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT c.id, c.mode, c.kind, c.needs_reply, c.latest_visitor_id, c.updated_at, `+unreadCountSQL+`
+  FROM support_conversations c WHERE c.mode='human' AND c.latest_visitor_id > c.staff_read_visitor_id AND `+liveConversation+`
+  ORDER BY c.updated_at DESC, c.id DESC`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []unreadItem{}
+	for rows.Next() {
+		var item unreadItem
+		if err := rows.Scan(&item.ID, &item.Mode, &item.Kind, &item.NeedsReply, &item.LatestVisitorID, &item.UpdatedAt, &item.UnreadCount); err != nil {
+			return nil, err
+		}
+		if item.UnreadCount > 0 {
+			out = append(out, item)
+		}
+	}
+	return out, rows.Err()
+}
+
+func (s sqlStore) markRead(ctx context.Context, id, cursor int64) error {
+	// 只读到客户端确实看到的那条消息；在此之后到达的消息仍为未读。
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	conv, err := findConversation(ctx, tx, lookup{id: id}, true)
+	if err != nil {
+		return err
+	}
+	var valid bool
+	if cursor <= conv.LatestVisitorID {
+		err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM support_messages
+  WHERE conversation_id=$1 AND id=$2 AND role IN ('visitor','system'))`, id, cursor).Scan(&valid)
+		if err != nil {
+			return err
+		}
+	}
+	if !valid {
+		return errInvalidReadCursor
+	}
+	if _, err = tx.ExecContext(ctx, `UPDATE support_conversations SET staff_read_visitor_id=GREATEST(staff_read_visitor_id,$2) WHERE id=$1`, id, cursor); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
 type change struct {
-	role, body, kind, contact string
-	expectedVisitorID         int64
-	aiAllowed                 bool
+	role, body        string
+	expectedVisitorID int64
+	aiAllowed         bool
 }
 
 func (s sqlStore) write(ctx context.Context, key lookup, op change) (conversation, int64, error) {
@@ -98,6 +183,7 @@ func (s sqlStore) write(ctx context.Context, key lookup, op change) (conversatio
 	if err != nil {
 		return conversation{}, 0, err
 	}
+	var readCursor int64
 	switch op.role {
 	case "assistant":
 		// 生成回复期间若已经转人工或收到下一条咨询，不追加过时的答复。
@@ -109,8 +195,9 @@ func (s sqlStore) write(ctx context.Context, key lookup, op change) (conversatio
 			return conv, 0, errConversationChanged
 		}
 		conv.NeedsReply = false
+		readCursor = conv.LatestVisitorID
 	case "system":
-		if !conv.handoff(op.kind, op.contact) {
+		if !conv.handoff() {
 			return conv, 0, nil
 		}
 	case "visitor":
@@ -133,8 +220,9 @@ func (s sqlStore) write(ctx context.Context, key lookup, op change) (conversatio
 	if op.role == "visitor" || op.role == "system" {
 		conv.LatestVisitorID = messageID
 	}
-	err = tx.QueryRowContext(ctx, `UPDATE support_conversations SET mode=$2, kind=$3, contact=$4, needs_reply=$5, latest_visitor_id=$6, updated_at=NOW() WHERE id=$1 RETURNING updated_at`,
-		conv.ID, conv.Mode, conv.Kind, conv.Contact, conv.NeedsReply, conv.LatestVisitorID).Scan(&conv.UpdatedAt)
+	err = tx.QueryRowContext(ctx, `UPDATE support_conversations SET mode=$2, needs_reply=$3, latest_visitor_id=$4,
+  staff_read_visitor_id=GREATEST(staff_read_visitor_id, $5), updated_at=NOW() WHERE id=$1 RETURNING updated_at`,
+		conv.ID, conv.Mode, conv.NeedsReply, conv.LatestVisitorID, readCursor).Scan(&conv.UpdatedAt)
 	if err != nil {
 		return conv, 0, err
 	}
