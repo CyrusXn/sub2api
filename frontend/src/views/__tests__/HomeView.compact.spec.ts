@@ -248,7 +248,7 @@ describe('HomeView compact mode', () => {
     expect(rows[2].get('td:nth-child(2) .font-mono').text()).toBe('$0')
     expect(rows[2].text()).toContain('home.publicCatalog.unknown')
     expect(rows[3].text()).toContain('home.publicCatalog.noPrice')
-    const news = wrapper.get('[data-testid="home-announcements"]').get('button')
+    const news = wrapper.get('[data-testid="home-announcements"] li button')
     expect(news.text()).toContain('Public news')
     await news.trigger('click')
     expect(wrapper.get('[role="dialog"] .markdown-body strong').text()).toBe('Details')
@@ -259,6 +259,32 @@ describe('HomeView compact mode', () => {
     expect(wrapper.get('[data-testid="home-trial"]').text()).toContain('home.publicCatalog.trialNotice')
     await models.get('input').setValue('no matching model')
     expect(models.text()).not.toContain('example-model')
+    wrapper.unmount()
+  })
+
+  it('highlights the section selected by each hero shortcut', async () => {
+    const wrapper = mountHome()
+    for (const id of ['home-models', 'home-announcements', 'home-guide']) {
+      await wrapper.get(`a[href="#${id}"]`).trigger('click')
+      expect(wrapper.get(`#${id}`).classes()).toContain('home-panel-highlight')
+      expect(wrapper.findAll('.home-panel-highlight')).toHaveLength(1)
+    }
+    wrapper.unmount()
+  })
+
+  it('loads the full public announcement list on demand and returns to it from a detail', async () => {
+    const item = { id: 6, title: 'Earlier public news', content: '**Earlier detail**', published_at: '2026-12-08T01:00:00Z' }
+    vi.mocked(listPublic).mockResolvedValueOnce([]).mockResolvedValueOnce([item])
+    const wrapper = mountHome()
+    await flushPromises()
+    expect(listPublic).toHaveBeenCalledTimes(1)
+    await wrapper.get('[data-testid="home-all-announcements"]').trigger('click')
+    await flushPromises()
+    expect(listPublic).toHaveBeenLastCalledWith(expect.objectContaining({ all: true }))
+    await wrapper.get('[role="dialog"] li button').trigger('click')
+    expect(wrapper.get('[role="dialog"] .markdown-body strong').text()).toBe('Earlier detail')
+    await wrapper.get('[data-testid="home-back-to-announcements"]').trigger('click')
+    expect(wrapper.get('[role="dialog"] li button').text()).toContain('Earlier public news')
     wrapper.unmount()
   })
 

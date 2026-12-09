@@ -22,6 +22,9 @@ func RegisterModelPlazaRoutes(
 ) {
 	// 账号模型目录仅展示公开分组，游客可访问，按 IP 限流。
 	v1.GET("/model-factory", panelRateLimiter.PublicIP(), h.ModelFactory.Get)
+	if h.ChannelMonitorV2 != nil {
+		v1.GET("/public-group-monitor", panelRateLimiter.PublicIP(), h.ChannelMonitorV2.PublicGroupCards)
+	}
 
 	plaza := v1.Group("/model-plaza")
 	plaza.Use(panelRateLimiter.PublicIP())

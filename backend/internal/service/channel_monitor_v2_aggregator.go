@@ -42,11 +42,12 @@ type channelMonitorRuntimeSubscriber interface {
 }
 
 type ChannelMonitorV2Aggregator struct {
-	repo       ChannelMonitorV2Repository
-	db         *sql.DB
-	settings   channelMonitorRuntimeReader
-	instanceID string
-	stopCh     chan struct{}
+	publicMonitor *ChannelMonitorV2Service
+	repo          ChannelMonitorV2Repository
+	db            *sql.DB
+	settings      channelMonitorRuntimeReader
+	instanceID    string
+	stopCh        chan struct{}
 	// kickCh wakes the loop early after a settings change (buffered 1).
 	kickCh    chan struct{}
 	startOnce sync.Once

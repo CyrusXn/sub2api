@@ -416,6 +416,18 @@ export default {
         failed: 'Query failed',
         unsupported: 'Unsupported'
       },
+      mock: {
+        description: 'Sample accounts and usage across providers. Live accounts are not affected.',
+        sampleData: 'Sample data',
+        dailyUsage: 'Daily usage',
+        resultCount: '{count} accounts',
+        poolAge: 'In pool for {days} days',
+        coupon: 'Voucher: unavailable',
+        sessionReset: 'Sessions reset only after reaching the limit',
+        checkedAt: 'Checked at {time}',
+        details: 'Details',
+        accountDetails: 'Account Details #{id}'
+      },
       upstreamSites: {
         title: 'Upstream Site Accounts',
         description: 'Manage one shared web login per upstream site domain.',

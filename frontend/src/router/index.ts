@@ -542,6 +542,18 @@ const routes: RouteRecordRaw[] = [
     }
   },
   {
+    path: '/admin/channels/monitor-config',
+    name: 'PublicGroupMonitorConfig',
+    component: () => import('@/views/admin/PublicGroupMonitorConfigView.vue'),
+    meta: { requiresAuth: true, requiresAdmin: true, title: 'Public Group Monitoring', titleKey: 'nav.publicGroupMonitorConfig' }
+  },
+  {
+    path: '/channel-status',
+    name: 'PublicGroupMonitor',
+    component: () => import('@/views/PublicGroupMonitorView.vue'),
+    meta: { requiresAuth: false, title: 'Channel Status', titleKey: 'nav.channelStatus' }
+  },
+  {
     path: '/monitor',
     name: 'ChannelStatus',
     component: () => import('@/views/user/ChannelStatusView.vue'),
@@ -574,6 +586,18 @@ const routes: RouteRecordRaw[] = [
       title: 'Account Management',
       titleKey: 'admin.accounts.title',
       descriptionKey: 'admin.accounts.description'
+    }
+  },
+  {
+    path: '/admin/mock-accounts',
+    name: 'AdminMockAccounts',
+    component: () => import('@/views/admin/MockAccountsView.vue'),
+    meta: {
+      requiresAuth: true,
+      requiresAdmin: true,
+      title: 'All-Platform Account Pool',
+      titleKey: 'nav.mockAccounts',
+      descriptionKey: 'admin.accounts.mock.description'
     }
   },
   {
@@ -623,6 +647,12 @@ const routes: RouteRecordRaw[] = [
       titleKey: 'admin.plugins.title',
       descriptionKey: 'admin.plugins.description'
     }
+  },
+  {
+    path: '/admin/support',
+    name: 'AdminSupport',
+    component: () => import('@/views/admin/SupportView.vue'),
+    meta: { requiresAuth: true, requiresAdmin: true, title: 'Support inbox', titleKey: 'support.adminTitle' }
   },
   {
     path: '/admin/announcements',
@@ -851,7 +881,7 @@ const BACKEND_MODE_CALLBACK_PATHS = [
 const BACKEND_MODE_PENDING_AUTH_PATHS = ['/register']
 
 function isBackendModePublicRouteAllowed(path: string, hasPendingAuthSession: boolean): boolean {
-  if (path === '/model-factory') return true
+  if (path === '/model-factory' || path === '/channel-status') return true
   if (BACKEND_MODE_ALLOWED_PATHS.some((allowedPath) => path === allowedPath || path.startsWith(allowedPath))) {
     return true
   }

@@ -34,7 +34,7 @@ type publicAnnouncement struct {
 
 // ListPublic 仅返回首页公开公告所需字段。
 func (h *AnnouncementHandler) ListPublic(c *gin.Context) {
-	items, err := h.announcementService.ListPublic(c.Request.Context())
+	items, err := h.announcementService.ListPublic(c.Request.Context(), c.Query("all") == "1")
 	if err != nil {
 		response.ErrorFrom(c, err)
 		return

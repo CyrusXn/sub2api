@@ -11,6 +11,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/service"
 
 	entsql "entgo.io/ent/dialect/sql"
+	"entgo.io/ent/dialect/sql/sqljson"
 )
 
 type announcementRepository struct {
@@ -197,16 +198,34 @@ func announcementListOrders(params pagination.PaginationParams) []func(*entsql.S
 	}
 }
 
-func (r *announcementRepository) ListActive(ctx context.Context, now time.Time) ([]service.Announcement, error) {
-	q := r.client.Announcement.Query().
+func (r *announcementRepository) activeQuery(now time.Time) *dbent.AnnouncementQuery {
+	return r.client.Announcement.Query().
 		Where(
 			announcement.StatusEQ(service.AnnouncementStatusActive),
 			announcement.Or(announcement.StartsAtIsNil(), announcement.StartsAtLTE(now)),
 			announcement.Or(announcement.EndsAtIsNil(), announcement.EndsAtGT(now)),
 		).
-		Order(dbent.Desc(announcement.FieldID)).
-		Limit(200)
+		Order(dbent.Desc(announcement.FieldID))
+}
 
+func (r *announcementRepository) ListActive(ctx context.Context, now time.Time) ([]service.Announcement, error) {
+	items, err := r.activeQuery(now).Limit(200).All(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return announcementEntitiesToService(items), nil
+}
+
+func (r *announcementRepository) ListActivePublic(ctx context.Context, now time.Time, limit int) ([]service.Announcement, error) {
+	q := r.activeQuery(now).Where(func(s *entsql.Selector) {
+		field := s.C(announcement.FieldTargeting)
+		s.Where(sqljson.ValueEQ(field, true, sqljson.Path("public_on_home")))
+		path := sqljson.Path("any_of")
+		s.Where(entsql.Or(entsql.Not(sqljson.HasKey(field, path)), sqljson.LenEQ(field, 0, path)))
+	})
+	if limit > 0 {
+		q.Limit(limit)
+	}
 	items, err := q.All(ctx)
 	if err != nil {
 		return nil, err

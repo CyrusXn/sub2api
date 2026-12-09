@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/claude"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/openai"
@@ -16,6 +17,10 @@ const recoveryModelTestKey = "account_recovery_model_test"
 
 type recoveryModelTestResult struct {
 	hasText, completed, failed bool
+	started                    time.Time
+	firstTextMs                int64
+	captureText, textOverflow  bool
+	text                       string
 }
 
 func recoveryModelTest(c *gin.Context) *recoveryModelTestResult {

@@ -94,6 +94,11 @@ services:
       - ADMIN_EMAIL=${ADMIN_EMAIL:-}
       - ADMIN_PASSWORD=${ADMIN_PASSWORD:-}
 
+      # 游客 AI 客服（可选）
+      - SUPPORT_AI_ENDPOINT=${SUPPORT_AI_ENDPOINT:-}
+      - SUPPORT_AI_API_KEY=${SUPPORT_AI_API_KEY:-}
+      - SUPPORT_AI_MODEL=${SUPPORT_AI_MODEL:-}
+
       # =======================================================================
       # JWT Configuration
       # =======================================================================

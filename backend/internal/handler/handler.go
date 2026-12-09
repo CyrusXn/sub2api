@@ -3,6 +3,7 @@ package handler
 import (
 	"github.com/Wei-Shaw/sub2api/internal/handler/admin"
 	"github.com/Wei-Shaw/sub2api/internal/securityaudit"
+	"github.com/Wei-Shaw/sub2api/internal/support"
 )
 
 // AdminHandlers contains all admin-related HTTP handlers
@@ -71,6 +72,7 @@ type Handlers struct {
 	AvailableChannel *AvailableChannelHandler
 	ModelPlaza       *ModelPlazaHandler
 	ModelFactory     *ModelFactoryHandler
+	Support          *support.Handler
 	AsyncImage       *AsyncImageHandler
 	BatchImage       *BatchImageHandler
 }

@@ -310,6 +310,7 @@ type ChannelMonitorV2List[T any] struct {
 }
 
 type ChannelMonitorV2Repository interface {
+	PublicGroupMonitorRepository
 	RefreshPassiveMinutes(ctx context.Context, end time.Time) error
 	GetPassiveCards(ctx context.Context, filter ChannelMonitorV2Filter) ([]ChannelMonitorPassiveCard, error)
 	GetConfig(ctx context.Context) (*ChannelMonitorV2Config, error)
@@ -392,9 +393,11 @@ func ChannelMonitorV2BootstrapProgress(now, coveredFrom time.Time, hasData bool)
 }
 
 type ChannelMonitorV2Service struct {
-	repo     ChannelMonitorV2Repository
-	settings channelMonitorRuntimeReader
-	now      func() time.Time
+	publicMonitorFactory *ModelFactoryService
+	publicMonitorProbe   *AccountTestService
+	repo                 ChannelMonitorV2Repository
+	settings             channelMonitorRuntimeReader
+	now                  func() time.Time
 }
 
 func NewChannelMonitorV2Service(repo ChannelMonitorV2Repository) *ChannelMonitorV2Service {

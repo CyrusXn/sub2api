@@ -11,6 +11,7 @@ import (
 )
 
 type channelMonitorV2RepoStub struct {
+	PublicGroupMonitorRepository
 	config serviceChannelMonitorV2ConfigAlias
 	users  *ChannelMonitorV2List[ChannelMonitorV2UserRow]
 	matrix *ChannelMonitorV2Matrix

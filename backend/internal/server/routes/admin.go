@@ -64,6 +64,18 @@ func RegisterAdminRoutes(
 
 		// 公告管理
 		registerAnnouncementRoutes(admin, h)
+		registerAdminSupportRoutes(admin, h.Support)
+
+		if h.ChannelMonitorV2 != nil {
+			groupMonitor := admin.Group("/public-group-monitor", func(c *gin.Context) {
+				if c.GetString("auth_method") != "jwt" {
+					response.Forbidden(c, "请使用管理员账户登录监控配置")
+					c.Abort()
+				}
+			})
+			groupMonitor.GET("", h.ChannelMonitorV2.ListPublicGroupConfig)
+			groupMonitor.PUT("", h.ChannelMonitorV2.SavePublicGroupConfig)
+		}
 
 		// OpenAI OAuth
 		registerOpenAIOAuthRoutes(admin, h)

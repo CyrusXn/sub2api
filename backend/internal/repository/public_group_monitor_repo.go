@@ -1,0 +1,194 @@
+package repository
+
+import (
+	"context"
+	"database/sql"
+	"time"
+
+	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/lib/pq"
+)
+
+func (r *channelMonitorV2Repository) ListPublicGroupMonitorConfig(ctx context.Context) (map[int64]service.PublicGroupMonitorConfig, error) {
+	rows, err := r.db.QueryContext(ctx, `SELECT c.group_id,c.enabled,c.model,c.platform,c.idle_minutes,c.quiz_minutes
+ FROM public_group_monitor_config c JOIN groups g ON g.id=c.group_id
+ WHERE g.deleted_at IS NULL AND NOT g.is_exclusive AND g.status='active'`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make(map[int64]service.PublicGroupMonitorConfig)
+	for rows.Next() {
+		var c service.PublicGroupMonitorConfig
+		if err := rows.Scan(&c.GroupID, &c.Enabled, &c.Model, &c.Platform, &c.IdleMinutes, &c.QuizMinutes); err != nil {
+			return nil, err
+		}
+		out[c.GroupID] = c
+	}
+	return out, rows.Err()
+}
+
+func (r *channelMonitorV2Repository) SavePublicGroupMonitorConfig(ctx context.Context, c service.PublicGroupMonitorConfig) error {
+	result, err := r.db.ExecContext(ctx, `INSERT INTO public_group_monitor_config (group_id,enabled,model,platform,idle_minutes,quiz_minutes)
+ SELECT id,$2,$3,$4,$5,$6 FROM groups WHERE id=$1 AND NOT is_exclusive AND deleted_at IS NULL AND status='active'
+ ON CONFLICT(group_id) DO UPDATE SET enabled=EXCLUDED.enabled, model=EXCLUDED.model, platform=EXCLUDED.platform,
+ idle_minutes=EXCLUDED.idle_minutes, quiz_minutes=EXCLUDED.quiz_minutes`, c.GroupID, c.Enabled, c.Model, c.Platform, c.IdleMinutes, c.QuizMinutes)
+	if err != nil {
+		return err
+	}
+	n, err := result.RowsAffected()
+	if err == nil && n == 0 {
+		return service.ErrPublicGroupMonitorConfig
+	}
+	return err
+}
+
+// 按当前公开文字目录归并终态请求，预检、令牌计数、非网关链路及空首字不产生健康成功证据。
+// 取同一分钟内最快的真实首字。任一文字模型有成功样本，表示分组仍可用。
+const publicGroupMonitorTrafficSQL = `
+WITH targets AS MATERIALIZED (
+ SELECT DISTINCT i.group_id, i.model FROM unnest($3::bigint[], $4::text[]) i(group_id,model)
+ JOIN groups g ON g.id=i.group_id AND NOT g.is_exclusive AND g.deleted_at IS NULL AND g.status='active'
+ LEFT JOIN public_group_monitor_config c ON c.group_id=g.id WHERE coalesce(c.enabled,true)
+), errors AS MATERIALIZED (
+ SELECT DISTINCT ON (e.group_id,coalesce(e.user_id,0),coalesce(nullif(e.request_id,''),'error:'||e.id))
+ e.group_id, e.user_id, e.request_id, e.created_at
+ FROM ops_error_logs e JOIN targets t ON t.group_id=e.group_id AND t.model=coalesce(nullif(e.requested_model,''),e.model)
+ WHERE e.created_at >= $1 AND e.created_at < $2 AND NOT e.is_count_tokens AND coalesce(e.request_type,0) IN (0,1,2,3)
+ AND (e.status_code >= 500 OR e.status_code=429 AND e.error_phase IN ('upstream','routing','scheduler'))
+ ORDER BY e.group_id,coalesce(e.user_id,0),coalesce(nullif(e.request_id,''),'error:'||e.id),e.created_at DESC
+), successes AS (
+ SELECT u.group_id,u.created_at,u.first_token_ms,true AS succeeded
+ FROM usage_logs u JOIN targets t ON t.group_id=u.group_id AND t.model=coalesce(nullif(u.requested_model,''),u.model)
+ WHERE u.created_at >= $1 AND u.created_at < $2 AND coalesce(u.request_type,0) IN (0,1,2,3)
+ AND u.image_count=0 AND u.video_count=0 AND u.output_tokens>0
+ AND NOT EXISTS (SELECT 1 FROM errors e WHERE e.group_id=u.group_id AND e.user_id=u.user_id AND e.request_id=nullif(u.request_id,''))
+), events AS (
+ SELECT * FROM successes UNION ALL SELECT group_id,created_at,NULL,false FROM errors
+), minutes AS (
+ SELECT group_id,date_trunc('minute',created_at) AS bucket,bool_or(succeeded) AS succeeded,
+ min(first_token_ms) FILTER(WHERE first_token_ms>=0) AS latency_ms FROM events GROUP BY 1,2
+)
+INSERT INTO public_group_monitor_points(group_id,source,checked_at,status,latency_ms)
+SELECT group_id,'traffic',bucket+interval '1 minute',CASE WHEN NOT succeeded THEN 'error' WHEN latency_ms<10000 THEN 'operational'
+ WHEN latency_ms>=10000 THEN 'degraded' ELSE 'unknown' END,latency_ms FROM minutes`
+
+func (r *channelMonitorV2Repository) CollectPublicGroupMonitor(ctx context.Context, groups []service.PublicGroupMonitorGroup, end time.Time) error {
+	ids, models := []int64{}, []string{}
+	for _, g := range groups {
+		if !g.Enabled {
+			continue
+		}
+		for _, m := range g.Models {
+			ids = append(ids, g.GroupID)
+			models = append(models, m.Model)
+		}
+	}
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var locked bool
+	if err := tx.QueryRowContext(ctx, `SELECT pg_try_advisory_xact_lock(28520261209)`).Scan(&locked); err != nil || !locked {
+		return err
+	}
+	var through sql.NullTime
+	if err := tx.QueryRowContext(ctx, `SELECT collected_through FROM public_group_monitor_collection WHERE singleton`).Scan(&through); err != nil {
+		return err
+	}
+	if through.Valid && !through.Time.Before(end) {
+		return nil
+	}
+	// 重采最近的已完成分钟容纳异步用量写入。部署后初次采集最近一小时。
+	start := end.Add(-time.Hour)
+	if through.Valid && through.Time.Add(-5*time.Minute).After(start) {
+		start = through.Time.Add(-5 * time.Minute)
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM public_group_monitor_points WHERE source='traffic' AND checked_at>$1 AND checked_at<=$2`, start, end); err != nil {
+		return err
+	}
+	if len(ids) > 0 {
+		if _, err := tx.ExecContext(ctx, publicGroupMonitorTrafficSQL, start, end, pq.Array(ids), pq.Array(models)); err != nil {
+			return err
+		}
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE public_group_monitor_collection SET collected_through=$1 WHERE singleton`, end); err != nil {
+		return err
+	}
+	if end.Minute() == 0 {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM public_group_monitor_points WHERE checked_at<$1`, end.AddDate(0, 0, -8)); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+func (r *channelMonitorV2Repository) ReadPublicGroupMonitor(ctx context.Context, groups []service.PublicGroupMonitorGroup, now time.Time, hours int) (map[int64][]service.PublicGroupMonitorPoint, error) {
+	ids := []int64{}
+	for _, g := range groups {
+		if g.Enabled {
+			ids = append(ids, g.GroupID)
+		}
+	}
+	out := make(map[int64][]service.PublicGroupMonitorPoint, len(ids))
+	if len(ids) == 0 {
+		return out, nil
+	}
+	rows, err := r.db.QueryContext(ctx, `SELECT p.group_id,p.source,p.status,p.latency_ms,p.checked_at,p.model,p.platform
+ FROM public_group_monitor_points p JOIN groups g ON g.id=p.group_id AND NOT g.is_exclusive AND g.status='active' AND g.deleted_at IS NULL
+ LEFT JOIN public_group_monitor_config c ON c.group_id=g.id
+ WHERE p.group_id=ANY($1) AND p.status IS NOT NULL AND coalesce(c.enabled,true)
+ AND (p.checked_at >= $2 OR p.source='quiz') ORDER BY p.checked_at DESC,p.source`, pq.Array(ids), now.Add(-time.Duration(max(24, hours))*time.Hour))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var p service.PublicGroupMonitorPoint
+		if err := rows.Scan(&p.GroupID, &p.Source, &p.Status, &p.LatencyMs, &p.CheckedAt, &p.Model, &p.Platform); err != nil {
+			return nil, err
+		}
+		out[p.GroupID] = append(out[p.GroupID], p)
+	}
+	return out, rows.Err()
+}
+
+func (r *channelMonitorV2Repository) ClaimPublicGroupMonitor(ctx context.Context, g service.PublicGroupMonitorGroup, end time.Time, source string) (bool, error) {
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback()
+	// 占位先落库。蓝绿多实例、崩溃和重试均不能在同一个间隔重复发请求。
+	var locked bool
+	if err := tx.QueryRowContext(ctx, `SELECT pg_try_advisory_xact_lock(28520261210)`).Scan(&locked); err != nil || !locked {
+		return false, err
+	}
+	model := g.SelectedMonitorModel()
+	result, err := tx.ExecContext(ctx, `INSERT INTO public_group_monitor_points(group_id,source,checked_at,model,platform)
+ SELECT g.id,$2,$3,$4,$5 FROM groups g CROSS JOIN public_group_monitor_collection w
+ LEFT JOIN public_group_monitor_config c ON c.group_id=g.id
+ WHERE g.id=$1 AND g.deleted_at IS NULL AND NOT g.is_exclusive AND g.status='active' AND coalesce(c.enabled,true)
+ AND coalesce(c.model,'')=$6 AND coalesce(c.platform,'')=$7 AND coalesce(c.idle_minutes,60)=$8 AND coalesce(c.quiz_minutes,0)=$9
+ AND w.collected_through >= $3
+ AND ($2='quiz' AND $9>0 OR $2='probe' AND w.started_at<=$3::timestamptz-make_interval(mins=>$8))
+ AND (SELECT count(*) FROM public_group_monitor_points p WHERE p.source<>'traffic' AND p.checked_at=$3) < 4
+ AND NOT EXISTS (SELECT 1 FROM public_group_monitor_points p WHERE p.group_id=g.id
+   AND (p.source=$2 OR ($2='probe' AND p.source='traffic'))
+   AND p.checked_at > $3::timestamptz-make_interval(mins=>CASE WHEN $2='quiz' THEN $9 ELSE $8 END))
+ ON CONFLICT DO NOTHING`, g.GroupID, source, end, model.Model, model.Platform, g.Model, g.Platform, g.IdleMinutes, g.QuizMinutes)
+	if err != nil {
+		return false, err
+	}
+	n, err := result.RowsAffected()
+	if err != nil {
+		return false, err
+	}
+	return n > 0, tx.Commit()
+}
+
+func (r *channelMonitorV2Repository) FinishPublicGroupMonitor(ctx context.Context, p service.PublicGroupMonitorPoint) error {
+	_, err := r.db.ExecContext(ctx, `UPDATE public_group_monitor_points SET status=$4, latency_ms=$5 WHERE group_id=$1 AND source=$2 AND checked_at=$3 AND status IS NULL`, p.GroupID, p.Source, p.CheckedAt, p.Status, p.LatencyMs)
+	return err
+}

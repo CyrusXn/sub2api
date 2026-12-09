@@ -18,7 +18,7 @@ type homeAnnouncementRepo struct {
 	items []service.Announcement
 }
 
-func (r homeAnnouncementRepo) ListActive(context.Context, time.Time) ([]service.Announcement, error) {
+func (r homeAnnouncementRepo) ListActivePublic(context.Context, time.Time, int) ([]service.Announcement, error) {
 	return r.items, nil
 }
 

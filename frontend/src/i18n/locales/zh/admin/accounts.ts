@@ -266,6 +266,18 @@ export default {
         failed: '查询失败',
         unsupported: '不支持'
       },
+      mock: {
+        description: '各平台的演示账号与用量，不影响正式号池。',
+        sampleData: '演示数据',
+        dailyUsage: '日用量',
+        resultCount: '{count} 个账号',
+        poolAge: '入池 {days} 天',
+        coupon: '券：不可用（无可用券）',
+        sessionReset: '会话重置：撞上限后才触发',
+        checkedAt: '查询于 {time}',
+        details: '详情',
+        accountDetails: '账号详情 #{id}'
+      },
       upstreamSites: {
         title: '上游站点账号',
         description: '按官网域名维护网页登录账号，同一站点的多个 API Key 账号共享一套登录凭据。',

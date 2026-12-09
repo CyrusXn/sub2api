@@ -12,9 +12,10 @@ export interface PublicAnnouncement {
   published_at: string
 }
 
-export async function listPublic(options?: { signal?: AbortSignal }): Promise<PublicAnnouncement[]> {
+export async function listPublic(options?: { signal?: AbortSignal; all?: boolean }): Promise<PublicAnnouncement[]> {
   const { data } = await apiClient.get<PublicAnnouncement[]>('/public-announcements', {
-    signal: options?.signal
+    signal: options?.signal,
+    params: options?.all ? { all: 1 } : undefined
   })
   return data
 }

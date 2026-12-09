@@ -32,6 +32,13 @@ func (s *ChannelMonitorV2Service) PassiveCards(ctx context.Context, filter Chann
 func (s *ChannelMonitorV2Aggregator) passiveLoop() {
 	for {
 		s.runPassiveOnce()
+		if s.publicMonitor != nil && s.settings != nil && s.ctx.Err() == nil && s.settings.GetChannelMonitorRuntime(s.ctx).Enabled {
+			ctx, cancel := context.WithTimeout(s.ctx, 55*time.Second)
+			if err := s.publicMonitor.runPublicGroupMonitor(ctx, time.Now().UTC().Truncate(time.Minute)); err != nil && ctx.Err() == nil {
+				slog.Error("公开分组监控采集失败", "error", err)
+			}
+			cancel()
+		}
 		timer := time.NewTimer(time.Until(time.Now().Truncate(time.Minute).Add(time.Minute)))
 		select {
 		case <-s.stopCh:

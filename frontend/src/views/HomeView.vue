@@ -106,12 +106,15 @@
         <div class="flex min-w-0 flex-wrap items-center gap-1.5 sm:gap-2">
           <a
             v-if="docUrl" data-testid="home-manual" :href="docUrl" target="_blank" rel="noopener noreferrer"
-            class="inline-flex min-h-9 items-center gap-1.5 rounded-lg bg-teal-50 px-2.5 text-sm font-semibold text-teal-900 hover:bg-teal-100 dark:bg-teal-950/60 dark:text-teal-200 dark:hover:bg-teal-900/60"
+            class="public-home-action public-home-action--mint"
           >
             <Icon name="book" size="sm" aria-hidden="true" /> {{ t('home.publicCatalog.manual') }}
+            <Icon name="chevronRight" size="sm" aria-hidden="true" />
           </a>
-          <router-link to="/model-factory" class="hidden min-h-9 items-center rounded-lg px-2.5 text-sm font-medium hover:bg-slate-100 sm:inline-flex dark:hover:bg-dark-800">
+          <router-link to="/model-factory" class="public-home-action public-home-action--blue">
+            <Icon name="grid" size="sm" aria-hidden="true" />
             {{ t('modelFactory.title') }}
+            <Icon name="chevronRight" size="sm" aria-hidden="true" />
           </router-link>
           <LocaleSwitcher />
           <button
@@ -130,7 +133,7 @@
             :to="isAuthenticated ? dashboardPath : '/login'"
             class="inline-flex min-h-9 items-center gap-1.5 rounded-lg bg-slate-950 px-3 text-sm font-semibold text-white hover:bg-slate-800 dark:bg-white dark:text-slate-950 dark:hover:bg-slate-200"
           >
-            {{ isAuthenticated ? t('home.dashboard') : t('home.login') }} <Icon name="arrowRight" size="sm" aria-hidden="true" />
+            {{ isAuthenticated ? t('home.dashboard') : t('home.login') }} <Icon name="chevronRight" size="sm" aria-hidden="true" />
           </router-link>
         </div>
       </nav>
@@ -153,6 +156,7 @@ import LocaleSwitcher from '@/components/common/LocaleSwitcher.vue'
 import PublicHomeContent from '@/components/home/PublicHomeContent.vue'
 import Icon from '@/components/icons/Icon.vue'
 import { sanitizeUrl } from '@/utils/url'
+import '@/styles/public-home-actions.css'
 
 const { t } = useI18n()
 

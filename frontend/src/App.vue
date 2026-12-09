@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { RouterView, useRouter, useRoute } from 'vue-router'
-import { computed, onMounted, onBeforeUnmount, watch } from 'vue'
+import { computed, defineAsyncComponent, onMounted, onBeforeUnmount, watch } from 'vue'
 import Toast from '@/components/common/Toast.vue'
 import NavigationProgress from '@/components/common/NavigationProgress.vue'
 import AdminComplianceDialog from '@/components/admin/AdminComplianceDialog.vue'
@@ -11,6 +11,8 @@ import { getSetupStatus } from '@/api/setup'
 import { updateFavicon } from '@/utils/branding'
 import { FeatureFlags, isFeatureFlagEnabled } from '@/utils/featureFlags'
 import { resolveSiteBillingMode } from '@/utils/siteBillingMode'
+import { sanitizeUrl } from '@/utils/url'
+import VisitorSupport from '@/components/support/VisitorSupport.vue'
 
 const router = useRouter()
 const route = useRoute()
@@ -20,6 +22,10 @@ const subscriptionStore = useSubscriptionStore()
 const announcementStore = useAnnouncementStore()
 const adminComplianceStore = useAdminComplianceStore()
 const adminSettingsStore = useAdminSettingsStore()
+const AdminSupportNotifier = defineAsyncComponent(() => import('@/components/support/AdminSupportNotifier.vue'))
+// 公共页和用户控制台共享游客客服；后台仍使用自己的客服工作台。
+const showSupportLauncher = computed(() => route.path !== '/setup' && route.path !== '/admin' && !route.path.startsWith('/admin/'))
+const supportDocUrl = computed(() => sanitizeUrl(appStore.cachedPublicSettings?.doc_url || appStore.docUrl || ''))
 
 function updateDocumentTitle() {
   const customMenuItems = [
@@ -167,4 +173,6 @@ onMounted(async () => {
   <Toast />
   <AnnouncementPopup />
   <AdminComplianceDialog />
+  <VisitorSupport :show-launcher="showSupportLauncher" :doc-url="supportDocUrl" />
+  <AdminSupportNotifier v-if="authStore.isAdmin && authStore.user" :key="authStore.user.id" :admin-id="authStore.user.id" />
 </template>

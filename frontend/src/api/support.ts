@@ -1,0 +1,69 @@
+import { apiClient } from './client'
+import { buildApiUrl } from './url'
+
+export interface SupportMessage {
+  id: number
+  role: 'visitor' | 'assistant' | 'system' | 'staff'
+  body: string
+  created_at: string
+}
+export interface SupportConversation {
+  id: number
+  mode: 'assistant' | 'human'
+  kind: 'general' | 'trial'
+  contact?: string
+  needs_reply: boolean
+  latest_visitor_id: number
+  updated_at: string
+}
+export interface SupportDetail extends SupportConversation { messages: SupportMessage[] }
+interface SupportStatus { human_open: boolean; ai_enabled: boolean }
+export class SupportError extends Error {
+  constructor(public readonly status: number, public readonly reason?: string) { super(`Support request failed (${status})`) }
+
+  get conversationExpired() { return this.status === 404 && this.reason === 'SUPPORT_CONVERSATION_EXPIRED' }
+}
+
+// 游客会话凭证不使用登录拦截器，不触发登录刷新，也不会被登录令牌覆盖。
+async function publicRequest<T>(path: string, token?: string, body?: object): Promise<T> {
+  const controller = new AbortController()
+  const timeout = setTimeout(() => controller.abort(), 25000)
+  try {
+    const res = await fetch(buildApiUrl(`/support${path}`), {
+      method: body ? 'POST' : 'GET',
+      credentials: 'omit',
+      redirect: 'error',
+      cache: 'no-store',
+      signal: controller.signal,
+      headers: {
+        ...(body ? { 'Content-Type': 'application/json' } : {}),
+        ...(token ? { Authorization: `Support ${token}` } : {}),
+      },
+      body: body ? JSON.stringify(body) : undefined,
+    })
+    if (!res.ok) {
+      const payload = res.status === 404 ? await res.json().catch(() => null) : null
+      throw new SupportError(res.status, payload?.reason)
+    }
+    const payload = await res.json()
+    if (payload?.code !== 0 || !payload.data) throw new SupportError(502)
+    return payload.data as T
+  } finally { clearTimeout(timeout) }
+}
+
+export const visitorSupport = {
+  status: () => publicRequest<SupportStatus>('/status'),
+  create: () => publicRequest<{ token: string }>('/conversations', undefined, {}),
+  detail: (token: string) => publicRequest<SupportDetail>('/conversation', token),
+  send: (token: string, body: string, allow_ai: boolean) => publicRequest<SupportDetail>('/conversation/messages', token, { body, allow_ai }),
+  handoff: (token: string, kind: SupportConversation['kind'], contact = '') =>
+    publicRequest<SupportDetail>('/conversation/handoff', token, { kind, contact }),
+}
+
+const adminPath = '/admin/support/conversations'
+export const adminSupport = {
+  inbox: async (offset = 0) => (await apiClient.get<{ items: SupportConversation[]; has_more: boolean }>(adminPath, { params: { offset } })).data,
+  detail: async (id: number) => (await apiClient.get<SupportDetail>(`${adminPath}/${id}`)).data,
+  reply: async (id: number, body: string, latest_visitor_id: number) =>
+    (await apiClient.post<SupportDetail>(`${adminPath}/${id}/reply`, { body, latest_visitor_id })).data,
+}

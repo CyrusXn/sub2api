@@ -762,7 +762,7 @@ func (s *AccountTestService) testClaudeVertexServiceAccountConnection(c *gin.Con
 	if resp.StatusCode != http.StatusOK {
 		body, _ := io.ReadAll(resp.Body)
 		errMsg := fmt.Sprintf("API returned %d: %s", resp.StatusCode, string(body))
-		if resp.StatusCode == http.StatusForbidden {
+		if resp.StatusCode == http.StatusForbidden && s.accountRepo != nil {
 			_ = s.accountRepo.SetError(ctx, account.ID, errMsg)
 		}
 		return s.sendErrorAndEnd(c, errMsg)
@@ -3483,7 +3483,19 @@ func (s *AccountTestService) sendEvent(c *gin.Context, event TestEvent) {
 		// 恢复探针只关心结果，不缓存或输出上游正文。
 		switch event.Type {
 		case "content":
-			result.hasText = result.hasText || strings.TrimSpace(event.Text) != ""
+			if !result.hasText && strings.TrimSpace(event.Text) != "" {
+				result.hasText = true
+				if !result.started.IsZero() {
+					result.firstTextMs = time.Since(result.started).Milliseconds()
+				}
+			}
+			if result.captureText && !result.textOverflow {
+				if len(result.text)+len(event.Text) > 256 {
+					result.textOverflow = true
+				} else {
+					result.text += event.Text
+				}
+			}
 		case "test_complete":
 			result.completed = event.Success
 		case "error":

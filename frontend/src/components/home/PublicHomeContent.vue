@@ -12,12 +12,12 @@
             :to="dashboardPath"
             class="mt-5 inline-flex min-h-11 items-center justify-center gap-2 rounded-lg bg-teal-300 px-5 py-2 text-base font-bold text-slate-950 shadow-sm hover:bg-teal-200 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-teal-200"
           >
-            {{ t('home.goToDashboard') }} <Icon name="arrowRight" size="md" aria-hidden="true" />
+            {{ t('home.goToDashboard') }} <Icon name="chevronRight" size="md" aria-hidden="true" />
           </router-link>
-          <div class="mt-4 flex flex-wrap gap-x-5 gap-y-2 text-sm font-medium text-teal-200">
-            <a href="#home-models" class="hover:underline">{{ t('home.publicCatalog.modelsTitle') }} ↓</a>
-            <a href="#home-announcements" class="hover:underline">{{ t('home.publicCatalog.newsTitle') }} ↓</a>
-            <a href="#home-guide" class="hover:underline">{{ t('home.publicCatalog.guideTitle') }} ↓</a>
+          <div class="mt-4 flex flex-wrap gap-2">
+            <a href="#home-models" class="home-intro-link" @click="highlightPanel">{{ t('home.publicCatalog.modelsTitle') }} <Icon name="chevronDown" size="sm" aria-hidden="true" /></a>
+            <a href="#home-announcements" class="home-intro-link" @click="highlightPanel">{{ t('home.publicCatalog.newsTitle') }} <Icon name="chevronDown" size="sm" aria-hidden="true" /></a>
+            <a href="#home-guide" class="home-intro-link" @click="highlightPanel">{{ t('home.publicCatalog.guideTitle') }} <Icon name="chevronDown" size="sm" aria-hidden="true" /></a>
           </div>
         </div>
         <section id="home-trial" data-testid="home-trial" aria-labelledby="home-trial-title" class="home-trial relative min-w-0 overflow-hidden rounded-xl border p-4 text-teal-50 sm:p-5">
@@ -35,24 +35,34 @@
             {{ t('home.publicCatalog.trialContactPrefix') }}
             <strong class="font-mono text-base font-bold text-amber-100 select-all">{{ t('auth.wechatGroupContactId') }}</strong>{{ t('home.publicCatalog.trialContactSuffix') }}
           </p>
-          <button type="button" class="mt-3 inline-flex min-h-9 items-center gap-1.5 rounded-lg bg-amber-200 px-3 text-sm font-bold text-slate-950 hover:bg-amber-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-100" @click="copyToClipboard(t('auth.wechatGroupContactId'))">
-            <Icon name="copy" size="sm" aria-hidden="true" /> {{ t('home.publicCatalog.copyWeChat') }}
-          </button>
+          <div class="mt-3 flex flex-wrap gap-2">
+            <button type="button" class="min-h-9 rounded-lg bg-amber-200 px-3 text-sm font-bold text-slate-950 hover:bg-amber-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-100" @click="openTrialSupport">
+              {{ t('support.claimTrial') }}
+            </button>
+            <button type="button" class="inline-flex min-h-9 items-center gap-1.5 rounded-lg border border-teal-300/35 px-3 text-sm font-semibold hover:bg-white/10 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-100" @click="copyToClipboard(t('auth.wechatGroupContactId'))">
+              <Icon name="copy" size="sm" aria-hidden="true" /> {{ t('home.publicCatalog.copyWeChat') }}
+            </button>
+          </div>
         </section>
       </div>
     </section>
 
     <div class="mt-5 grid items-start gap-5 lg:grid-cols-[minmax(0,1fr)_minmax(19rem,0.44fr)]">
-      <section id="home-models" data-testid="home-models" aria-labelledby="home-models-title" class="home-panel min-w-0 overflow-hidden">
+      <section id="home-models" tabindex="-1" data-testid="home-models" aria-labelledby="home-models-title" class="home-panel min-w-0 overflow-hidden">
         <div class="p-4 sm:p-5">
           <div class="flex flex-wrap items-start justify-between gap-x-3 gap-y-2">
             <div>
               <h2 id="home-models-title" class="text-lg font-bold">{{ t('home.publicCatalog.modelsTitle') }}</h2>
               <p class="mt-1 text-sm text-slate-600 dark:text-dark-300">{{ t('home.publicCatalog.priceHint') }}</p>
             </div>
-            <router-link to="/model-factory" class="home-link inline-flex items-center gap-1.5 whitespace-nowrap text-sm font-semibold">
-              {{ t('home.publicCatalog.fullPricing') }} <Icon name="arrowRight" size="sm" aria-hidden="true" />
-            </router-link>
+            <div class="flex flex-wrap gap-2">
+              <router-link to="/channel-status" class="public-home-action public-home-action--mint">
+                {{ t('nav.channelStatus') }} <Icon name="chevronRight" size="sm" aria-hidden="true" />
+              </router-link>
+              <router-link to="/model-factory" class="public-home-action public-home-action--blue">
+                {{ t('home.publicCatalog.fullPricing') }} <Icon name="chevronRight" size="sm" aria-hidden="true" />
+              </router-link>
+            </div>
           </div>
           <ModelBillingNotice class="mt-3" />
           <div class="mt-4 flex items-center gap-2">
@@ -134,10 +144,15 @@
       </section>
 
       <aside class="grid min-w-0 gap-5 md:grid-cols-2 lg:grid-cols-1">
-        <section id="home-announcements" data-testid="home-announcements" aria-labelledby="home-news-title" class="home-panel min-w-0 p-4 sm:p-5">
-          <h2 id="home-news-title" class="flex items-center gap-2 text-base font-bold">
-            <Icon name="bell" size="md" class="home-link" aria-hidden="true" /> {{ t('home.publicCatalog.newsTitle') }}
-          </h2>
+        <section id="home-announcements" tabindex="-1" data-testid="home-announcements" aria-labelledby="home-news-title" class="home-panel min-w-0 p-4 sm:p-5">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <h2 id="home-news-title" class="flex items-center gap-2 text-base font-bold">
+              <Icon name="bell" size="md" class="home-link" aria-hidden="true" /> {{ t('home.publicCatalog.newsTitle') }}
+            </h2>
+            <button type="button" data-testid="home-all-announcements" class="public-home-action public-home-action--blue" aria-haspopup="dialog" @click="openAllAnnouncements">
+              {{ t('home.publicCatalog.viewAllNews') }} <Icon name="chevronRight" size="sm" aria-hidden="true" />
+            </button>
+          </div>
           <p v-if="newsState !== 'ready' || !announcements.length" role="status" class="mt-3 text-sm leading-relaxed text-slate-600 dark:text-dark-300">
             {{ t(newsState === 'loading' ? 'common.loading' : newsState === 'error' ? 'home.publicCatalog.newsFailed' : 'home.publicCatalog.newsEmpty') }}
           </p>
@@ -155,10 +170,15 @@
           </ul>
         </section>
 
-        <section id="home-guide" aria-labelledby="home-guide-title" class="home-panel min-w-0 p-4 sm:p-5">
-          <h2 id="home-guide-title" class="flex items-center gap-2 text-base font-bold">
-            <Icon name="book" size="md" class="home-link" aria-hidden="true" /> {{ t('home.publicCatalog.guideTitle') }}
-          </h2>
+        <section id="home-guide" tabindex="-1" aria-labelledby="home-guide-title" class="home-panel min-w-0 p-4 sm:p-5">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <h2 id="home-guide-title" class="flex items-center gap-2 text-base font-bold">
+              <Icon name="book" size="md" class="home-link" aria-hidden="true" /> {{ t('home.publicCatalog.guideTitle') }}
+            </h2>
+            <a v-if="docUrl" :href="docUrl" target="_blank" rel="noopener noreferrer" class="public-home-action public-home-action--mint">
+              {{ t('home.publicCatalog.openManual') }} <Icon name="chevronRight" size="sm" aria-hidden="true" />
+            </a>
+          </div>
           <ol class="mt-3 list-decimal space-y-1 pl-5 text-sm leading-relaxed text-slate-600 marker:font-semibold marker:text-teal-700 dark:text-dark-300 dark:marker:text-teal-300">
             <li>{{ t('home.publicCatalog.stepKey') }}</li>
             <li>{{ t('home.publicCatalog.stepConnect') }}</li>
@@ -173,24 +193,41 @@
               </button>
             </div>
           </div>
-          <a v-if="docUrl" :href="docUrl" target="_blank" rel="noopener noreferrer" class="home-link mt-3 inline-flex items-center gap-1.5 text-sm font-semibold hover:underline">
-            {{ t('home.publicCatalog.openManual') }} <Icon name="externalLink" size="sm" aria-hidden="true" />
-          </a>
         </section>
       </aside>
     </div>
 
-    <BaseDialog :show="selectedAnnouncement !== null" :title="selectedAnnouncement?.title ?? ''" width="wide" @close="selectedAnnouncement = null">
+    <BaseDialog :show="showAllAnnouncements || selectedAnnouncement !== null" :title="selectedAnnouncement?.title ?? t('home.publicCatalog.allNewsTitle')" width="wide" @close="closeAnnouncements">
       <template v-if="selectedAnnouncement">
+        <button v-if="showAllAnnouncements" ref="backToAnnouncements" type="button" data-testid="home-back-to-announcements" class="public-home-action public-home-action--blue mb-4" @click="backToAllAnnouncements">
+          <Icon name="chevronLeft" size="sm" aria-hidden="true" /> {{ t('home.publicCatalog.backToNews') }}
+        </button>
         <time :datetime="selectedAnnouncement.published_at" class="mb-4 block text-sm text-slate-600 dark:text-dark-300">{{ newsDate(selectedAnnouncement.published_at) }}</time>
         <div class="markdown-body min-w-0 [overflow-wrap:anywhere]" v-html="announcementBody"></div>
+      </template>
+      <template v-else-if="showAllAnnouncements">
+        <p v-if="allNewsState !== 'ready' || !allAnnouncements.length" role="status" class="text-sm text-slate-600 dark:text-dark-300">
+          {{ t(allNewsState === 'loading' ? 'common.loading' : allNewsState === 'error' ? 'home.publicCatalog.newsFailed' : 'home.publicCatalog.newsEmpty') }}
+        </p>
+        <button v-if="allNewsState === 'error'" type="button" class="home-link mt-2 text-sm font-semibold hover:underline" @click="openAllAnnouncements">{{ t('home.publicCatalog.retry') }}</button>
+        <ul v-if="allNewsState === 'ready'" ref="allNewsList" class="divide-y divide-slate-100 dark:divide-dark-800">
+          <li v-for="item in allAnnouncements" :key="item.id">
+            <button type="button" :data-announcement-id="item.id" class="group flex w-full items-center gap-2 rounded px-2 py-3 text-left hover:bg-slate-50 dark:hover:bg-dark-800" @click="openAnnouncementFromList(item)">
+              <span class="min-w-0 flex-1">
+                <span class="block text-sm font-semibold [overflow-wrap:anywhere] group-hover:underline">{{ item.title }}</span>
+                <time :datetime="item.published_at" class="mt-0.5 block text-xs text-slate-600 dark:text-dark-300">{{ newsDate(item.published_at) }}</time>
+              </span>
+              <Icon name="chevronRight" size="sm" class="home-link shrink-0" aria-hidden="true" />
+            </button>
+          </li>
+        </ul>
       </template>
     </BaseDialog>
   </main>
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { listPublic, type PublicAnnouncement } from '@/api/announcements'
 import { getModelFactory } from '@/api/modelFactory'
@@ -203,6 +240,7 @@ import { renderMarkdown } from '@/utils/markdown'
 import { platformLabel } from '@/utils/platformColors'
 import { formatScaled, resolveIntervalPrices } from '@/utils/pricing'
 import '@/styles/announcement-markdown.css'
+import { openTrialSupport } from '@/components/support/notifications'
 import { BILLING_MODE_IMAGE, BILLING_MODE_TOKEN, BILLING_MODE_VIDEO } from '@/constants/channel'
 
 defineProps<{ siteName: string; docUrl: string; apiBaseUrl: string; dashboardPath: string }>()
@@ -214,8 +252,13 @@ type LoadState = 'loading' | 'ready' | 'error'
 const requestScope = new AbortController()
 const catalogState = ref<LoadState>('loading')
 const newsState = ref<LoadState>('loading')
+const allNewsState = ref<LoadState>('loading')
 const groups = ref<ModelPlazaGroup[]>([])
 const announcements = ref<PublicAnnouncement[]>([])
+const allAnnouncements = ref<PublicAnnouncement[]>([])
+const showAllAnnouncements = ref(false)
+const allNewsList = ref<HTMLElement | null>(null)
+const backToAnnouncements = ref<HTMLButtonElement | null>(null)
 const selectedAnnouncement = ref<PublicAnnouncement | null>(null)
 const announcementBody = computed(() => selectedAnnouncement.value ? renderMarkdown(selectedAnnouncement.value.content) : '')
 const newsFormatter = computed(() => new Intl.DateTimeFormat(locale?.value, { dateStyle: 'medium' }))
@@ -223,6 +266,29 @@ const newsFormatter = computed(() => new Intl.DateTimeFormat(locale?.value, { da
 function newsDate(value: string) {
   const date = new Date(value)
   return Number.isNaN(date.getTime()) ? '' : newsFormatter.value.format(date)
+}
+
+let highlightedPanel: HTMLElement | null = null
+let highlightTimer: ReturnType<typeof setTimeout> | undefined
+
+function clearPanelHighlight() {
+  clearTimeout(highlightTimer)
+  highlightedPanel?.classList.remove('home-panel-highlight')
+  highlightedPanel = null
+}
+
+function highlightPanel(event: MouseEvent) {
+  if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return
+  const link = event.currentTarget as HTMLAnchorElement
+  const target = link.closest('main')?.querySelector<HTMLElement>(link.hash)
+  if (!target) return
+  const replay = target === highlightedPanel
+  clearPanelHighlight()
+  // 保留原生锚点定位；连续点击同一个入口时重新播放高亮。
+  if (replay) void target.offsetWidth
+  target.classList.add('home-panel-highlight')
+  highlightedPanel = target
+  highlightTimer = setTimeout(clearPanelHighlight, 2200)
 }
 
 async function loadCatalog() {
@@ -249,11 +315,45 @@ async function loadAnnouncements() {
   }
 }
 
+async function openAllAnnouncements() {
+  showAllAnnouncements.value = true
+  allNewsState.value = 'loading'
+  try {
+    const data = await listPublic({ all: true, signal: requestScope.signal })
+    if (requestScope.signal.aborted) return
+    allAnnouncements.value = data
+    allNewsState.value = 'ready'
+  } catch {
+    if (!requestScope.signal.aborted) allNewsState.value = 'error'
+  }
+}
+
+async function openAnnouncementFromList(item: PublicAnnouncement) {
+  selectedAnnouncement.value = item
+  await nextTick()
+  backToAnnouncements.value?.focus()
+}
+
+async function backToAllAnnouncements() {
+  const id = selectedAnnouncement.value?.id
+  selectedAnnouncement.value = null
+  await nextTick()
+  allNewsList.value?.querySelector<HTMLButtonElement>(`[data-announcement-id="${id}"]`)?.focus()
+}
+
+function closeAnnouncements() {
+  selectedAnnouncement.value = null
+  showAllAnnouncements.value = false
+}
+
 onMounted(() => {
   void loadCatalog()
   void loadAnnouncements()
 })
-onUnmounted(() => requestScope.abort())
+onUnmounted(() => {
+  requestScope.abort()
+  clearPanelHighlight()
+})
 
 const statusAppearance = {
   schedulable: 'bg-emerald-50 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300',
@@ -361,8 +461,31 @@ watch(lastPage, (last) => { page.value = Math.min(page.value, last) })
   }
 }
 .home-panel {
-  @apply rounded-xl border border-slate-200 bg-white dark:border-dark-800 dark:bg-dark-900;
+  @apply scroll-mt-5 rounded-xl border border-slate-200 bg-white dark:border-dark-800 dark:bg-dark-900;
+  --home-panel-glow: #0d9488;
 }
+
+:global(.dark) .home-panel {
+  --home-panel-glow: #5eead4;
+}
+
+.home-panel-highlight {
+  box-shadow: 0 0 0 2px var(--home-panel-glow);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .home-panel-highlight {
+    animation: home-panel-highlight 1.1s ease-out 2;
+  }
+  @keyframes home-panel-highlight {
+    from { box-shadow: 0 0 0 3px var(--home-panel-glow); }
+    to { box-shadow: 0 0 0 5px transparent; }
+  }
+}
+.home-intro-link {
+  @apply inline-flex min-h-9 items-center gap-1.5 rounded-lg border border-teal-200/30 bg-white/10 px-3 py-1.5 text-sm font-semibold text-teal-50 hover:border-teal-200/60 hover:bg-white/20 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-teal-200;
+}
+
 .home-link {
   @apply text-teal-800 hover:text-teal-950 dark:text-teal-300 dark:hover:text-teal-200;
 }

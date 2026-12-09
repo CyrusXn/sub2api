@@ -43,6 +43,10 @@ func (s *announcementRepoStub) ListActive(context.Context, time.Time) ([]Announc
 	return s.active, nil
 }
 
+func (s *announcementRepoStub) ListActivePublic(context.Context, time.Time, int) ([]Announcement, error) {
+	return s.active, nil
+}
+
 func TestAnnouncementServiceListPublicOnlyExplicitActiveUndirected(t *testing.T) {
 	now := time.Now()
 	future := now.Add(time.Hour)
@@ -60,7 +64,7 @@ func TestAnnouncementServiceListPublicOnlyExplicitActiveUndirected(t *testing.T)
 		{ID: 2, Status: AnnouncementStatusActive, Targeting: public, EndsAt: &expired},
 		{ID: 1, Status: AnnouncementStatusActive, Targeting: public, Title: "公开公告"},
 	}}, nil, nil, nil)
-	items, err := svc.ListPublic(context.Background())
+	items, err := svc.ListPublic(context.Background(), true)
 	require.NoError(t, err)
 	require.Len(t, items, 1)
 	require.Equal(t, int64(1), items[0].ID)

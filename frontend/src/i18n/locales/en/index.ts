@@ -9,10 +9,12 @@ import workspace from './workspace'
 import modelQuality from './modelQuality'
 import admin from './admin'
 import misc from './misc'
+import support from './support'
 
 export default {
   adminAccessKeys,
   mcp,
+  support,
   ...landing,
   ...common,
   ...dashboard,

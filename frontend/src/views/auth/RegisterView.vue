@@ -343,19 +343,18 @@
           @start="handleOAuthStart"
         />
       </div>
-      <!-- 注册页使用专属邀请试用文案，避免同步改变登录页提示；微信号继续红色高亮。 -->
       <p
         data-testid="wechat-contact-notice"
-        class="flex flex-wrap items-baseline justify-center gap-x-1 gap-y-1 rounded-md border border-red-200 bg-red-50 px-4 py-3 text-center text-base font-semibold text-gray-800 dark:border-red-800/70 dark:bg-red-950/30 dark:text-red-100"
+        class="rounded-md border border-red-200 bg-red-50 px-4 py-3 text-center text-base font-semibold text-gray-800 dark:border-red-800/70 dark:bg-red-950/30 dark:text-red-100"
       >
-        <span>{{ t('auth.wechatGroupContactPrefix') }}</span>
-        <span
-          data-testid="wechat-contact-id"
-          class="break-all text-xl font-extrabold text-red-600 dark:text-red-400"
-        >
-          {{ t('auth.wechatGroupContactId') }}
+        <span class="block">{{ t('auth.wechatTrialCreditNotice') }}</span>
+        <span class="mt-1 block">
+          {{ t('auth.wechatGroupContactPrefix') }}
+          <span
+            data-testid="wechat-contact-id"
+            class="break-all text-xl font-extrabold text-red-600 dark:text-red-400"
+          >{{ t('auth.wechatGroupContactId') }}</span>{{ t('auth.wechatGroupContactSuffix') }}
         </span>
-        <span>{{ t('auth.registrationWechatGroupContactSuffix') }}</span>
       </p>
     </div>
 

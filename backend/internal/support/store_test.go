@@ -1,0 +1,127 @@
+package support
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/DATA-DOG/go-sqlmock"
+)
+
+func TestSupportStoreRejectsStaleWrites(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		key  lookup
+		mode string
+		op   change
+		want error
+	}{
+		{"转人工后丢弃正在生成的 AI 回复", lookup{hash: "digest"}, modeHuman, change{role: "assistant", expectedVisitorID: 8}, nil},
+		{"新问题到达后丢弃旧 AI 回复", lookup{hash: "digest"}, modeAssistant, change{role: "assistant", expectedVisitorID: 7}, nil},
+		{"新留言到达后保留待办并拒绝过期的人工回复", lookup{id: 2}, modeHuman, change{role: "staff", expectedVisitorID: 7}, errConversationChanged},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherEqual))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer db.Close()
+			mock.ExpectBegin()
+			query := `SELECT id, mode, kind, contact, needs_reply, latest_visitor_id, updated_at FROM support_conversations WHERE `
+			if tc.key.id != 0 {
+				mock.ExpectQuery(query + `id = $1 AND mode = 'human' AND updated_at >= NOW() - INTERVAL '30 days' FOR UPDATE`).WithArgs(tc.key.id).
+					WillReturnRows(supportConversationRow(tc.mode))
+			} else {
+				mock.ExpectQuery(query + `credential_hash = $1 AND updated_at >= NOW() - INTERVAL '30 days' FOR UPDATE`).WithArgs(tc.key.hash).
+					WillReturnRows(supportConversationRow(tc.mode))
+			}
+			mock.ExpectRollback()
+			_, id, err := (sqlStore{db}).write(context.Background(), tc.key, tc.op)
+			if id != 0 || !errors.Is(err, tc.want) {
+				t.Fatalf("id=%d err=%v want=%v", id, err, tc.want)
+			}
+			if err := mock.ExpectationsWereMet(); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
+func supportConversationRow(mode string) *sqlmock.Rows {
+	return sqlmock.NewRows([]string{"id", "mode", "kind", "contact", "needs_reply", "latest_visitor_id", "updated_at"}).
+		AddRow(2, mode, "general", "", mode == modeHuman, 8, time.Now())
+}
+
+func TestSupportStoreVisitorWithoutMatchingCredentialReadsNoMessages(t *testing.T) {
+	db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherEqual))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	mock.ExpectBegin()
+	mock.ExpectQuery(`SELECT id, mode, kind, contact, needs_reply, latest_visitor_id, updated_at FROM support_conversations WHERE credential_hash = $1 AND updated_at >= NOW() - INTERVAL '30 days'`).
+		WithArgs("unrecognized-digest").WillReturnError(sql.ErrNoRows)
+	mock.ExpectRollback()
+	if _, err := (sqlStore{db}).detail(context.Background(), lookup{hash: "unrecognized-digest"}); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("expected missing conversation, got %v", err)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestSupportStorePersistsOnlyExplicitAssistantConsent(t *testing.T) {
+	db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherEqual))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	mock.ExpectBegin()
+	mock.ExpectQuery(`SELECT id, mode, kind, contact, needs_reply, latest_visitor_id, updated_at FROM support_conversations WHERE credential_hash = $1 AND updated_at >= NOW() - INTERVAL '30 days' FOR UPDATE`).
+		WithArgs("digest").WillReturnRows(supportConversationRow(modeAssistant))
+	mock.ExpectQuery(`SELECT COUNT(*) FROM support_messages WHERE conversation_id=$1`).WithArgs(int64(2)).WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(3))
+	mock.ExpectQuery(`INSERT INTO support_messages (conversation_id, role, body, ai_allowed) VALUES ($1,$2,$3,$4) RETURNING id`).
+		WithArgs(int64(2), "visitor", "how-to", true).WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(int64(9)))
+	mock.ExpectQuery(`UPDATE support_conversations SET mode=$2, kind=$3, contact=$4, needs_reply=$5, latest_visitor_id=$6, updated_at=NOW() WHERE id=$1 RETURNING updated_at`).
+		WithArgs(int64(2), modeAssistant, "general", "", false, int64(9)).WillReturnRows(sqlmock.NewRows([]string{"updated_at"}).AddRow(time.Now()))
+	mock.ExpectCommit()
+	_, id, err := (sqlStore{db}).write(context.Background(), lookup{hash: "digest"}, change{role: "visitor", body: "how-to", aiAllowed: true})
+	if err != nil || id != 9 {
+		t.Fatalf("id=%d err=%v", id, err)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestSupportStoreReadsConsentWithoutExposingItThroughJSON(t *testing.T) {
+	db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherEqual))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	mock.ExpectBegin()
+	mock.ExpectQuery(`SELECT id, mode, kind, contact, needs_reply, latest_visitor_id, updated_at FROM support_conversations WHERE credential_hash = $1 AND updated_at >= NOW() - INTERVAL '30 days'`).
+		WithArgs("digest").WillReturnRows(supportConversationRow(modeAssistant))
+	mock.ExpectQuery(`SELECT id, role, body, created_at, ai_allowed FROM support_messages WHERE conversation_id=$1 ORDER BY id`).WithArgs(int64(2)).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "role", "body", "created_at", "ai_allowed"}).AddRow(int64(4), "visitor", "question", time.Now(), true))
+	mock.ExpectRollback()
+	snapshot, err := (sqlStore{db}).detail(context.Background(), lookup{hash: "digest"})
+	if err != nil || len(snapshot.Messages) != 1 || !snapshot.Messages[0].AIAllowed {
+		t.Fatalf("snapshot=%+v err=%v", snapshot, err)
+	}
+	encoded, err := json.Marshal(snapshot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(encoded), "ai_allowed") {
+		t.Fatalf("internal consent leaked to public response: %s", encoded)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatal(err)
+	}
+}

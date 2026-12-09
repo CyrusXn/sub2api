@@ -224,20 +224,23 @@ func (s *AnnouncementService) List(ctx context.Context, params pagination.Pagina
 	return s.announcementRepo.List(ctx, params, filters)
 }
 
-func (s *AnnouncementService) ListPublic(ctx context.Context) ([]Announcement, error) {
-	const homeLimit = 5
+func (s *AnnouncementService) ListPublic(ctx context.Context, all bool) ([]Announcement, error) {
+	limit := 5
+	if all {
+		limit = 0
+	}
 	now := time.Now()
-	items, err := s.announcementRepo.ListActive(ctx, now)
+	items, err := s.announcementRepo.ListActivePublic(ctx, now, limit)
 	if err != nil {
 		return nil, fmt.Errorf("list active announcements: %w", err)
 	}
-	visible := make([]Announcement, 0, homeLimit)
+	visible := make([]Announcement, 0, len(items))
 	for _, item := range items {
 		if !item.Targeting.PublicOnHome || len(item.Targeting.AnyOf) != 0 || !item.IsActiveAt(now) {
 			continue
 		}
 		visible = append(visible, item)
-		if len(visible) == homeLimit {
+		if limit > 0 && len(visible) == limit {
 			break
 		}
 	}
