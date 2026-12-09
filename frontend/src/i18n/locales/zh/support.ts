@@ -10,7 +10,7 @@ export default {
   claimTrial: '联系人工客服领取',
   contactLabel: '留一种联系方式',
   contactNote: '为防止恶意批量注册和重复领取体验额度，请留一个 QQ 号、QQ 邮箱、微信号或手机号，供人工核实并联系你。普通咨询无需填写。',
-  contactPlaceholder: '例如：QQ 123456 或 123456@qq.com',
+  contactPlaceholder: "例如：QQ 123456 或 123456{'@'}qq.com",
   submitTrial: '提交体验额度申请',
   welcome: '你好！可以咨询支持的模型、价格或接入方法。需要人工帮助时，可直接转人工，无需登录。',
   handoff: '转人工',

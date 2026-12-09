@@ -10,7 +10,7 @@ export default {
   claimTrial: 'Request trial credit',
   contactLabel: 'One contact method',
   contactNote: 'To prevent bulk sign-ups and repeat trial claims, please leave one QQ ID, QQ email address, WeChat ID, or phone number so our team can verify your request and get back to you. No contact details are needed for general questions.',
-  contactPlaceholder: 'Example: QQ 123456 or 123456@qq.com',
+  contactPlaceholder: "Example: QQ 123456 or 123456{'@'}qq.com",
   submitTrial: 'Submit trial request',
   welcome: 'Ask about supported models, pricing or setup. You can also talk to our team without signing in.',
   handoff: 'Talk to a person',

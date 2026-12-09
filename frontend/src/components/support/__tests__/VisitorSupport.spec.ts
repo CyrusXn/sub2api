@@ -1,6 +1,8 @@
 import { flushPromises, mount, RouterLinkStub } from '@vue/test-utils'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { createI18n } from 'vue-i18n'
+import en from '@/i18n/locales/en/support'
+import zh from '@/i18n/locales/zh/support'
 import VisitorSupport from '../VisitorSupport.vue'
 import { notifySupport, openTrialSupport } from '../notifications'
 import { SupportError, visitorSupport, type SupportDetail } from '@/api/support'
@@ -42,6 +44,25 @@ describe('游客客服', () => {
     vi.mocked(visitorSupport.create).mockResolvedValue({ token: 'visitor-test-session' })
     vi.mocked(visitorSupport.detail).mockResolvedValue(baseDetail)
     vi.mocked(visitorSupport.send).mockResolvedValue(baseDetail)
+  })
+
+  it.each([['zh', zh], ['en', en]] as const)('%s 申领表单使用真实翻译并保留邮箱示例', async (locale, support) => {
+    const wrapper = mount(VisitorSupport, {
+      attachTo: document.body,
+      props: { showLauncher: true },
+      global: {
+        plugins: [createI18n({ legacy: false, locale, messages: { [locale]: { support } }, missingWarn: false, fallbackWarn: false })],
+        stubs: { RouterLink: RouterLinkStub },
+      },
+    })
+    try {
+      openTrialSupport()
+      await flushPromises()
+      const input = document.querySelector('[role="dialog"] #support-contact')
+      expect(input).not.toBeNull()
+      expect(input?.getAttribute('placeholder')).toMatch(/123456@qq\.com$/)
+      expect(input?.hasAttribute('required')).toBe(true)
+    } finally { wrapper.unmount() }
   })
 
   it('从首页直接进入体验额度表单，只向人工申领接口提交联系方式', async () => {
