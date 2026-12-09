@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/apicompat"
@@ -17,6 +18,15 @@ const responsesTextRecoveryKey = "responses_text_recovery"
 const responsesTextRecoveryMaxBytes = 256 * 1024
 const responsesRecoveryInstruction = "继续你上面的回答。请逐字重现以下末尾原文，然后紧接着续写；不要添加引号、标题、提示或解释："
 
+const (
+	responsesFirstTextTimeout GatewayFailureReason = "responses_first_text_timeout"
+	responsesTextIdleTimeout  GatewayFailureReason = "responses_text_idle_timeout"
+)
+
+func IsResponsesRecoveryTimeout(err *UpstreamFailoverError) bool {
+	return err != nil && (err.Reason == responsesFirstTextTimeout || err.Reason == responsesTextIdleTimeout)
+}
+
 // ResponsesTextRecovery 只支持无状态的单条文本输出。首个账号边生成边交付，
 // 恢复候选则暂存到完整成功，避免再次断流时把未经确认的拼接交给客户。
 type ResponsesTextRecovery struct {
@@ -26,6 +36,74 @@ type ResponsesTextRecovery struct {
 	createdAt           int64
 	nextSequence        int
 	active              bool
+	attempt             *responsesTextRecoveryAttempt
+}
+
+type responsesTextRecoveryAttempt struct {
+	mu       sync.Mutex
+	timer    *time.Timer
+	parent   context.Context
+	cancel   context.CancelFunc
+	idle     time.Duration
+	deadline time.Time
+	started  bool
+	finished bool
+	expired  bool
+}
+
+// allowFrame 以同一个时钟仲裁文字/终态和超时，避免定时器回调排队时放过迟到帧。
+func (a *responsesTextRecoveryAttempt) allowFrame(text, terminal bool) bool {
+	if a == nil {
+		return true
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.expired || a.parent.Err() != nil {
+		return false
+	}
+	if a.finished {
+		return true
+	}
+	now := time.Now()
+	if !now.Before(a.deadline) {
+		a.expired = true
+		a.cancel()
+		return false
+	}
+	if terminal {
+		a.finished = true
+		a.timer.Stop()
+	} else if text {
+		a.started = true
+		a.deadline = now.Add(a.idle)
+	}
+	return true
+}
+
+func (a *responsesTextRecoveryAttempt) expire() {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.finished || a.expired {
+		return
+	}
+	if remaining := time.Until(a.deadline); remaining > 0 {
+		a.timer.Reset(remaining)
+		return
+	}
+	a.expired = true
+	a.cancel()
+}
+
+func (a *responsesTextRecoveryAttempt) finish() (expired, started bool) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if !a.finished && !time.Now().Before(a.deadline) {
+		a.expired = true
+	}
+	a.finished = true
+	a.timer.Stop()
+	a.cancel()
+	return a.expired, a.started
 }
 
 type responsesRecoveryText struct {
@@ -94,6 +172,72 @@ func responsesTextRecovery(c *gin.Context) *ResponsesTextRecovery {
 }
 
 func (r *ResponsesTextRecovery) Active() bool { return r != nil && r.active }
+
+// BeginAttempt 单独控制本次上游请求，不替换客户端的 ctx。调用方必须在转发退栈
+// （包括关闭响应体）后调用 finish，再决定是否切号。
+func (r *ResponsesTextRecovery) BeginAttempt(c *gin.Context, parent context.Context, account *Account, first, idle time.Duration) (context.Context, func(error) error) {
+	if r == nil || parent.Err() != nil {
+		return parent, func(err error) error { return err }
+	}
+	if first <= 0 {
+		first = 120 * time.Second
+	}
+	if idle <= 0 {
+		idle = 180 * time.Second
+	}
+	ensureTextStreamTiming(c, time.Now())
+	w := r.writer
+	if w == nil {
+		// 未安装协议 writer 时无法隔离旧流，维持原有转发行为。
+		return parent, func(err error) error { return err }
+	}
+	ctx, cancel := context.WithCancel(parent)
+	a := &responsesTextRecoveryAttempt{parent: parent, cancel: cancel, idle: idle, deadline: time.Now().Add(first)}
+	a.mu.Lock()
+	a.timer = time.AfterFunc(first, a.expire)
+	a.mu.Unlock()
+	w.mu.Lock()
+	r.attempt = a
+	w.mu.Unlock()
+	return ctx, func(err error) error {
+		expired, started := a.finish()
+		w.mu.Lock()
+		r.attempt = nil
+		if expired {
+			w.pending = ""
+			w.metadata, w.metadataBytes = nil, 0
+			if !w.real {
+				r.original = responsesRecoveryText{}
+				r.responseID, r.model, r.createdAt, r.nextSequence = "", "", 0, 0
+				// 透传转发器可能把迟到或尚未交付给客户的帧记成语义输出。
+				w.state.mu.Lock()
+				w.state.realOutput = false
+				w.state.mu.Unlock()
+			}
+		}
+		real := w.real
+		w.mu.Unlock()
+		if !expired || parent.Err() != nil {
+			return err
+		}
+		reason := responsesFirstTextTimeout
+		if started {
+			reason = responsesTextIdleTimeout
+		}
+		SetOpsUpstreamError(c, http.StatusGatewayTimeout, string(reason), "")
+		appendOpsUpstreamError(c, OpsUpstreamErrorEvent{
+			Platform: account.Platform, AccountID: account.ID, UpstreamStatusCode: http.StatusGatewayTimeout,
+			Kind: "timeout", Stage: string(GatewayFailureStageInference), Scope: string(GatewayFailureScopeAccount), Reason: string(reason),
+		})
+		failover := &UpstreamFailoverError{StatusCode: http.StatusGatewayTimeout, Stage: GatewayFailureStageInference,
+			Scope: GatewayFailureScopeAccount, Reason: reason, ExhaustBeforeFirstOutput: !real}
+		if real && !r.start() {
+			// 混合输出或已关闭的文本部件不能安全拼接，仍须给客户端一个终态。
+			failover.NextAccountAction = NextAccountStop
+		}
+		return failover
+	}
+}
 
 func (r *ResponsesTextRecovery) BuildAttempt(body []byte) ([]byte, error) {
 	if !r.Active() {
@@ -421,10 +565,15 @@ func recoverCompatResponsesTextStreamFailure(c *gin.Context, message string) *Up
 }
 
 func responsesRecoveryUpstreamContext(ctx context.Context, c *gin.Context) (context.Context, context.CancelFunc) {
-	if ResponsesTextRecoveryActive(c) {
+	if ResponsesTextRecoveryActive(c) || responsesRecoveryAttemptActive(c) {
 		return ctx, func() {}
 	}
 	return detachUpstreamContext(ctx)
+}
+
+func responsesRecoveryAttemptActive(c *gin.Context) bool {
+	r := responsesTextRecovery(c)
+	return r != nil && r.attempt != nil
 }
 
 func (s *OpenAIGatewayService) recoverResponsesTextStreamFailure(c *gin.Context, account *Account, passthrough bool, resp *http.Response, model string, payload []byte, message string) *UpstreamFailoverError {

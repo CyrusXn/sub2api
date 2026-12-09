@@ -1097,6 +1097,10 @@ type GatewayConfig struct {
 	OpenAIHighEffortFirstOutputTimeoutSeconds int `mapstructure:"openai_high_effort_first_output_timeout_seconds"`
 	// ResponsesTextRecoveryEnabled 控制 HTTP Responses 已交付正文后的跨账号续接；默认关闭。
 	ResponsesTextRecoveryEnabled bool `mapstructure:"responses_text_recovery_enabled"`
+	// ResponsesTextRecoveryFirstTextTimeoutSeconds 限制单账号等待真实首字的时间（包含等待响应头）。
+	ResponsesTextRecoveryFirstTextTimeoutSeconds int `mapstructure:"responses_text_recovery_first_text_timeout_seconds"`
+	// ResponsesTextRecoveryIdleTimeoutSeconds 限制单账号两段真实正文间的停滞时间。
+	ResponsesTextRecoveryIdleTimeoutSeconds int `mapstructure:"responses_text_recovery_idle_timeout_seconds"`
 	// 请求体最大字节数，用于网关请求体大小限制
 	MaxBodySize int64 `mapstructure:"max_body_size"`
 	// RequestBodyMemoryBudgetBytes bounds buffered ingress allocations per instance; 0 disables it.
@@ -2628,6 +2632,8 @@ func setDefaults() {
 	viper.SetDefault("gateway.openai_first_output_timeout_seconds", 0)
 	viper.SetDefault("gateway.openai_high_effort_first_output_timeout_seconds", 0)
 	viper.SetDefault("gateway.responses_text_recovery_enabled", false)
+	viper.SetDefault("gateway.responses_text_recovery_first_text_timeout_seconds", 120)
+	viper.SetDefault("gateway.responses_text_recovery_idle_timeout_seconds", 180)
 	viper.SetDefault("gateway.log_upstream_error_body", true)
 	viper.SetDefault("gateway.log_upstream_error_body_max_bytes", 2048)
 	viper.SetDefault("gateway.retry_after_max_seconds", 300)

@@ -538,41 +538,43 @@ func (h *GatewayHandler) Responses(c *gin.Context) {
 				err = service.NewResponsesTextRecoveryMismatch()
 			}
 		}
-		switch {
-		case err != nil:
-			// 不把恢复请求发送到未支持该续接协议的账号。
-		case account.Platform == service.PlatformGemini:
-			if h.geminiCompatService == nil {
+		if err == nil {
+			switch {
+			case account.Platform == service.PlatformGemini && h.geminiCompatService == nil:
 				h.responsesErrorResponse(c, http.StatusBadGateway, "upstream_error", "Gemini compatibility service is not configured")
 				if accountReleaseFunc != nil {
 					accountReleaseFunc()
 				}
 				return
-			}
-			result, err = h.geminiCompatService.ForwardAsResponses(attemptCtx, c, account, forwardBody)
-		case shouldUseAntigravityCompat(account):
-			if h.antigravityGatewayService == nil {
+			case shouldUseAntigravityCompat(account) && h.antigravityGatewayService == nil:
 				h.responsesErrorResponse(c, http.StatusBadGateway, "upstream_error", "Antigravity compatibility service is not configured")
 				if accountReleaseFunc != nil {
 					accountReleaseFunc()
 				}
 				return
 			}
-			setActualUpstreamEndpoint(c, EndpointAntigravityGenerateContent)
-			result, err = h.antigravityGatewayService.ForwardAsResponses(attemptCtx, c, account, forwardBody, parsedReq)
-		case compositeOrPoolDispatchActive(isPoolRequest, schedAPIKey) && compositePoolAccountDelegatesResponsesToOpenAI(account):
-			// 纯 OpenAI 族 / 原生 Responses 账号在池激活时委派 OpenAI 网关 Responses
-			// 链：入站同族优先（零或近零转换），响应写回与 failover 错误信封都由该
-			// 链完成，错误信封已是 OpenAI Responses 风格，不再二次包装。
-			// promptCacheKey 由链内从 body 派生（与 OpenAI handler Responses 路径一致）。
-			setOpenAIClientTransportHTTP(c)
-			openAIResult, delegateErr := h.openAIGatewayService.Forward(attemptCtx, c, account, forwardBody)
-			delegated = true
-			delegatedResult = openAIResult
-			result = adaptOpenAIForwardResultToForwardResult(openAIResult)
-			err = delegateErr
-		default:
-			result, err = h.gatewayService.ForwardAsResponses(attemptCtx, c, account, forwardBody, parsedReq)
+			result, err = func() (_ *service.ForwardResult, err error) {
+				forwardCtx, finishAttempt := beginResponsesRecoveryAttempt(textRecovery, c, attemptCtx, h.cfg, account)
+				defer func() { err = finishAttempt(err) }()
+				switch {
+				case account.Platform == service.PlatformGemini:
+					return h.geminiCompatService.ForwardAsResponses(forwardCtx, c, account, forwardBody)
+				case shouldUseAntigravityCompat(account):
+					setActualUpstreamEndpoint(c, EndpointAntigravityGenerateContent)
+					return h.antigravityGatewayService.ForwardAsResponses(forwardCtx, c, account, forwardBody, parsedReq)
+				case compositeOrPoolDispatchActive(isPoolRequest, schedAPIKey) && compositePoolAccountDelegatesResponsesToOpenAI(account):
+					// 原生 Responses 账号由 OpenAI 网关写回，不再二次包装。
+					setOpenAIClientTransportHTTP(c)
+					delegated = true
+					delegatedResult, err = h.openAIGatewayService.Forward(forwardCtx, c, account, forwardBody)
+					return adaptOpenAIForwardResultToForwardResult(delegatedResult), err
+				default:
+					return h.gatewayService.ForwardAsResponses(forwardCtx, c, account, forwardBody, parsedReq)
+				}
+			}()
+			if isResponsesRecoveryTimeout(err) {
+				result, delegatedResult = nil, nil
+			}
 		}
 
 		if textRecovery.Active() && err == nil {

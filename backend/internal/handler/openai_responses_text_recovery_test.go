@@ -63,10 +63,42 @@ type responsesRecoveryUpstream struct {
 	chatOutput      string
 	readPrefix      <-chan struct{}
 	started         chan<- struct{}
+	timeoutReplay   bool
+	closedStalls    map[int64]bool
 }
+
+// 模拟网络取消与已在读缓冲区中的迟到帧同时到达。
+type recoveryStalledBody struct {
+	*strings.Reader
+	ctx     context.Context
+	late    string
+	onClose func()
+}
+
+func (b *recoveryStalledBody) Read(p []byte) (int, error) {
+	if b.Len() > 0 {
+		return b.Reader.Read(p)
+	}
+	select {
+	case <-b.ctx.Done():
+	case <-time.After(2500 * time.Millisecond):
+	}
+	if b.late != "" {
+		n := copy(p, b.late)
+		b.late = b.late[n:]
+		return n, nil
+	}
+	return 0, io.EOF
+}
+
+func (b *recoveryStalledBody) Close() error { b.onClose(); return nil }
 
 func (u *responsesRecoveryUpstream) Do(req *http.Request, _ string, id int64, _ int) (*http.Response, error) {
 	u.mu.Lock()
+	if u.timeoutReplay && id > 9910 && !u.closedStalls[id-1] {
+		u.mu.Unlock()
+		return nil, fmt.Errorf("上一尝试未取消或响应体未关闭：%d", id-1)
+	}
 	u.counts[id]++
 	call := u.counts[id]
 	barrier := u.barriers[id]
@@ -84,6 +116,17 @@ func (u *responsesRecoveryUpstream) Do(req *http.Request, _ string, id int64, _ 
 	}
 	reply := func(status int, contentType, body string) (*http.Response, error) {
 		return &http.Response{StatusCode: status, Header: http.Header{"Content-Type": {contentType}}, Body: io.NopCloser(strings.NewReader(body))}, nil
+	}
+	if u.timeoutReplay && id == 9910 {
+		select {
+		case <-req.Context().Done():
+			u.mu.Lock()
+			u.closedStalls[id] = true
+			u.mu.Unlock()
+			return nil, req.Context().Err()
+		case <-time.After(2500 * time.Millisecond):
+			return reply(502, "application/json", `{}`)
+		}
 	}
 	returnToFirst := id == 9910 && u.returnToFirstAt > 0 && call > (u.returnToFirstAt-1)*u.total
 	if (id == 9910 && !returnToFirst && !u.firstFaultInSSE) || (u.double502 && id == 9911) {
@@ -152,6 +195,19 @@ func (u *responsesRecoveryUpstream) Do(req *http.Request, _ string, id int64, _ 
 		frame("response.content_part.added", gin.H{"output_index": 0, "item_id": itemID, "content_index": 0, "part": part})
 	delta := func(text string) string {
 		return frame("response.output_text.delta", gin.H{"output_index": 0, "item_id": itemID, "content_index": 0, "delta": text})
+	}
+	if u.timeoutReplay && id >= 9911 && id <= 9913 {
+		text := prefix
+		if id == 9911 {
+			text = " "
+		}
+		return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"text/event-stream"}}, Body: &recoveryStalledBody{
+			Reader: strings.NewReader(sse + delta(text) + ": heartbeat\n\n"), ctx: req.Context(), late: delta("迟到内容不可见"), onClose: func() {
+				u.mu.Lock()
+				u.closedStalls[id] = req.Context().Err() != nil
+				u.mu.Unlock()
+			},
+		}}, nil
 	}
 	scenarioID := id
 	if id == 9910 && !returnToFirst && u.firstFaultInSSE {
@@ -323,6 +379,8 @@ func testOpenAIResponsesRecovery(t *testing.T, wave *recoveryReplayWave) {
 		{"gpt_passthrough", 1, true, true, service.PlatformOpenAI, "gpt-6.2-astra", ""},
 		{"gpt_forwarded", 1, false, true, service.PlatformOpenAI, "gpt-6.2-astra", ""},
 		{"gpt_no_placeholder", 1, false, false, service.PlatformOpenAI, "gpt-6.2-astra", ""},
+		{"gpt_timeout_failover", 1, false, false, service.PlatformOpenAI, "gpt-6.2-astra", "timeout"},
+		{"grok_timeout_failover", 1, false, false, service.PlatformGrok, "grok-4.5", "timeout"},
 		{"gpt_two_consecutive_502s_try_third_account", 1, false, false, service.PlatformOpenAI, "gpt-6.2-astra", "double_502"},
 		{"gpt_passthrough_56_inflight", 56, true, true, service.PlatformOpenAI, "gpt-6.2-astra", "http"},
 		{"grok_responses", 56, false, true, service.PlatformGrok, "grok-4.5", "http"},
@@ -395,6 +453,13 @@ func testOpenAIResponsesRecovery(t *testing.T, wave *recoveryReplayWave) {
 			}
 			cfg := &config.Config{RunMode: config.RunModeSimple}
 			cfg.Gateway.ResponsesTextRecoveryEnabled = tc.mode != "legacy_disabled"
+			if tc.mode == "timeout" {
+				upstream.timeoutReplay = true
+				upstream.closedStalls = make(map[int64]bool)
+				// 下游占位不会影响 timeout 故障链里的正文判断。
+				cfg.Gateway.ResponsesTextRecoveryFirstTextTimeoutSeconds = 1
+				cfg.Gateway.ResponsesTextRecoveryIdleTimeoutSeconds = 1
+			}
 			cfg.Default.RateMultiplier = 1
 			cfg.Gateway.MaxAccountSwitches = 1
 			cache := service.NewBillingCacheService(nil, nil, nil, nil, nil, nil, cfg, nil)
@@ -595,12 +660,13 @@ func testOpenAIResponsesRecovery(t *testing.T, wave *recoveryReplayWave) {
 				}
 				if tc.whitespace {
 					require.Equal(t, 1, placeholders)
-				} else {
+				} else if tc.mode != "timeout" || placeholders == 0 {
 					require.Equal(t, 0, placeholders)
 					if !viaChat {
 						require.Equal(t, "resp_9912", responseID)
 					}
 				}
+				require.NotContains(t, body, "迟到内容不可见")
 				for _, hidden := range []string{"继续", "不应出现", "private-candidate-usage", "resp_9911", "resp_9913", "resp_9914", "msg_9914", "resp_9915", "msg_9915"} {
 					require.NotContains(t, body, hidden)
 				}

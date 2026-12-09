@@ -185,11 +185,13 @@ func testCompatResponsesRecoveryOverHTTP(t *testing.T, wave *recoveryReplayWave)
 		{service.PlatformAnthropic, "claude-sonnet-4", "/v1/messages", "next_round", 1},
 		{service.PlatformAnthropic, "claude-sonnet-4", "/v1/messages", "busy_backup", 1},
 		{service.PlatformAnthropic, "claude-sonnet-4", "/v1/messages", "slow_header", 1},
+		{service.PlatformAnthropic, "claude-sonnet-4", "/v1/messages", "timeout", 1},
 		{service.PlatformAnthropic, "claude-sonnet-4", "/v1/messages", "no_terminal", 56},
 		{service.PlatformGemini, "gemini-4-hydrogen", ":streamGenerateContent", "wrong_anchor", 1},
 		{service.PlatformGemini, "gemini-4-hydrogen", ":streamGenerateContent", "next_round", 1},
 		{service.PlatformGemini, "gemini-4-hydrogen", ":streamGenerateContent", "busy_backup", 1},
 		{service.PlatformGemini, "gemini-4-hydrogen", ":streamGenerateContent", "slow_header", 1},
+		{service.PlatformGemini, "gemini-4-hydrogen", ":streamGenerateContent", "timeout", 1},
 		{service.PlatformGemini, "gemini-4-hydrogen", ":streamGenerateContent", "no_terminal", 56},
 		{service.PlatformGemini, "gemini-4-hydrogen", ":streamGenerateContent", "content_policy", 1},
 		{service.PlatformGemini, "gemini-4-hydrogen", ":streamGenerateContent", "prompt_blocked", 1},
@@ -216,11 +218,16 @@ func testCompatResponsesRecoveryOverHTTP(t *testing.T, wave *recoveryReplayWave)
 			}
 			cfg := &config.Config{RunMode: config.RunModeSimple, Security: config.SecurityConfig{URLAllowlist: config.URLAllowlistConfig{AllowInsecureHTTP: true}}}
 			cfg.Gateway.ResponsesTextRecoveryEnabled = true
+			if tc.candidateFault == "timeout" {
+				cfg.Gateway.ResponsesTextRecoveryFirstTextTimeoutSeconds = 1
+				cfg.Gateway.ResponsesTextRecoveryIdleTimeoutSeconds = 1
+			}
 			groups := &groupMapRepo{fakeGroupRepo: &fakeGroupRepo{}, groups: map[int64]*service.Group{groupID: group}}
 			snapshot := service.NewSchedulerSnapshotService(&responsesRecoverySchedulerCache{&groupScopedSchedulerCache{fakeSchedulerCache: &fakeSchedulerCache{accounts: accounts}}}, nil, nil, nil, nil)
 			clientSawPrefix := make(chan struct{})
 			var prefixCount atomic.Int32
 			var accountCalls [3]atomic.Int32
+			var closedStalls atomic.Int32
 			var unblock sync.Once
 			allowFault := func() { unblock.Do(func() { close(clientSawPrefix) }) }
 			frame := func(kind string, data gin.H) string {
@@ -239,6 +246,9 @@ func testCompatResponsesRecoveryOverHTTP(t *testing.T, wave *recoveryReplayWave)
 			upstream := &geminiResponsesHandlerUpstreamStub{byAccount: func(accountID int64, req *http.Request, body []byte) *http.Response {
 				call := int(accountID - 101)
 				attempt := accountCalls[call].Add(1)
+				if tc.candidateFault == "timeout" && call > 0 && closedStalls.Load() != int32(call) {
+					return &http.Response{StatusCode: 400, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(`{"error":{"message":"previous attempt not closed"}}`))}
+				}
 				nextRound := tc.candidateFault == "next_round"
 				if nextRound && call != 0 {
 					return &http.Response{StatusCode: 502, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(`{"error":{"message":"test transient fault"}}`))}
@@ -258,6 +268,26 @@ func testCompatResponsesRecoveryOverHTTP(t *testing.T, wave *recoveryReplayWave)
 					return &http.Response{StatusCode: 400, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(`{"error":{"message":"invalid fixture request"}}`))}
 				}
 				id := fmt.Sprintf("msg_fixture_%d", call)
+				if tc.candidateFault == "timeout" && call < 2 {
+					text := prefix
+					if call == 1 {
+						text = " "
+					}
+					initial, late := geminiFrame(text, ""), geminiFrame("迟到内容不可见", "STOP")
+					if tc.platform == service.PlatformAnthropic {
+						initial = frame("message_start", gin.H{"message": gin.H{"id": id, "type": "message", "role": "assistant", "model": tc.model, "content": []any{}}}) +
+							frame("content_block_start", gin.H{"index": 0, "content_block": gin.H{"type": "text", "text": ""}}) +
+							frame("content_block_delta", gin.H{"index": 0, "delta": gin.H{"type": "text_delta", "text": text}})
+						late = frame("content_block_delta", gin.H{"index": 0, "delta": gin.H{"type": "text_delta", "text": "迟到内容不可见"}})
+					}
+					return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"text/event-stream"}}, Body: &recoveryStalledBody{
+						Reader: strings.NewReader(initial + ": heartbeat\n\n"), ctx: req.Context(), late: late, onClose: func() {
+							if req.Context().Err() != nil {
+								closedStalls.Add(1)
+							}
+						},
+					}}
+				}
 				p, w := io.Pipe()
 				go func() {
 					defer w.Close()

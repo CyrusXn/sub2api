@@ -5,10 +5,28 @@ import (
 	"errors"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/gin-gonic/gin"
 )
 
 const responsesRecoveryMaxRounds = 3 // 首轮遍历 + 两轮补试，不限制每轮能尝试几个账号。
+
+func beginResponsesRecoveryAttempt(recovery *service.ResponsesTextRecovery, c *gin.Context, ctx context.Context, cfg *config.Config, account *service.Account) (context.Context, func(error) error) {
+	if recovery != nil && cfg != nil {
+		switch account.Platform {
+		case service.PlatformOpenAI, service.PlatformGrok, service.PlatformAnthropic, service.PlatformGemini:
+			return recovery.BeginAttempt(c, ctx, account, time.Duration(cfg.Gateway.ResponsesTextRecoveryFirstTextTimeoutSeconds)*time.Second,
+				time.Duration(cfg.Gateway.ResponsesTextRecoveryIdleTimeoutSeconds)*time.Second)
+		}
+	}
+	return ctx, func(err error) error { return err }
+}
+
+func isResponsesRecoveryTimeout(err error) bool {
+	var failure *service.UpstreamFailoverError
+	return errors.As(err, &failure) && service.IsResponsesRecoveryTimeout(failure)
+}
 
 type responsesRecoveryRounds struct {
 	retries       int

@@ -147,8 +147,8 @@ func (s *GatewayService) ForwardAsResponses(
 	var resp *http.Response
 	for retriedRotatedToken := false; ; {
 		upstreamCtx, releaseUpstreamCtx := detachStreamUpstreamContext(ctx, reqStream)
-		if ResponsesTextRecoveryActive(c) {
-			upstreamCtx, releaseUpstreamCtx = ctx, func() {}
+		if reqStream {
+			upstreamCtx, releaseUpstreamCtx = responsesRecoveryUpstreamContext(ctx, c)
 		}
 		upstreamReq, forwardedBody, err = s.buildUpstreamRequest(upstreamCtx, c, account, anthropicBody, token, tokenType, mappedModel, reqStream, shouldMimicClaudeCode)
 		releaseUpstreamCtx()
@@ -881,7 +881,7 @@ func (s *GatewayService) handleResponsesStreamingResponse(
 			}
 			processEvent(&event)
 		}
-		if stream.upstreamErrType != "" {
+		if stream.upstreamErrType != "" || (sawMessageStop && responsesRecoveryAttemptActive(c)) {
 			break
 		}
 	}

@@ -117,6 +117,9 @@ func (s *OpenAIGatewayService) forwardResponsesViaNativeAnthropic(
 	}
 
 	upstreamCtx, releaseUpstreamCtx := detachStreamUpstreamContext(ctx, reqStream)
+	if reqStream {
+		upstreamCtx, releaseUpstreamCtx = responsesRecoveryUpstreamContext(ctx, c)
+	}
 	upstreamReq, forwardedBody, err := s.buildNativeAnthropicUpstreamRequest(upstreamCtx, c, account, anthropicBody, apiKey, targetURL, body)
 	releaseUpstreamCtx()
 	if err != nil {
@@ -493,6 +496,10 @@ func (s *OpenAIGatewayService) handleResponsesStreamingFromNativeAnthropic(
 		}
 
 		processAnthropicEvent(&event)
+		if event.Type == "message_stop" && responsesRecoveryAttemptActive(c) {
+			// 正常终止后不等待供应商关闭 TCP，否则尾部可能无限挂住。
+			break
+		}
 	}
 
 	if failure := streamStatus.failure(); failure != nil {

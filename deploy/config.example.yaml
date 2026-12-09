@@ -267,6 +267,9 @@ gateway:
   openai_high_effort_first_output_timeout_seconds: 0
   # HTTP Responses 纯文本断流续接。默认关闭，仅用于隔离环境验收。
   responses_text_recovery_enabled: false
+  # HTTP Responses 文本恢复的单账号首字/正文停滞超时；每次尝试超时后先关闭旧上游再切号。
+  responses_text_recovery_first_text_timeout_seconds: 120
+  responses_text_recovery_idle_timeout_seconds: 180
   # Max request body size in bytes (default: 256MB)
   # 请求体最大字节数（默认 256MB）
   max_body_size: 268435456

@@ -1064,7 +1064,14 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 					return nil, buildErr
 				}
 			}
-			res, forwardErr := h.gatewayService.Forward(forwardCtx, c, account, attemptBody)
+			res, forwardErr := func() (_ *service.OpenAIForwardResult, err error) {
+				attemptCtx, finishAttempt := beginResponsesRecoveryAttempt(textRecovery, c, forwardCtx, h.cfg, account)
+				defer func() { err = finishAttempt(err) }()
+				return h.gatewayService.Forward(attemptCtx, c, account, attemptBody)
+			}()
+			if isResponsesRecoveryTimeout(forwardErr) {
+				return nil, forwardErr
+			}
 			if textRecovery.Active() && forwardErr == nil {
 				if forwardCtx.Err() != nil {
 					return nil, forwardCtx.Err()

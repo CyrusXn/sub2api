@@ -50,6 +50,37 @@ func TestTextStreamPlaceholderWaitsThreeSeconds(t *testing.T) {
 	require.Nil(t, TextStreamFirstPacketMs(c), "2 秒时只能发心跳，不能提前发占位")
 }
 
+func TestTextStreamResponsesRecoveryRenewsOnlyOnRealText(t *testing.T) {
+	c, rec := newPassthroughKeepaliveTestContext(t)
+	recovery := EnableResponsesTextRecovery(c, []byte(`{"stream":true,"store":false,"input":"test"}`))
+	require.NotNil(t, recovery)
+	ctx, finish := recovery.BeginAttempt(c, context.Background(), &Account{ID: 1, Platform: PlatformOpenAI}, time.Minute, 2*time.Minute)
+	defer func() { require.NoError(t, finish(nil)) }()
+	a := recovery.attempt
+	deadline := func() time.Time {
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		return a.deadline
+	}
+	write := func(frame string) {
+		_, err := io.WriteString(c.Writer, frame)
+		require.NoError(t, err)
+		c.Writer.Flush()
+	}
+	c.Header("Content-Type", "text/event-stream")
+	first := deadline()
+	blankAndPing := `data: {"type":"response.output_text.delta","delta":" \t"}` + "\n\n: keepalive\n\n"
+	write(blankAndPing)
+	require.Equal(t, first, deadline())
+	write(openAITextSuccessDelta)
+	idle := deadline()
+	require.True(t, idle.After(first))
+	write(blankAndPing)
+	require.Equal(t, idle, deadline())
+	require.Contains(t, rec.Body.String(), `"delta":"OK"`)
+	require.NoError(t, ctx.Err())
+}
+
 func TestChatPlaceholderIsVisibleDataAndKeepsFailover(t *testing.T) {
 	for _, headerWait := range []bool{false, true} {
 		c, rec := newPassthroughKeepaliveTestContext(t)

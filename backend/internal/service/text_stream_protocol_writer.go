@@ -55,6 +55,9 @@ func (w *textStreamProtocolWriter) Write(p []byte) (int, error) {
 	if w.err != nil {
 		return 0, w.err
 	}
+	if !w.allowAttemptFrame(false, false) {
+		return len(p), nil // 上游取消后转换器仍可能写出缓冲帧或错误。
+	}
 	if w.recovery.Active() && !strings.Contains(w.Header().Get("Content-Type"), "text/event-stream") {
 		return len(p), nil // 候选 JSON 错误不能混进已经开始的 SSE。
 	}
@@ -79,10 +82,33 @@ func (w *textStreamProtocolWriter) Write(p []byte) (int, error) {
 
 func (w *textStreamProtocolWriter) WriteString(s string) (int, error) { return w.Write([]byte(s)) }
 
+func (w *textStreamProtocolWriter) WriteHeader(code int) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.allowAttemptFrame(false, false) {
+		w.ResponseWriter.WriteHeader(code)
+	}
+}
+
+func (w *textStreamProtocolWriter) WriteHeaderNow() {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.allowAttemptFrame(false, false) {
+		w.ResponseWriter.WriteHeaderNow()
+	}
+}
+
+func (w *textStreamProtocolWriter) allowAttemptFrame(text, terminal bool) bool {
+	return w.recovery == nil || w.recovery.attempt.allowFrame(text, terminal)
+}
+
 func (w *textStreamProtocolWriter) Flush() {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if w.err != nil {
+		return
+	}
+	if !w.allowAttemptFrame(false, false) {
 		return
 	}
 	if !strings.Contains(w.ResponseWriter.Header().Get("Content-Type"), "text/event-stream") && w.Status() >= 400 {
@@ -98,15 +124,25 @@ func (w *textStreamProtocolWriter) Flush() {
 		}
 		frame := w.pending[:end+2]
 		w.pending = w.pending[end+2:]
+		event, payload := parseTextStreamSSEFrame(frame)
+		kind := firstNonEmpty(gjson.Get(payload, "type").String(), event)
+		terminal := kind == "message_stop" || kind == "response.completed" || kind == "response.done" || kind == "response.incomplete" || kind == "response.failed" || kind == "error" || strings.TrimSpace(payload) == "[DONE]"
+		if w.recovery != nil && w.recovery.attempt != nil {
+			text := kind == "response.output_text.delta" && strings.TrimSpace(gjson.Get(payload, "delta").String()) != ""
+			// 裸 [DONE]、错误和部件结束都不是完整的成功终态。
+			completed := (kind == "response.completed" || kind == "response.done") && gjson.Get(payload, "response.status").String() == "completed"
+			if !w.allowAttemptFrame(text, completed) {
+				return
+			}
+		}
 		if w.recovery.Active() {
 			// 等待备用账号时仍要维持下游连接；只放行不携带上游数据的保活注释。
 			if frame == ": keepalive\n\n" || frame == ":\n\n" {
 				w.write(frame)
 				continue
 			}
-			event, payload := parseTextStreamSSEFrame(frame)
 			if payload != "" {
-				w.recovery.observe(firstNonEmpty(gjson.Get(payload, "type").String(), event), payload)
+				w.recovery.observe(kind, payload)
 			}
 			continue
 		}
@@ -114,14 +150,9 @@ func (w *textStreamProtocolWriter) Flush() {
 			w.emitPlaceholder()
 			continue
 		}
-		event, payload := parseTextStreamSSEFrame(frame)
 		if payload == "" {
 			w.write(frame)
 			continue
-		}
-		kind := gjson.Get(payload, "type").String()
-		if kind == "" {
-			kind = event
 		}
 		if !w.real && (kind == "message_start" || kind == "response.created") {
 			w.metadata = nil
@@ -135,7 +166,6 @@ func (w *textStreamProtocolWriter) Flush() {
 			}
 		}
 		semantic := textStreamProtocolSemantic(payload, kind)
-		terminal := kind == "message_stop" || kind == "response.completed" || kind == "response.done" || kind == "response.incomplete" || kind == "response.failed" || kind == "error" || strings.TrimSpace(payload) == "[DONE]"
 		if !w.real && !semantic && !terminal {
 			w.metadata = append(w.metadata, frame)
 			w.metadataBytes += len(frame)
