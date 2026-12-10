@@ -70,16 +70,15 @@ describe('游客客服', () => {
     } finally { wrapper.unmount() }
   })
 
-  it('点击快捷问题只填入草稿，由访客确认发送', async () => {
+  it('点击快捷问题立即发送，不覆盖草稿', async () => {
     const wrapper = mountSupport()
     try {
       await wrapper.get('button').trigger('click')
       await flushPromises()
+      await wrapper.get('textarea').setValue('保留草稿')
       await wrapper.get('[data-quick-question="gpt"]').trigger('click')
-      expect(wrapper.get('textarea').element.value).toBe('support.quickQuestions.gpt')
-      expect(visitorSupport.send).not.toHaveBeenCalled()
-      await wrapper.get('form').trigger('submit')
       await flushPromises()
+      expect(wrapper.get('textarea').element.value).toBe('保留草稿')
       expect(visitorSupport.send).toHaveBeenCalledWith('visitor-test-session', 'support.quickQuestions.gpt', true)
     } finally { wrapper.unmount() }
   })

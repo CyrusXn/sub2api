@@ -52,13 +52,19 @@ export const useAdminSettingsStore = defineStore('adminSettings', () => {
   const opsQueryModeDefault = ref(readCachedString('ops_query_mode_default_cached', 'auto'))
   const paymentEnabled = ref(readCachedBool('payment_enabled_cached', false))
   const sidebarVisibility = ref<SidebarVisibilityRules>({})
+  const sidebarVisibilityLoaded = ref(false)
   const customMenuItems = ref<CustomMenuItem[]>([])
   const adminQuickActions = ref(defaultAdminQuickActions())
 
-  async function fetch(force = false): Promise<void> {
-    if (loaded.value && !force) return
-    if (loading.value) return
+  let pending: Promise<void> | undefined
+  function fetch(force = false): Promise<void> {
+    if (pending) return pending
+    if (loaded.value && !force) return Promise.resolve()
+    pending = load().finally(() => { pending = undefined })
+    return pending
+  }
 
+  async function load(): Promise<void> {
     loading.value = true
     try {
       const [settings, paymentConfigResp] = await Promise.all([
@@ -76,6 +82,7 @@ export const useAdminSettingsStore = defineStore('adminSettings', () => {
 
       adminQuickActions.value = normalizeAdminQuickActions(settings.admin_quick_actions)
       sidebarVisibility.value = settings.sidebar_admin_visibility ?? {}
+      sidebarVisibilityLoaded.value = true
       customMenuItems.value = Array.isArray(settings.custom_menu_items) ? settings.custom_menu_items : []
 
       paymentEnabled.value = paymentConfigResp?.data?.enabled ?? paymentEnabled.value
@@ -147,6 +154,7 @@ export const useAdminSettingsStore = defineStore('adminSettings', () => {
     opsQueryModeDefault,
     paymentEnabled,
     sidebarVisibility,
+    sidebarVisibilityLoaded,
     customMenuItems,
     adminQuickActions,
     fetch,

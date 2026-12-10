@@ -42,6 +42,7 @@ type AnnouncementTargeting struct {
 	AnyOf []AnnouncementConditionGroup `json:"any_of,omitempty"`
 	// 首页访客只能看到显式公开且没有定向条件的公告。
 	PublicOnHome bool `json:"public_on_home,omitempty"`
+	AdminOnly    bool `json:"admin_only,omitempty"`
 }
 
 type AnnouncementConditionGroup struct {
@@ -66,6 +67,13 @@ type AnnouncementCondition struct {
 }
 
 func (t AnnouncementTargeting) Matches(balance float64, activeSubscriptionGroupIDs map[int64]struct{}) bool {
+	return t.MatchesUser(false, balance, activeSubscriptionGroupIDs)
+}
+
+func (t AnnouncementTargeting) MatchesUser(admin bool, balance float64, activeSubscriptionGroupIDs map[int64]struct{}) bool {
+	if t.AdminOnly {
+		return admin
+	}
 	// 空规则：展示给所有用户
 	if len(t.AnyOf) == 0 {
 		return true
@@ -133,7 +141,15 @@ func (c AnnouncementCondition) Matches(balance float64, activeSubscriptionGroupI
 
 func (t AnnouncementTargeting) NormalizeAndValidate() (AnnouncementTargeting, error) {
 	normalized := AnnouncementTargeting{
-		AnyOf: make([]AnnouncementConditionGroup, 0, len(t.AnyOf)), PublicOnHome: t.PublicOnHome,
+		AnyOf: make([]AnnouncementConditionGroup, 0, len(t.AnyOf)), PublicOnHome: t.PublicOnHome, AdminOnly: t.AdminOnly,
+	}
+	if t.AdminOnly {
+		if t.PublicOnHome {
+			return AnnouncementTargeting{}, ErrAnnouncementInvalidTarget
+		}
+		// 旧版本不识别 admin_only；保留一个永远不匹配的条件组，防止回滚后广播。
+		normalized.AnyOf = []AnnouncementConditionGroup{{}}
+		return normalized, nil
 	}
 
 	// 允许空 targeting（展示给所有用户）

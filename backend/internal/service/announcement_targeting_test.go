@@ -64,3 +64,14 @@ func TestAnnouncementTargeting_Matches_AndOrSemantics(t *testing.T) {
 	require.False(t, targeting.Matches(99.9, map[int64]struct{}{10: {}}))
 	require.True(t, targeting.Matches(100, map[int64]struct{}{10: {}}))
 }
+func TestAnnouncementAdminOnlyAudience(t *testing.T) {
+	targeting := AnnouncementTargeting{AdminOnly: true}
+	normalized, err := targeting.NormalizeAndValidate()
+	require.NoError(t, err)
+	require.False(t, normalized.Matches(100, nil))
+	require.False(t, normalized.MatchesUser(false, 100, nil))
+	require.True(t, normalized.MatchesUser(true, 100, nil))
+	targeting.PublicOnHome = true
+	_, err = targeting.NormalizeAndValidate()
+	require.Error(t, err)
+}

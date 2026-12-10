@@ -23,7 +23,7 @@ const openAITextSuccessDelta = "data: {\"type\":\"response.output_text.delta\",\
 type ccTextTimingHeaderUpstream struct{ httpUpstreamRecorder }
 
 func (u *ccTextTimingHeaderUpstream) Do(req *http.Request, proxyURL string, accountID int64, concurrency int) (*http.Response, error) {
-	time.Sleep(TextStreamPlaceholderDelay + 150*time.Millisecond)
+	time.Sleep(TextStreamPlaceholderMaxDelay + 150*time.Millisecond)
 	return u.httpUpstreamRecorder.Do(req, proxyURL, accountID, concurrency)
 }
 
@@ -42,12 +42,25 @@ func TestTextStreamEligibilityExcludesExplicitMultimodalOutput(t *testing.T) {
 	}
 }
 
-func TestTextStreamPlaceholderWaitsThreeSeconds(t *testing.T) {
+func TestTextStreamPlaceholderWaitsForSelectedDelay(t *testing.T) {
 	c, _ := newPassthroughKeepaliveTestContext(t)
-	ensureTextStreamTiming(c, time.Now().Add(-2*time.Second))
+	ensureTextStreamTiming(c, time.Now().Add(-2*time.Second)).placeholderDelay = 3 * time.Second
 	k := &openAICompactSSEKeepalive{writer: c.Writer, stop: make(chan struct{}), timing: textStreamTimingFromContext(c)}
 	require.True(t, k.beat())
 	require.Nil(t, TextStreamFirstPacketMs(c), "2 秒时只能发心跳，不能提前发占位")
+}
+
+func TestTextStreamPlaceholderSampleSticksToRequest(t *testing.T) {
+	delays := map[time.Duration]struct{}{}
+	for range 30 {
+		c, _ := newPassthroughKeepaliveTestContext(t)
+		state := ensureTextStreamTiming(c, time.Now())
+		require.GreaterOrEqual(t, state.placeholderDelay, time.Duration(0))
+		require.LessOrEqual(t, state.placeholderDelay, TextStreamPlaceholderMaxDelay)
+		delays[state.placeholderDelay] = struct{}{}
+		require.Same(t, state, ensureTextStreamTiming(c, time.Now()))
+	}
+	require.Greater(t, len(delays), 1)
 }
 
 func TestTextStreamResponsesRecoveryRenewsOnlyOnRealText(t *testing.T) {
@@ -86,7 +99,7 @@ func TestChatPlaceholderIsVisibleDataAndKeepsFailover(t *testing.T) {
 		c, rec := newPassthroughKeepaliveTestContext(t)
 		c.Request = httptest.NewRequest("POST", "/v1/chat/completions", nil)
 		SetTextStreamRequestStart(c, time.Now().Add(-2350*time.Millisecond), "gpt-6-luna")
-		ensureTextStreamTiming(c, time.Now().Add(-TextStreamPlaceholderDelay-time.Second))
+		ensureTextStreamTiming(c, time.Now().Add(-TextStreamPlaceholderMaxDelay-time.Second))
 		if headerWait {
 			k := &openAICompactSSEKeepalive{writer: c.Writer, stop: make(chan struct{}), timing: textStreamTimingFromContext(c)}
 			require.True(t, k.beat())
@@ -204,7 +217,7 @@ func TestTextStreamSlowResponsesHasPacketBeforeRealOutput(t *testing.T) {
 	defer pr.Close()
 	go func() {
 		defer pw.Close()
-		time.Sleep(TextStreamPlaceholderDelay + 200*time.Millisecond)
+		time.Sleep(TextStreamPlaceholderMaxDelay + 200*time.Millisecond)
 		_, _ = io.WriteString(pw, "data: {\"type\":\"response.output_text.delta\",\"delta\":\"hello\"}\n\n"+
 			"data: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\",\"output\":[{\"type\":\"message\",\"content\":[{\"type\":\"output_text\",\"text\":\"hello\"}]}],\"usage\":{\"input_tokens\":1,\"output_tokens\":1}}}\n\n")
 	}()
@@ -213,7 +226,7 @@ func TestTextStreamSlowResponsesHasPacketBeforeRealOutput(t *testing.T) {
 		&Account{ID: 1, Platform: PlatformOpenAI, Type: AccountTypeAPIKey}, started, "gpt-6-luna", "gpt-6-luna")
 	require.NoError(t, err)
 	require.NotNil(t, result.firstTokenMs)
-	require.GreaterOrEqual(t, *result.firstTokenMs, int(TextStreamPlaceholderDelay.Milliseconds()))
+	require.GreaterOrEqual(t, *result.firstTokenMs, int(TextStreamPlaceholderMaxDelay.Milliseconds()))
 	require.NotNil(t, TextStreamFirstPacketMs(c))
 	require.Less(t, *TextStreamFirstPacketMs(c), *result.firstTokenMs)
 	require.Equal(t, 1, strings.Count(rec.Body.String(), `"delta":" "`))
@@ -258,11 +271,12 @@ func TestTextStreamHTTPDeliveryAcrossProtocols(t *testing.T) {
 				err           error
 			}
 			finished := make(chan outcome, 1)
+			continueUpstream := make(chan struct{})
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 				c, _ := gin.CreateTestContext(w)
 				c.Request = req
 				started := time.Now()
-				ensureTextStreamTiming(c, started)
+				ensureTextStreamTiming(c, started).placeholderDelay = 50 * time.Millisecond
 				reader, writer := io.Pipe()
 				defer reader.Close()
 				go func() {
@@ -272,7 +286,11 @@ func TestTextStreamHTTPDeliveryAcrossProtocols(t *testing.T) {
 					} else {
 						_, _ = io.WriteString(writer, "event: response.created\ndata: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_test\",\"model\":\"gpt-6-luna\"}}\n\n")
 					}
-					time.Sleep(TextStreamPlaceholderDelay + 200*time.Millisecond)
+					select {
+					case <-continueUpstream:
+					case <-req.Context().Done():
+						return
+					}
 					if protocol == "raw_chat" {
 						_, _ = io.WriteString(writer, "data: {\"id\":\"chat_test\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"hello\"}}]}\n\ndata: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n")
 					} else {
@@ -322,15 +340,23 @@ func TestTextStreamHTTPDeliveryAcrossProtocols(t *testing.T) {
 			require.NoError(t, err)
 			defer resp.Body.Close()
 			reader := bufio.NewReader(resp.Body)
-			firstLine, err := reader.ReadString('\n')
-			require.NoError(t, err)
-			if path == "/v1/chat/completions" {
-				require.True(t, strings.HasPrefix(firstLine, "data: "))
-				require.Equal(t, " ", gjson.Get(strings.TrimPrefix(firstLine, "data: "), "choices.0.delta.content").String())
-			} else {
-				require.Equal(t, "event: response.created\n", firstLine)
+			for {
+				line, err := reader.ReadString('\n')
+				require.NoError(t, err)
+				if !strings.HasPrefix(line, "data: ") {
+					continue
+				}
+				payload := strings.TrimPrefix(line, "data: ")
+				if gjson.Get(payload, "choices.0.delta.content").String() == " " ||
+					(gjson.Get(payload, "type").String() == "response.output_text.delta" && gjson.Get(payload, "delta").String() == " ") {
+					break
+				}
+				require.NotContains(t, payload, "hello", "占位必须先于真实正文交付")
 			}
-			require.Less(t, time.Since(started), TextStreamPlaceholderDelay+200*time.Millisecond, "占位应在正文之前通过真实HTTP交付")
+			require.GreaterOrEqual(t, time.Since(started), 50*time.Millisecond)
+			// 保证两次到达的毫秒读数可区分，不依赖操作系统调度粒度。
+			time.Sleep(10 * time.Millisecond)
+			close(continueUpstream)
 			body, err := io.ReadAll(reader)
 			require.NoError(t, err)
 			require.Contains(t, string(body), "hello")
@@ -339,7 +365,7 @@ func TestTextStreamHTTPDeliveryAcrossProtocols(t *testing.T) {
 			require.NotNil(t, result.packet)
 			require.NotNil(t, result.token)
 			require.Less(t, *result.packet, *result.token)
-			require.GreaterOrEqual(t, *result.token, int(TextStreamPlaceholderDelay.Milliseconds()))
+			require.GreaterOrEqual(t, *result.packet, 50)
 		})
 	}
 }

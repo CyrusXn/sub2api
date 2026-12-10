@@ -3,6 +3,7 @@ package service
 import (
 	"encoding/json"
 	"io"
+	"math/rand/v2"
 	"net/http"
 	"strings"
 	"sync"
@@ -14,8 +15,9 @@ import (
 	"github.com/tidwall/gjson"
 )
 
-// TextStreamPlaceholderDelay 只控制等待占位，不参与上游超时、健康或计费。
+// 普通 SSE 心跳保持原周期；每个文本请求单独抽取一次占位延迟。
 const TextStreamPlaceholderDelay = 3 * time.Second
+const TextStreamPlaceholderMaxDelay = 8 * time.Second
 
 const textStreamTimingKey = "text_stream_timing"
 const textStreamTimingDisabledKey = "text_stream_timing_disabled"
@@ -27,6 +29,7 @@ type textStreamTiming struct {
 	mu                 sync.Mutex
 	started            time.Time
 	generationStarted  time.Time
+	placeholderDelay   time.Duration
 	placeholderFrame   string
 	chatPlaceholderID  string
 	placeholderEnabled bool
@@ -75,7 +78,7 @@ func ensureTextStreamTiming(c *gin.Context, started time.Time) *textStreamTiming
 	if state := textStreamTimingFromContext(c); state != nil {
 		return state
 	}
-	state := &textStreamTiming{started: started, generationStarted: started, placeholderFrame: ": \n\n", placeholderEnabled: true}
+	state := &textStreamTiming{started: started, generationStarted: started, placeholderDelay: time.Duration(rand.Int64N(int64(TextStreamPlaceholderMaxDelay) + 1)), placeholderFrame: ": \n\n", placeholderEnabled: true}
 	if value, ok := c.Get(textStreamPlaceholderEnabledKey); ok {
 		if enabled, valid := value.(bool); valid {
 			state.placeholderEnabled = enabled
@@ -211,7 +214,7 @@ func textStreamPlaceholderTimer(c *gin.Context) (*time.Timer, <-chan time.Time) 
 	if state == nil || !state.placeholderEnabled {
 		return nil, nil
 	}
-	remaining := time.Until(state.generationStarted.Add(TextStreamPlaceholderDelay))
+	remaining := time.Until(state.generationStarted.Add(state.placeholderDelay))
 	if remaining <= 0 {
 		remaining = time.Nanosecond
 	}

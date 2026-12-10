@@ -14,6 +14,8 @@ export interface PublicGroupMonitorCard {
   provider: string
   model: string
   health: GroupMonitorPoint | null
+  latest_traffic?: GroupMonitorPoint | null
+  last_signal?: GroupMonitorPoint | null
   timeline: GroupMonitorPoint[]
   quiz?: GroupMonitorPoint[]
 }

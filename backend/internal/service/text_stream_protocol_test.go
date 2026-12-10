@@ -58,7 +58,7 @@ func TestSpeedFenjueClaudeConversionsPlaceholderThenError(t *testing.T) {
 			rec := httptest.NewRecorder()
 			c, _ := gin.CreateTestContext(rec)
 			c.Request = httptest.NewRequest("POST", path, nil)
-			started := time.Now().Add(-TextStreamPlaceholderDelay - time.Second)
+			started := time.Now().Add(-TextStreamPlaceholderMaxDelay - time.Second)
 			SetTextStreamRequestStart(c, started, "claude-test")
 			ensureTextStreamTimingForRequest(c, started)
 			pr, pw := io.Pipe()
@@ -198,7 +198,7 @@ func TestSpeedFenjueGeminiPlaceholderThenError(t *testing.T) {
 				path = "/v1beta/models/gemini-test:streamGenerateContent?alt=sse"
 			}
 			c.Request = httptest.NewRequest("POST", path, nil)
-			started := time.Now().Add(-TextStreamPlaceholderDelay - time.Second)
+			started := time.Now().Add(-TextStreamPlaceholderMaxDelay - time.Second)
 			SetTextStreamRequestStart(c, started, "gemini-test")
 			ensureTextStreamTimingForRequest(c, started)
 			pr, pw := io.Pipe()

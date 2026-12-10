@@ -41,6 +41,8 @@ type store interface {
 
 type Handler struct {
 	store         store
+	media         sqlStore
+	quickReplies  sqlStore
 	ai            *assistant
 	aiConfigStore assistantConfigStore
 	encryptor     assistantEncryptor
@@ -50,7 +52,7 @@ type Handler struct {
 
 func NewHandler(db *sql.DB, encryptor service.SecretEncryptor, cfg *config.Config) *Handler {
 	s := sqlStore{db}
-	return &Handler{store: s, ai: assistantFromEnv(), aiConfigStore: s, encryptor: encryptor, aiAllowlist: urlvalidator.ValidationOptions{
+	return &Handler{store: s, media: s, quickReplies: s, ai: assistantFromEnv(), aiConfigStore: s, encryptor: encryptor, aiAllowlist: urlvalidator.ValidationOptions{
 		RequireAllowlist: cfg.Security.URLAllowlist.Enabled,
 		AllowedHosts:     cfg.Security.URLAllowlist.UpstreamHosts,
 	}}
@@ -227,37 +229,45 @@ func (h *Handler) Send(allowAI func(context.Context) bool) gin.HandlerFunc {
 			return
 		}
 		ctx := c.Request.Context()
-		localAnswer, knownQuestion := quickKnowledgeAnswer(body, nil)
-		var ai *assistant
-		if !knownQuestion {
-			ai = h.currentAssistant(ctx)
-		}
-		consented := req.AllowAI && ai != nil && !knownQuestion
-		conv, id, err := h.store.write(ctx, key, change{role: "visitor", body: body, aiAllowed: consented})
+		// 先提交消息；只为助手会话检索资料，人工消息永远不会进入模型上下文。
+		conv, id, err := h.store.write(ctx, key, change{role: "visitor", body: body, aiAllowed: req.AllowAI})
 		if err != nil {
 			respondVisitorError(c, err)
 			return
 		}
 		if conv.Mode == modeAssistant {
-			answer := helpReply
-			if knownQuestion {
-				if h.publicGroups != nil && needsGroupRecommendation(body) {
-					if groups, err := h.publicGroups(ctx); err == nil {
-						localAnswer = recommendGroup(body, groups, isPublicTextModel)
-					}
+			var facts []catalogFact
+			if catalogIntent(body) && !privateOrCaseIntent(body) && h.publicGroups != nil {
+				if groups, err := h.publicGroups(ctx); err == nil {
+					facts = searchCatalog(body, groups)
 				}
-				answer = localAnswer
-			} else if ai == nil {
-				answer = aiNotConfiguredReply
 			}
-			usedAI := false
-			if consented && allowAI(ctx) {
-				if current, err := h.store.detail(ctx, key); err == nil && current.Mode == modeAssistant && current.LatestVisitorID == id {
-					if turns := assistantTurns(current.Messages, id); len(turns) > 0 {
-						answer = ai.reply(ctx, turns)
-						usedAI = answer != helpReply
+			knowledge := knowledgeContext(body, facts)
+			answer, usedAI := unknownKnowledgeReply, false
+			if knowledge != "" {
+				if local, ok := quickKnowledgeAnswer(body, nil); ok && !catalogIntent(body) {
+					answer = local
+				} else if len(facts) == 0 {
+					answer = knowledge
+				}
+				if req.AllowAI {
+					if ai := h.currentAssistant(ctx); ai != nil && allowAI != nil && allowAI(ctx) {
+						if current, err := h.store.detail(ctx, key); err == nil && current.Mode == modeAssistant && current.LatestVisitorID == id {
+							if turns := assistantTurns(current.Messages, id); len(turns) > 0 {
+								generated := ai.reply(ctx, turns, knowledge)
+								if generated != helpReply {
+									answer, usedAI = generated, true
+								} else if len(facts) > 0 {
+									answer = helpReply
+								}
+							}
+						}
+					} else if len(facts) > 0 {
+						answer = helpReply
 					}
 				}
+			} else if !req.AllowAI && !catalogIntent(body) && !privateOrCaseIntent(body) {
+				answer = helpReply
 			}
 			// 不因 AI 写入失败而把已提交的访客消息误报成发送失败。
 			_, _, _ = h.store.write(ctx, key, change{role: "assistant", body: answer, expectedVisitorID: id, aiAllowed: usedAI})

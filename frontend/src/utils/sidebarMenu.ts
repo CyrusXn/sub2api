@@ -30,11 +30,34 @@ export interface SidebarMenuDraft extends SidebarMenuPreference {
   children?: SidebarMenuDraft[]
 }
 
+const sidebarParentByPath: Record<string, string> = {
+  '/admin/channels/pricing': '/admin/channels#group',
+  '/admin/channels/monitor': '/admin/channels#group',
+  '/admin/risk-control': '/admin/security-audit#group',
+  '/admin/prompt-audit': '/admin/security-audit#group',
+  '/admin/affiliates/invites': '/admin/affiliates#group',
+  '/admin/affiliates/rebates': '/admin/affiliates#group',
+  '/admin/affiliates/transfers': '/admin/affiliates#group',
+  '/admin/orders/dashboard': '/admin/orders#group',
+  '/admin/orders': '/admin/orders#group',
+  '/admin/orders/plans': '/admin/orders#group',
+}
+
+function isHidden(mode: SidebarVisibilityMode | undefined, viewer: 'user' | 'admin') {
+  return mode === 'all' || (mode === 'user' && viewer === 'user')
+}
+
+export function isSidebarPageHidden(path: string, rules: SidebarVisibilityRules, viewer: 'user' | 'admin') {
+  if (path === '/admin/settings') return false
+  const parent = sidebarParentByPath[path]
+  return isHidden(rules[path], viewer) || (!!parent && isHidden(rules[parent], viewer))
+}
+
 /** 用户端规则可只隐藏普通用户的入口，也可一并隐藏管理员视图中的同一入口。 */
 export function filterSidebarMenu<T extends SidebarMenuNode>(items: T[], rules: SidebarVisibilityRules, viewer: 'user' | 'admin'): T[] {
   return items.flatMap(item => {
     const mode = rules[sidebarMenuKey(item)]
-    if (item.path !== '/admin/settings' && (mode === 'all' || (mode === 'user' && viewer === 'user'))) return []
+    if (item.path !== '/admin/settings' && isHidden(mode, viewer)) return []
     if (!item.children) return [item]
     const children = filterSidebarMenu(item.children, rules, viewer)
     return item.expandOnly && !children.length ? [] : [{ ...item, children }]

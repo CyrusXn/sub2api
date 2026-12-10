@@ -13,6 +13,7 @@ import { useRoutePrefetch } from '@/composables/useRoutePrefetch'
 import { getSetupStatus } from '@/api/setup'
 import { resolveCompletedSetupRedirectPath } from './setupRedirect'
 import { resolveRouteDocumentTitle } from './title'
+import { isSidebarPageHidden } from '@/utils/sidebarMenu'
 
 /**
  * Route definitions with lazy loading
@@ -921,6 +922,27 @@ router.beforeEach(async (to, _from, next) => {
   // Check if route requires authentication
   const requiresAuth = to.meta.requiresAuth !== false // Default to true
   const requiresAdmin = to.meta.requiresAdmin === true
+  let publicSettingsAttempted = false
+
+  const matched = to.matched[to.matched.length - 1]
+  const canonical = (matched?.aliasOf?.path ?? to.path).replace(/\/+$/, '').toLowerCase()
+  const menuPath = matched?.name === 'CustomPage' ? `/custom/${String(to.params.id)}` : canonical
+  // 公开页面也应用访客规则；认证不足时让后面的登录与角色守卫先处理。
+  if ((requiresAuth ? authStore.isAuthenticated : true) && (!requiresAdmin || authStore.isAdmin) &&
+      !['/home', '/setup', '/login', '/register', '/admin/settings'].includes(menuPath)) {
+    if (!appStore.publicSettingsLoaded) {
+      publicSettingsAttempted = true
+      await appStore.fetchPublicSettings()
+    }
+    const personal = appStore.cachedPublicSettings?.sidebar_personal_visibility ?? {}
+    if (requiresAdmin && !adminSettingsStore.sidebarVisibilityLoaded) await adminSettingsStore.fetch(true)
+    const rules = requiresAdmin ? { ...personal, ...adminSettingsStore.sidebarVisibility } : personal
+    if ((requiresAdmin && !adminSettingsStore.sidebarVisibilityLoaded) ||
+        isSidebarPageHidden(menuPath, rules, authStore.isAdmin ? 'admin' : 'user')) {
+      next({ path: requiresAdmin ? '/admin/settings' : '/home', replace: true })
+      return
+    }
+  }
 
   if (to.path === '/setup') {
     try {
@@ -950,7 +972,7 @@ router.beforeEach(async (to, _from, next) => {
     }
     // Model Plaza:公开路由但受「启用开关 + 可选强制登录」双重控制(后端同口径 fail-closed)
     if (to.path === '/model-plaza') {
-      if (!appStore.publicSettingsLoaded) {
+      if (!appStore.publicSettingsLoaded && !publicSettingsAttempted) {
         try {
           await appStore.fetchPublicSettings()
         } catch (error) {
@@ -1026,7 +1048,7 @@ router.beforeEach(async (to, _from, next) => {
   // 公共设置可能尚未加载（App.vue 的 onMounted 异步拉取晚于首次导航，且纯静态部署
   // 无 __APP_CONFIG__ 注入）。此时 cachedPublicSettings 为空会把 payment/risk_control
   // 误判为“未启用”而错误拦截，故这里先确保设置加载完成。
-  if ((to.meta.requiresPayment || to.meta.requiresRiskControl || to.meta.requiresSubscription) && !appStore.publicSettingsLoaded) {
+  if ((to.meta.requiresPayment || to.meta.requiresRiskControl || to.meta.requiresSubscription) && !appStore.publicSettingsLoaded && !publicSettingsAttempted) {
     try {
       await appStore.fetchPublicSettings()
     } catch (error) {

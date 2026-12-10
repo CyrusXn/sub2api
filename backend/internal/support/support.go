@@ -116,6 +116,7 @@ type message struct {
 	Body      string    `json:"body"`
 	CreatedAt time.Time `json:"created_at"`
 	AIAllowed bool      `json:"-"`
+	HasImage  bool      `json:"has_image,omitempty"`
 }
 
 func (s *conversation) handoff() bool {

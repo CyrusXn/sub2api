@@ -132,8 +132,8 @@ func assistantTurns(messages []message, throughID int64) []turn {
 	return turns
 }
 
-func (a *assistant) reply(ctx context.Context, turns []turn) string {
-	answer, failure := a.requestReply(ctx, turns)
+func (a *assistant) reply(ctx context.Context, turns []turn, knowledge ...string) string {
+	answer, failure := a.requestReply(ctx, turns, knowledge...)
 	if failure != "" {
 		// 只记录分类，不记录访客内容、请求 URL、响应正文或密钥。
 		log.Printf("[support-ai] request failed: %s", failure)
@@ -142,14 +142,18 @@ func (a *assistant) reply(ctx context.Context, turns []turn) string {
 	return answer
 }
 
-func (a *assistant) requestReply(ctx context.Context, turns []turn) (string, string) {
+func (a *assistant) requestReply(ctx context.Context, turns []turn, knowledge ...string) (string, string) {
+	instructions := publicKnowledge
+	if len(knowledge) > 0 && knowledge[0] != "" {
+		instructions += "\n仅根据下列检索结果答复；无法从中核实的事项请建议转人工，严禁填补事实。\n" + knowledge[0]
+	}
 	endpoint := a.endpoint
 	var requestBody any = struct {
 		Model               string `json:"model"`
 		Messages            []turn `json:"messages"`
 		MaxCompletionTokens int    `json:"max_completion_tokens"`
 		ReasoningEffort     string `json:"reasoning_effort,omitempty"`
-	}{Model: a.model, Messages: append([]turn{{"system", publicKnowledge}}, turns...), MaxCompletionTokens: 1024, ReasoningEffort: a.reasoningEffort}
+	}{Model: a.model, Messages: append([]turn{{"system", instructions}}, turns...), MaxCompletionTokens: 2048, ReasoningEffort: a.reasoningEffort}
 	// Terra 在部分上游渠道只支持 Responses；同一请求只走一个协议，避免重试产生重复扣费。
 	useResponses := openai.IsGPT61TerraModelSpelling(a.model)
 	if useResponses {
@@ -168,7 +172,7 @@ func (a *assistant) requestReply(ctx context.Context, turns []turn) (string, str
 			MaxOutputTokens int        `json:"max_output_tokens"`
 			Store           bool       `json:"store"`
 			Reasoning       *reasoning `json:"reasoning,omitempty"`
-		}{Model: a.model, Instructions: publicKnowledge, Input: turns, MaxOutputTokens: 1024, Reasoning: r}
+		}{Model: a.model, Instructions: instructions, Input: turns, MaxOutputTokens: 2048, Reasoning: r}
 	}
 	payload, _ := json.Marshal(requestBody)
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(payload))

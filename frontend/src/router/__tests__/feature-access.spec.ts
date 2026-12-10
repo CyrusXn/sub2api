@@ -27,6 +27,7 @@ const appStore = vi.hoisted(() => ({
     risk_control_enabled?: boolean
     subscription_enabled?: boolean
     custom_menu_items?: []
+    sidebar_personal_visibility?: Record<string, 'user' | 'all'>
   },
   fetchPublicSettings: vi.fn(),
 }))
@@ -51,7 +52,7 @@ vi.mock('@/stores/app', () => ({
 }))
 
 vi.mock('@/stores/adminSettings', () => ({
-  useAdminSettingsStore: () => ({ customMenuItems: [] }),
+  useAdminSettingsStore: () => ({ customMenuItems: [], sidebarVisibilityLoaded: true, sidebarVisibility: { '/admin/security-audit#group': 'all' } }),
 }))
 
 vi.mock('@/stores/adminCompliance', () => ({
@@ -86,7 +87,7 @@ function createDeferred<T>() {
   return { promise, resolve }
 }
 
-function runGuard(meta: Record<string, unknown>, path: string) {
+function runGuard(meta: Record<string, unknown>, path: string, matched: unknown[] = []) {
   if (!routerHarness.guard) {
     throw new Error('router guard was not registered')
   }
@@ -98,6 +99,7 @@ function runGuard(meta: Record<string, unknown>, path: string) {
       fullPath: path,
       name: 'FeatureRoute',
       params: {},
+      matched,
       meta: { requiresAuth: true, ...meta },
     },
     {},
@@ -138,6 +140,30 @@ describe('feature route guard', () => {
     await navigation
     expect(next).toHaveBeenCalledOnce()
     expect(next).toHaveBeenCalledWith()
+  })
+
+  it('blocks a hidden page reached via an alias and a hidden public page for visitors', async () => {
+    appStore.publicSettingsLoaded = true
+    appStore.cachedPublicSettings = { sidebar_personal_visibility: { '/batch-image': 'all', '/channel-status': 'user' } }
+    const alias = runGuard({}, '/docs/batch-image/', [{ aliasOf: { path: '/batch-image' } }])
+    await alias.navigation
+    expect(alias.next).toHaveBeenCalledWith({ path: '/home', replace: true })
+    authStore.isAuthenticated = false
+    const visitor = runGuard({ requiresAuth: false }, '/channel-status')
+    await visitor.navigation
+    expect(visitor.next).toHaveBeenCalledWith({ path: '/home', replace: true })
+  })
+
+  it('blocks a hidden admin child without blocking an unrelated page with a shared prefix', async () => {
+    authStore.isAdmin = true
+    appStore.publicSettingsLoaded = true
+    appStore.cachedPublicSettings = { sidebar_personal_visibility: { '/admin/channels#group': 'all' } }
+    const hidden = runGuard({ requiresAdmin: true }, '/admin/prompt-audit')
+    await hidden.navigation
+    expect(hidden.next).toHaveBeenCalledWith({ path: '/admin/settings', replace: true })
+    const visible = runGuard({ requiresAdmin: true }, '/admin/channels/monitor-config')
+    await visible.navigation
+    expect(visible.next).toHaveBeenCalledWith()
   })
 
   it.each([

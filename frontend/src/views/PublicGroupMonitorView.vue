@@ -46,13 +46,13 @@
               <span class="inline-flex items-center gap-1.5 rounded-full bg-slate-50 px-2 py-1 text-xs font-semibold text-slate-700 dark:bg-dark-800 dark:text-slate-200"><i class="h-2 w-2 rounded-full" :class="tone[card.health?.status || 'unknown']" aria-hidden="true" />{{ statusLabel(card.health?.status || 'unknown') }}</span>
             </div>
             <dl class="my-5 grid grid-cols-2 gap-2">
-              <div><dt class="text-xs text-slate-500 dark:text-slate-400">{{ tr('上游首字', 'Upstream first token') }}</dt><dd class="mt-1 text-2xl font-bold tabular-nums text-slate-950 dark:text-white">{{ card.health?.latency_ms == null ? '—' : `${(card.health.latency_ms / 1000).toFixed(2)} s` }}</dd></div>
-              <div><dt class="text-xs text-slate-500 dark:text-slate-400">{{ tr('最新样本', 'Latest sample') }}</dt><dd class="mt-1 text-sm font-semibold text-slate-700 dark:text-slate-200">{{ card.health ? sourceLabel(card.health) : '—' }}</dd><dd v-if="card.health" class="text-xs text-slate-500 dark:text-slate-400">{{ formatTime(card.health.checked_at) }}</dd></div>
+              <div><dt class="text-xs text-slate-500 dark:text-slate-400">{{ tr('首字', 'First token') }}</dt><dd class="mt-1 text-2xl font-bold tabular-nums text-slate-950 dark:text-white">{{ card.latest_traffic?.latency_ms == null ? '—' : `${(card.latest_traffic.latency_ms / 1000).toFixed(2)} s` }}</dd></div>
+              <div><dt class="text-xs text-slate-500 dark:text-slate-400">{{ tr('真实请求', 'Live traffic') }}</dt><dd class="mt-1 text-sm font-semibold text-slate-700 dark:text-slate-200">{{ card.latest_traffic ? formatTime(card.latest_traffic.checked_at) : '—' }}</dd></div>
             </dl>
             <div class="mt-auto border-t border-slate-100 pt-3 dark:border-dark-700">
-              <div class="flex justify-between gap-2 text-xs font-semibold text-slate-600 dark:text-slate-300"><span>{{ tr('监控记录', 'Health history') }} · {{ displayedRange }}</span><span>{{ card.timeline.length }} {{ tr('个采样点', 'samples') }}</span></div>
+              <div class="flex justify-between gap-2 text-xs font-semibold text-slate-600 dark:text-slate-300"><span>{{ tr('监控记录', 'Health history') }} · {{ displayedRange }}</span></div>
               <div class="mt-2 flex h-7 items-end gap-1" :aria-label="tr('历史采样', 'Sample timeline')">
-                <span v-for="(point, idx) in timelineBars(card.timeline)" :key="idx" class="min-w-0 flex-1 rounded-sm" :class="point ? ['h-full', tone[point.status]] : 'h-1 bg-slate-100 dark:bg-dark-700'" :title="point ? `${formatTime(point.checked_at)} · ${statusLabel(point.status)} · ${sourceLabel(point)}` : tr('无样本', 'No sample')" />
+                <span v-for="({ point, carried }, idx) in timelineBars(card.timeline, card.last_signal)" :key="idx" class="min-w-0 flex-1 rounded-sm" :class="point ? ['h-full', tone[point.status]] : 'h-full bg-slate-100 dark:bg-dark-700'" :title="point ? `${carried ? tr('沿用状态', 'Carried forward') + ' · ' : ''}${formatTime(point.checked_at)} · ${statusLabel(point.status)} · ${sourceLabel(point)}` : tr('等待首测', 'Awaiting first check')" />
               </div>
             </div>
             <div v-if="card.quiz" class="mt-4 rounded-xl border border-sky-100 bg-sky-50/70 px-3 py-2.5 dark:border-sky-900 dark:bg-sky-950/40">
@@ -86,9 +86,9 @@ const ranges: MonitorRange[] = ['3h', '24h', '3d', '7d']
 const rangeMs: Record<MonitorRange, number> = { '3h': 10_800_000, '24h': 86_400_000, '3d': 259_200_000, '7d': 604_800_000 }
 const range = ref<MonitorRange>('3h')
 const displayedRange = ref<MonitorRange>('3h')
-const statuses: GroupHealth[] = ['operational', 'degraded', 'error', 'unknown']
+const statuses: GroupHealth[] = ['operational', 'degraded', 'error']
 const tone: Record<GroupHealth, string> = { operational: 'bg-emerald-500', degraded: 'bg-amber-400', error: 'bg-red-500', unknown: 'bg-slate-300 dark:bg-slate-600' }
-const statusLabel = (status: GroupHealth) => ({ operational: tr('健康 · <10秒', 'Healthy · <10s'), degraded: tr('延迟 · ≥10秒', 'Slow · ≥10s'), error: tr('失败', 'Failed'), unknown: tr('暂无首字数据', 'No first-token data') })[status]
+const statusLabel = (status: GroupHealth) => ({ operational: tr('健康', 'Healthy'), degraded: tr('延迟', 'Slow'), error: tr('错误', 'Error'), unknown: tr('等待检测', 'Awaiting check') })[status]
 const quizLabel = (status: GroupHealth) => status === 'operational' ? tr('正确', 'Correct') : status === 'error' ? tr('未通过', 'Failed') : tr('暂无有效检测', 'Not checked')
 const sourceLabel = (point: GroupMonitorPoint) => point.source === 'traffic' ? tr('真实请求', 'Live traffic') : tr('补充探针', 'Catch-up probe')
 const providerLabel = (provider: string) => ({ openai: 'OpenAI', anthropic: 'Claude', gemini: 'Gemini', deepseek: 'DeepSeek', grok: 'Grok', composite: tr('混合分组', 'Composite') })[provider] ?? provider
@@ -103,17 +103,23 @@ const through = ref(Date.now())
 let request: AbortController | undefined
 let timer: number
 
-function timelineBars(points: GroupMonitorPoint[]) {
+function timelineBars(points: GroupMonitorPoint[], latest?: GroupMonitorPoint | null) {
   const slots: (GroupMonitorPoint | undefined)[] = Array.from({ length: 24 })
   const span = rangeMs[displayedRange.value]
   for (const point of points) {
+    if (point.status === 'unknown') continue
     const elapsed = Date.parse(point.checked_at) - (through.value - span)
     if (elapsed < 0) continue
     const idx = Math.min(23, Math.floor(elapsed / span * 24))
     // 接口按时间倒序，保留每段最新状态。
     slots[idx] ??= point
   }
-  return slots
+  // 空闲时段沿用同一分组时间上下一次实测；尾端尚无后继，沿用最近一次实测。
+  const carry = [...slots].reverse().find(Boolean) ?? latest ?? undefined
+  return slots.map((point, idx) => {
+    if (point) return { point, carried: false }
+    return { point: slots.slice(idx + 1).find(Boolean) ?? carry, carried: true }
+  })
 }
 
 function quizBars(points: GroupMonitorPoint[]) {

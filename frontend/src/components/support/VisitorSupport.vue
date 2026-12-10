@@ -5,12 +5,14 @@ import { useRouter } from 'vue-router'
 import { useAppStore } from '@/stores/app'
 import BaseDialog from '@/components/common/BaseDialog.vue'
 import Icon from '@/components/icons/Icon.vue'
+import SupportImagePicker from './SupportImagePicker.vue'
 import SupportMessages from './SupportMessages.vue'
 import SupportNotificationButton from './SupportNotificationButton.vue'
 import SupportTrialDialog from './SupportTrialDialog.vue'
 import { SupportError, visitorSupport, type SupportDetail } from '@/api/support'
 import { newStaffMessageIDs, notifySupport, readSupportValue, supportEvent, writeSupportValue } from './notifications'
 import { beginTrialIntent, consumeTrialIntent, handleSendEnter } from './interactions'
+import { useSupportImage } from './useSupportImage'
 import { createTrialEligibility, trialEligibilityKey } from './trialEligibility'
 
 const props = defineProps<{ showLauncher: boolean; docUrl?: string; userId?: number }>()
@@ -26,11 +28,10 @@ const parkedHuman = ref(readSupportValue(`${tokenKey}:human`))
 const detail = ref<SupportDetail>()
 const status = ref<Awaited<ReturnType<typeof visitorSupport.status>>>()
 const message = ref('')
-const composer = ref<HTMLTextAreaElement>()
+const { image, imageInvalid, choose, paste, clear: clearImage } = useSupportImage()
 const quickQuestions = ['gpt', 'claude', 'pricing', 'connect', 'trial'] as const
 function useQuickQuestion(key: typeof quickQuestions[number]) {
-  message.value = t(`support.quickQuestions.${key}`)
-  composer.value?.focus()
+  void perform('message', t(`support.quickQuestions.${key}`))
 }
 const error = ref('')
 const busy = ref(false)
@@ -132,18 +133,24 @@ function supportErrorKey(err: unknown) {
   return 'unavailable'
 }
 
-async function perform(action: 'message' | 'general') {
-  if (busy.value || (token.value && !loaded.value) || (action === 'message' && !message.value.trim())) return
+async function perform(action: 'message' | 'general', quickText?: string) {
+  const attachment = action === 'message' && quickText == null && human.value ? image.value : undefined
+  const body = (quickText ?? message.value).trim()
+  if (busy.value || (token.value && !loaded.value) || (action === 'message' && !body && !attachment)) return
   busy.value = true
   revision++
   error.value = ''
   const writingToHuman = human.value
   const previousToken = token.value
-  const body = message.value.trim()
   const allowAI = !writingToHuman && status.value?.ai_enabled === true
-  const write = (current: string) => action === 'message' ? visitorSupport.send(current, body, allowAI) :
+  const write = (current: string) => action === 'message' ? (attachment ? visitorSupport.sendImage(current, attachment, body) : visitorSupport.send(current, body, allowAI)) :
     visitorSupport.handoff(current, 'general', '')
   try {
+    // 人工接待使用新的会话；已存在的 AI 对话停在原处。
+    if (action === 'general' && previousToken && !writingToHuman) {
+      writeSupportValue(`${tokenKey}:ai`, previousToken)
+      restart()
+    }
     let current = await tokenForWrite()
     let value: SupportDetail
     try {
@@ -158,11 +165,17 @@ async function perform(action: 'message' | 'general') {
     if (!mounted || current !== token.value) return
     apply(value)
     loaded.value = true
-    if (action === 'message') message.value = ''
+    if (action === 'message' && quickText == null) { message.value = ''; clearImage() }
   } catch (err) {
-    if (err instanceof SupportError && err.conversationExpired) restart()
-    error.value = supportErrorKey(err)
-  } finally { busy.value = false }
+    if (action === 'general' && previousToken && !writingToHuman) {
+      if (mounted) restoreConversation(previousToken, true)
+      writeSupportValue(`${tokenKey}:ai`, '')
+    } else if (err instanceof SupportError && err.conversationExpired) restart()
+    error.value = attachment && err instanceof SupportError && [400, 409, 413].includes(err.status) ? 'imageFailed' : supportErrorKey(err)
+  } finally {
+    busy.value = false
+    if (mounted && token.value && !loaded.value) void sync()
+  }
 }
 
 function setParked(value: string) {
@@ -171,11 +184,11 @@ function setParked(value: string) {
   writeSupportValue(`${tokenKey}:human`, value)
 }
 
-function restoreConversation(value: string) {
+function restoreConversation(value: string, keepDraft = false) {
   restart()
   token.value = value
   writeSupportValue(tokenKey, value)
-  message.value = ''
+  if (!keepDraft) { message.value = ''; clearImage() }
   if (value) { loaded.value = false; void sync(true) }
 }
 
@@ -209,6 +222,7 @@ async function openTrial() {
 function syncVisible() { if (document.visibilityState === 'visible') { acknowledge(); void sync(true) } }
 function restart() {
   revision++
+  loaded.value = false
   seenInPage = undefined
   token.value = ''; writeSupportValue(tokenKey, ''); detail.value = undefined; error.value = ''; unread.value = false
 }
@@ -262,20 +276,21 @@ onUnmounted(() => {
         <a v-if="docUrl" :href="docUrl" class="support-nav-button bg-indigo-100 text-indigo-900 hover:bg-indigo-200 dark:bg-indigo-900 dark:text-indigo-100 dark:hover:bg-indigo-800" target="_blank" rel="noopener noreferrer">{{ t('home.publicCatalog.manual') }} <Icon name="chevronRight" size="sm" aria-hidden="true" /></a>
         <button v-if="canClaim" type="button" class="shrink-0 whitespace-nowrap rounded-lg bg-amber-200 px-2 py-2 font-bold text-amber-950 hover:bg-amber-300" :disabled="busy" @click="openTrial">{{ t('support.claimTrial') }}</button>
       </div>
-      <SupportMessages :messages="detail?.messages || []" :conversation-id="detail?.id" class="h-[clamp(8rem,32dvh,19rem)] rounded-xl border border-slate-200 dark:border-dark-700" />
+      <SupportMessages :messages="detail?.messages || []" :conversation-id="detail?.id" :token="token" :human="human" class="h-[clamp(8rem,32dvh,19rem)] rounded-xl border border-slate-200 dark:border-dark-700" />
       <p v-if="error" role="alert" class="text-sm text-red-700 dark:text-red-300">{{ t(`support.errors.${error}`) }} <button v-if="error === 'full'" type="button" class="underline" @click="restart">{{ t('support.restart') }}</button></p>
       <form class="space-y-2" @submit.prevent="perform('message')">
-        <div v-if="!human" class="flex flex-wrap gap-1.5" role="group" :aria-label="t('support.quickQuestionsLabel')">
+        <div class="flex flex-wrap gap-1.5" role="group" :aria-label="t('support.quickQuestionsLabel')">
           <button v-for="key in quickQuestions" :key="key" :data-quick-question="key" type="button" class="rounded-full border border-indigo-200 bg-indigo-50 px-2.5 py-1.5 text-xs font-semibold text-indigo-900 hover:bg-indigo-100 disabled:opacity-50 dark:border-indigo-800 dark:bg-indigo-950/50 dark:text-indigo-100 dark:hover:bg-indigo-900" :disabled="busy || (!!token && !loaded)" @click="useQuickQuestion(key)">{{ t(`support.quickQuestions.${key}`) }}</button>
         </div>
         <p class="text-xs leading-5 text-slate-500 dark:text-dark-300">{{ t(human ? 'support.humanPrivacy' : status?.ai_enabled ? 'support.aiPrivacy' : 'support.helpPrivacy') }}</p>
-        <textarea ref="composer" v-model="message" rows="2" maxlength="1600" class="input min-h-12 resize-y focus:border-indigo-500 focus:ring-indigo-500/30" aria-describedby="support-send-shortcuts" :aria-label="t('support.writeMessage')" :placeholder="t('support.writeMessage')" :readonly="busy || (!!token && !loaded)" @keydown.enter="handleSendEnter($event, () => perform('message'))" />
+        <textarea v-model="message" rows="2" maxlength="1600" class="input min-h-12 resize-y focus:border-indigo-500 focus:ring-indigo-500/30" aria-describedby="support-send-shortcuts" :aria-label="t('support.writeMessage')" :placeholder="t('support.writeMessage')" :readonly="busy || (!!token && !loaded)" @paste="human && !busy && paste($event)" @keydown.enter="handleSendEnter($event, () => perform('message'))" />
+        <SupportImagePicker v-if="human" :image="image" :invalid="imageInvalid" :disabled="busy || !loaded" @choose="choose" @clear="clearImage" />
         <div class="flex flex-wrap items-center justify-between gap-2 text-xs">
           <div class="space-y-1">
             <p id="support-send-shortcuts" class="text-slate-500 dark:text-dark-300">{{ t('support.sendShortcuts') }}</p>
             <SupportNotificationButton />
           </div>
-          <button type="submit" class="btn btn-primary" :disabled="busy || (!!token && !loaded) || !message.trim()">{{ t(busy ? 'support.sending' : 'support.send') }}</button>
+          <button type="submit" class="btn btn-primary" :disabled="busy || (!!token && !loaded) || (!message.trim() && !image)">{{ t(busy ? 'support.sending' : 'support.send') }}</button>
         </div>
       </form>
       <p v-if="token && !loaded" role="status" class="text-xs">{{ t('support.loading') }}</p>

@@ -59,6 +59,8 @@ type PublicGroupMonitorCard struct {
 	Provider string                     `json:"provider"`
 	Model    string                     `json:"model"`
 	Health   *PublicGroupMonitorPoint   `json:"health"`
+	Traffic  *PublicGroupMonitorPoint   `json:"latest_traffic"`
+	Last     *PublicGroupMonitorPoint   `json:"last_signal"`
 	Timeline []PublicGroupMonitorPoint  `json:"timeline"`
 	Quiz     *[]PublicGroupMonitorPoint `json:"quiz,omitempty"`
 }
@@ -110,7 +112,7 @@ func (s *ChannelMonitorV2Service) PublicGroupMonitorConfig(ctx context.Context) 
 
 // 只有目录明确识别为对话/文本补全的模型才参与监控。
 func (s *ModelFactoryService) isPublicMonitorText(name string) bool {
-	if isImageGenerationModel(name) || isOpenAIImageModel(name) || isGrokMediaFamilyModel(name) {
+	if !IsModelQualityTextModel(name) || isImageGenerationModel(name) || isOpenAIImageModel(name) || isGrokMediaFamilyModel(name) {
 		return false
 	}
 	p := s.plaza.pricingService.GetIdentifiedModelPricing(name)
@@ -183,7 +185,7 @@ func (s *ChannelMonitorV2Service) SavePublicGroupMonitorConfig(ctx context.Conte
 func selectPublicGroupHealth(points []PublicGroupMonitorPoint, now time.Time, idleMinutes int) *PublicGroupMonitorPoint {
 	for i := range points {
 		p := &points[i]
-		if p.Source != "quiz" && p.CheckedAt.After(now.Add(-time.Duration(idleMinutes)*time.Minute)) {
+		if p.Source != "quiz" && p.Status != "unknown" && p.CheckedAt.After(now.Add(-time.Duration(idleMinutes)*time.Minute)) {
 			return p
 		}
 	}
@@ -220,6 +222,14 @@ func (s *ChannelMonitorV2Service) PublicGroupMonitorCards(ctx context.Context, h
 				continue
 			}
 			points = append(points, p)
+			if p.Source == "traffic" && card.Traffic == nil {
+				latest := p
+				card.Traffic = &latest
+			}
+			if p.Source != "quiz" && p.Status != "unknown" && card.Last == nil {
+				latest := p
+				card.Last = &latest
+			}
 			if p.Source == "quiz" {
 				if card.Quiz != nil && len(*card.Quiz) < 24 {
 					*card.Quiz = append(*card.Quiz, p)

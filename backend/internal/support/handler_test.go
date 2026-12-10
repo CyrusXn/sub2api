@@ -322,7 +322,7 @@ func TestSupportAssistantReceivesOnlyConsentedMessages(t *testing.T) {
 			if op.role == "assistant" {
 				saved = op.body
 			} else {
-				posted = op.aiAllowed && op.body == "我的程序遇到一个未知错误"
+				posted = op.aiAllowed && op.body == "API Key 返回 401 怎么办"
 			}
 			return conv, 3, nil
 		},
@@ -330,13 +330,13 @@ func TestSupportAssistantReceivesOnlyConsentedMessages(t *testing.T) {
 			return snapshot{conversation: conv, Messages: []message{
 				{ID: 1, Role: "visitor", Body: "private-no-consent"},
 				{ID: 2, Role: "visitor", Body: "此前已同意的内容", AIAllowed: true},
-				{ID: 3, Role: "visitor", Body: "我的程序遇到一个未知错误", AIAllowed: true},
+				{ID: 3, Role: "visitor", Body: "API Key 返回 401 怎么办", AIAllowed: true},
 			}}, nil
 		},
 	}}
 	r := gin.New()
 	r.POST("/send", h.Send(func(context.Context) bool { return true }))
-	req := httptest.NewRequest(http.MethodPost, "/send", strings.NewReader(`{"body":"我的程序遇到一个未知错误","allow_ai":true}`))
+	req := httptest.NewRequest(http.MethodPost, "/send", strings.NewReader(`{"body":"API Key 返回 401 怎么办","allow_ai":true}`))
 	req.Header.Set("Authorization", "Support "+token)
 	res := httptest.NewRecorder()
 	r.ServeHTTP(res, req)
@@ -345,7 +345,7 @@ func TestSupportAssistantReceivesOnlyConsentedMessages(t *testing.T) {
 	}
 	select {
 	case turns := <-received:
-		if len(turns) != 3 || turns[0].Role != "system" || turns[1] != (turn{"user", "此前已同意的内容"}) || turns[2] != (turn{"user", "我的程序遇到一个未知错误"}) {
+		if len(turns) != 3 || turns[0].Role != "system" || turns[1] != (turn{"user", "此前已同意的内容"}) || turns[2] != (turn{"user", "API Key 返回 401 怎么办"}) {
 			t.Fatalf("unexpected model context: %#v", turns)
 		}
 	default:

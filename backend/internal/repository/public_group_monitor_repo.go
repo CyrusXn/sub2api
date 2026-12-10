@@ -43,8 +43,8 @@ func (r *channelMonitorV2Repository) SavePublicGroupMonitorConfig(ctx context.Co
 	return err
 }
 
-// 按当前公开文字目录归并终态请求，预检、令牌计数、非网关链路及空首字不产生健康成功证据。
-// 取同一分钟内最快的真实首字。任一文字模型有成功样本，表示分组仍可用。
+// 仅按终态真实请求归并；恢复的上游尝试（下游状态 <400）不算失败。
+// 只使用服务端实际 Flush 的首字（含空格），旧记录不以不同口径的上游首字冒充。
 const publicGroupMonitorTrafficSQL = `
 WITH targets AS MATERIALIZED (
  SELECT DISTINCT i.group_id, i.model FROM unnest($3::bigint[], $4::text[]) i(group_id,model)
@@ -55,23 +55,38 @@ WITH targets AS MATERIALIZED (
  e.group_id, e.user_id, e.request_id, e.created_at
  FROM ops_error_logs e JOIN targets t ON t.group_id=e.group_id AND t.model=coalesce(nullif(e.requested_model,''),e.model)
  WHERE e.created_at >= $1 AND e.created_at < $2 AND NOT e.is_count_tokens AND coalesce(e.request_type,0) IN (0,1,2,3)
- AND (e.status_code >= 500 OR e.status_code=429 AND e.error_phase IN ('upstream','routing','scheduler'))
+ AND e.error_phase IN ('upstream','routing','scheduler','account_auth','network','internal')
+ AND (e.status_code >= 500 OR e.status_code=429 OR e.error_phase='account_auth' AND e.status_code IN (401,403))
  ORDER BY e.group_id,coalesce(e.user_id,0),coalesce(nullif(e.request_id,''),'error:'||e.id),e.created_at DESC
 ), successes AS (
- SELECT u.group_id,u.created_at,u.first_token_ms,true AS succeeded
+ SELECT u.group_id,u.created_at,u.first_packet_ms AS first_ms,true AS succeeded
  FROM usage_logs u JOIN targets t ON t.group_id=u.group_id AND t.model=coalesce(nullif(u.requested_model,''),u.model)
  WHERE u.created_at >= $1 AND u.created_at < $2 AND coalesce(u.request_type,0) IN (0,1,2,3)
- AND u.image_count=0 AND u.video_count=0 AND u.output_tokens>0
+ AND u.image_count=0 AND u.video_count=0
  AND NOT EXISTS (SELECT 1 FROM errors e WHERE e.group_id=u.group_id AND e.user_id=u.user_id AND e.request_id=nullif(u.request_id,''))
 ), events AS (
  SELECT * FROM successes UNION ALL SELECT group_id,created_at,NULL,false FROM errors
 ), minutes AS (
  SELECT group_id,date_trunc('minute',created_at) AS bucket,bool_or(succeeded) AS succeeded,
- min(first_token_ms) FILTER(WHERE first_token_ms>=0) AS latency_ms FROM events GROUP BY 1,2
+ min(first_ms) FILTER(WHERE first_ms>=0) AS latency_ms FROM events GROUP BY 1,2
 )
 INSERT INTO public_group_monitor_points(group_id,source,checked_at,status,latency_ms)
 SELECT group_id,'traffic',bucket+interval '1 minute',CASE WHEN NOT succeeded THEN 'error' WHEN latency_ms<10000 THEN 'operational'
- WHEN latency_ms>=10000 THEN 'degraded' ELSE 'unknown' END,latency_ms FROM minutes`
+ ELSE 'degraded' END,latency_ms FROM minutes`
+
+// 留两分钟给异步记账。仅在新故障开始时通知，历史回填与连续失败不重复通知。
+const publicGroupMonitorNotifySQL = `
+INSERT INTO announcements(title,content,status,notify_mode,targeting,ends_at)
+SELECT left('渠道监控告警：'||g.name,200),
+ '公开文字分组「'||g.name||'」在北京时间 '||to_char((p.checked_at-interval '1 minute') AT TIME ZONE 'Asia/Shanghai','YYYY-MM-DD HH24:MI')||
+ ' 的请求全部失败，请检查该分组下的账号与上游状态。',
+ 'active','silent','{"admin_only":true,"any_of":[{}]}'::jsonb,now()+interval '7 days'
+FROM public_group_monitor_points p JOIN groups g ON g.id=p.group_id
+WHERE p.source='traffic' AND p.status='error' AND p.checked_at>$1 AND p.checked_at<=$2
+AND g.deleted_at IS NULL AND NOT g.is_exclusive AND g.status='active'
+AND (SELECT prev.status FROM public_group_monitor_points prev
+ WHERE prev.group_id=p.group_id AND prev.source='traffic' AND prev.checked_at<p.checked_at
+ AND prev.checked_at>=p.checked_at-interval '1 hour' ORDER BY prev.checked_at DESC LIMIT 1) IS DISTINCT FROM 'error'`
 
 func (r *channelMonitorV2Repository) CollectPublicGroupMonitor(ctx context.Context, groups []service.PublicGroupMonitorGroup, end time.Time) error {
 	ids, models := []int64{}, []string{}
@@ -112,6 +127,16 @@ func (r *channelMonitorV2Repository) CollectPublicGroupMonitor(ctx context.Conte
 		if _, err := tx.ExecContext(ctx, publicGroupMonitorTrafficSQL, start, end, pq.Array(ids), pq.Array(models)); err != nil {
 			return err
 		}
+		if through.Valid {
+			// 不因停机恢复补发历史告警，只通知近期已完成的分钟。
+			notifyFrom := through.Time.Add(-2 * time.Minute)
+			if floor := end.Add(-5 * time.Minute); notifyFrom.Before(floor) {
+				notifyFrom = floor
+			}
+			if _, err := tx.ExecContext(ctx, publicGroupMonitorNotifySQL, notifyFrom, end.Add(-2*time.Minute)); err != nil {
+				return err
+			}
+		}
 	}
 	if _, err := tx.ExecContext(ctx, `UPDATE public_group_monitor_collection SET collected_through=$1 WHERE singleton`, end); err != nil {
 		return err
@@ -139,7 +164,18 @@ func (r *channelMonitorV2Repository) ReadPublicGroupMonitor(ctx context.Context,
  FROM public_group_monitor_points p JOIN groups g ON g.id=p.group_id AND NOT g.is_exclusive AND g.status='active' AND g.deleted_at IS NULL
  LEFT JOIN public_group_monitor_config c ON c.group_id=g.id
  WHERE p.group_id=ANY($1) AND p.status IS NOT NULL AND coalesce(c.enabled,true)
- AND (p.checked_at >= $2 OR p.source='quiz') ORDER BY p.checked_at DESC,p.source`, pq.Array(ids), now.Add(-time.Duration(max(24, hours))*time.Hour))
+ AND (p.checked_at >= $2 OR p.source='quiz')
+ UNION ALL
+ SELECT * FROM (
+   SELECT DISTINCT ON (p.group_id,p.source,p.model,p.platform)
+     p.group_id,p.source,p.status,p.latency_ms,p.checked_at,p.model,p.platform
+   FROM public_group_monitor_points p JOIN groups g ON g.id=p.group_id AND NOT g.is_exclusive AND g.status='active' AND g.deleted_at IS NULL
+   LEFT JOIN public_group_monitor_config c ON c.group_id=g.id
+   WHERE p.group_id=ANY($1) AND p.source IN ('traffic','probe') AND p.status IN ('operational','degraded','error')
+   AND coalesce(c.enabled,true) AND p.checked_at < $2
+   ORDER BY p.group_id,p.source,p.model,p.platform,p.checked_at DESC
+ ) anchor
+ ORDER BY checked_at DESC,source`, pq.Array(ids), now.Add(-time.Duration(max(24, hours))*time.Hour))
 	if err != nil {
 		return nil, err
 	}

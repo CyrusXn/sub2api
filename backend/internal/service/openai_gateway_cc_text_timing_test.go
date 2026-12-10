@@ -62,9 +62,9 @@ func TestCCTextTimingEmptyEOFIsRetryable(t *testing.T) {
 func TestCCTextTimingBodyWaitSendsPlaceholder(t *testing.T) {
 	c, _ := gin.CreateTestContext(httptest.NewRecorder())
 	c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
-	started := time.Now().Add(-TextStreamPlaceholderDelay + 40*time.Millisecond)
+	started := time.Now().Add(-TextStreamPlaceholderMaxDelay + 40*time.Millisecond)
 	SetTextStreamRequestStart(c, started, "model")
-	ensureTextStreamTimingForRequest(c, started)
+	ensureTextStreamTimingForRequest(c, started).placeholderDelay = TextStreamPlaceholderMaxDelay
 	reader, writer := io.Pipe()
 	defer reader.Close()
 	go func() {

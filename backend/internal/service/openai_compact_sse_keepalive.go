@@ -109,21 +109,7 @@ func startOpenAISSEKeepalive(c *gin.Context, interval time.Duration) func() {
 		reqDone = c.Request.Context().Done()
 	}
 	go func() {
-		firstDelay := interval
-		if k.timing != nil {
-			k.timing.mu.Lock()
-			if !k.timing.placeholder && !k.timing.realOutput {
-				remaining := time.Until(k.timing.generationStarted.Add(TextStreamPlaceholderDelay))
-				if remaining < firstDelay {
-					firstDelay = remaining
-					if firstDelay <= 0 {
-						firstDelay = time.Nanosecond
-					}
-				}
-			}
-			k.timing.mu.Unlock()
-		}
-		timer := time.NewTimer(firstDelay)
+		timer := time.NewTimer(k.nextBeatDelay(interval))
 		defer timer.Stop()
 		for {
 			select {
@@ -136,7 +122,7 @@ func startOpenAISSEKeepalive(c *gin.Context, interval time.Duration) func() {
 			if !k.beat() {
 				return
 			}
-			timer.Reset(interval)
+			timer.Reset(k.nextBeatDelay(interval))
 		}
 	}()
 	return func() {
@@ -157,6 +143,23 @@ func startOpenAIResponsesHeaderKeepalive(c *gin.Context, stream bool, account *A
 	return startOpenAISSEKeepalive(c, TextStreamPlaceholderDelay)
 }
 
+func (k *openAICompactSSEKeepalive) nextBeatDelay(interval time.Duration) time.Duration {
+	state := k.timing
+	if state == nil || !state.placeholderEnabled {
+		return interval
+	}
+	state.mu.Lock()
+	defer state.mu.Unlock()
+	if state.placeholder || state.realOutput {
+		return interval
+	}
+	remaining := time.Until(state.generationStarted.Add(state.placeholderDelay))
+	if remaining <= 0 {
+		return time.Nanosecond
+	}
+	return min(interval, remaining)
+}
+
 // beat 在锁内提交（首次）响应头并写出一条 SSE 注释行；返回 false 表示心跳已
 // 停止或下游写入失败，goroutine 应退出。
 func (k *openAICompactSSEKeepalive) beat() bool {
@@ -175,7 +178,7 @@ func (k *openAICompactSSEKeepalive) beat() bool {
 		k.started = true
 	}
 	frame := ": keepalive\n\n"
-	placeholder := k.timing != nil && time.Since(k.timing.generationStarted) >= TextStreamPlaceholderDelay && k.timing.reservePlaceholder()
+	placeholder := k.timing != nil && k.timing.placeholderEnabled && time.Since(k.timing.generationStarted) >= k.timing.placeholderDelay && k.timing.reservePlaceholder()
 	if placeholder {
 		frame = k.timing.placeholderFrame
 	}

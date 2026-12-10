@@ -179,7 +179,10 @@ func (s *AnnouncementService) Update(ctx context.Context, id int64, input *Updat
 	}
 
 	if input.Targeting != nil {
-		targeting, err := domain.AnnouncementTargeting(*input.Targeting).NormalizeAndValidate()
+		next := domain.AnnouncementTargeting(*input.Targeting)
+		// 编辑器未提交受众字段时，运维告警仍须保持为仅管理员可见。
+		next.AdminOnly = next.AdminOnly || a.Targeting.AdminOnly
+		targeting, err := next.NormalizeAndValidate()
 		if err != nil {
 			return nil, err
 		}
@@ -236,7 +239,7 @@ func (s *AnnouncementService) ListPublic(ctx context.Context, all bool) ([]Annou
 	}
 	visible := make([]Announcement, 0, len(items))
 	for _, item := range items {
-		if !item.Targeting.PublicOnHome || len(item.Targeting.AnyOf) != 0 || !item.IsActiveAt(now) {
+		if item.Targeting.AdminOnly || !item.Targeting.PublicOnHome || len(item.Targeting.AnyOf) != 0 || !item.IsActiveAt(now) {
 			continue
 		}
 		visible = append(visible, item)
@@ -275,7 +278,7 @@ func (s *AnnouncementService) ListForUser(ctx context.Context, userID int64, unr
 		if !a.IsActiveAt(now) {
 			continue
 		}
-		if !a.Targeting.Matches(user.Balance, activeGroupIDs) {
+		if !a.Targeting.MatchesUser(user.IsAdmin(), user.Balance, activeGroupIDs) {
 			continue
 		}
 		visible = append(visible, a)
@@ -347,7 +350,7 @@ func (s *AnnouncementService) MarkRead(ctx context.Context, userID, announcement
 		activeGroupIDs[activeSubs[i].GroupID] = struct{}{}
 	}
 
-	if !a.Targeting.Matches(user.Balance, activeGroupIDs) {
+	if !a.Targeting.MatchesUser(user.IsAdmin(), user.Balance, activeGroupIDs) {
 		return ErrAnnouncementNotFound
 	}
 
@@ -411,7 +414,7 @@ func (s *AnnouncementService) ListUserReadStatus(
 			Email:    u.Email,
 			Username: u.Username,
 			Balance:  u.Balance,
-			Eligible: domain.AnnouncementTargeting(ann.Targeting).Matches(u.Balance, activeGroupIDs),
+			Eligible: domain.AnnouncementTargeting(ann.Targeting).MatchesUser(u.IsAdmin(), u.Balance, activeGroupIDs),
 			ReadAt:   ptr,
 		})
 	}

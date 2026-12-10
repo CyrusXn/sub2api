@@ -4,10 +4,13 @@ import { useI18n } from 'vue-i18n'
 import AppLayout from '@/components/layout/AppLayout.vue'
 import Icon from '@/components/icons/Icon.vue'
 import SupportAIConfigDialog from '@/components/support/SupportAIConfigDialog.vue'
+import SupportQuickRepliesDialog from '@/components/support/SupportQuickRepliesDialog.vue'
+import SupportImagePicker from '@/components/support/SupportImagePicker.vue'
+import { useSupportImage } from '@/components/support/useSupportImage'
 import SupportMessages from '@/components/support/SupportMessages.vue'
 import SupportNotificationButton from '@/components/support/SupportNotificationButton.vue'
 import { formatSupportTitle, handleSendEnter, unreadBadge } from '@/components/support/interactions'
-import { adminSupport, type SupportConversation, type SupportDetail } from '@/api/support'
+import { adminSupport, type SupportConversation, type SupportDetail, type SupportQuickReply } from '@/api/support'
 
 const { t, locale } = useI18n()
 const showAIConfig = ref(false)
@@ -15,11 +18,19 @@ const items = ref<SupportConversation[]>([])
 const current = ref<number>()
 const detail = ref<SupportDetail>()
 const draft = ref('')
-const composer = ref<HTMLTextAreaElement>()
-const quickReplies = ['greeting', 'details', 'checking', 'trialReceived', 'resolved'] as const
-function useQuickReply(key: typeof quickReplies[number]) {
-  draft.value = t(`support.quickReplies.${key}.body`)
-  composer.value?.focus()
+const { image, imageInvalid, choose, paste, clear: clearImage } = useSupportImage()
+const defaultQuickReplies = ['greeting', 'details', 'checking', 'trialReceived', 'resolved'] as const
+const quickReplies = ref<SupportQuickReply[]>([])
+const showQuickReplies = ref(false)
+const quickError = ref(false)
+async function loadQuickReplies(edit = false) {
+  quickError.value = false
+  try {
+    quickReplies.value = await adminSupport.quickReplies() ?? defaultQuickReplies.map(key => ({
+      label: t(`support.quickReplies.${key}.label`), body: t(`support.quickReplies.${key}.body`),
+    }))
+    if (edit && active) showQuickReplies.value = true
+  } catch { if (active) quickError.value = true }
 }
 const offset = ref(0)
 const hasMore = ref(false)
@@ -88,23 +99,28 @@ function select(id: number) {
   current.value = id
   detail.value = undefined
   draft.value = ''
+  clearImage()
   replyError.value = ''
   void loadDetail(id)
 }
-async function reply() {
+async function reply(quickText?: string) {
   const item = detail.value
-  if (!item || !draft.value.trim() || busy.value) return
+  const text = (quickText ?? draft.value).trim()
+  const attachment = quickText == null ? image.value : undefined
+  if (!item || (!text && !attachment) || busy.value) return
   busy.value = true
   detailRequest++
   replyError.value = ''
   try {
-    const updated = await adminSupport.reply(item.id, draft.value.trim(), item.latest_visitor_id)
+    const updated = attachment ? await adminSupport.sendImage(item.id, attachment, text, item.latest_visitor_id) :
+      await adminSupport.reply(item.id, text, item.latest_visitor_id)
     if (!active) return
     detail.value = updated
-    draft.value = ''
+    if (quickText == null) { draft.value = ''; clearImage() }
     void loadInbox()
   } catch (err) {
-    if (active) replyError.value = (err as { status?: number })?.status === 409 ? 'changed' : 'unavailable'
+    const status = (err as { status?: number })?.status
+    if (active) replyError.value = status === 409 ? 'changed' : attachment && (status === 400 || status === 413) ? 'imageFailed' : 'unavailable'
   } finally { busy.value = false }
   if (active && replyError.value) void loadDetail(item.id)
 }
@@ -117,6 +133,7 @@ async function sync() {
 function syncVisible() { if (document.visibilityState === 'visible') void sync() }
 onMounted(() => {
   active = true
+  void loadQuickReplies()
   void sync()
   poll = setInterval(() => void sync(), 5000)
   window.addEventListener('focus', syncVisible)
@@ -145,7 +162,10 @@ onUnmounted(() => {
           </button>
         </div>
       </header>
-      <SupportAIConfigDialog v-if="showAIConfig" @close="showAIConfig = false" />
+      <button type="button" class="btn btn-secondary" @click="loadQuickReplies(true)">{{ t('support.editQuickReplies') }}</button>
+        <p v-if="quickError" role="alert" class="text-xs text-red-700 dark:text-red-300">{{ t('support.quickRepliesFailed') }}</p>
+        <SupportQuickRepliesDialog v-if="showQuickReplies" :items="quickReplies" @close="showQuickReplies = false" @saved="quickReplies = $event; showQuickReplies = false" />
+        <SupportAIConfigDialog v-if="showAIConfig" @close="showAIConfig = false" />
       <div class="grid items-start gap-4 md:grid-cols-[minmax(14rem,0.36fr)_minmax(0,1fr)]">
         <section class="card overflow-hidden" :aria-label="t('support.inbox')">
           <header class="border-b border-slate-200 px-4 py-3 text-sm font-bold dark:border-dark-700">{{ t('support.inbox') }}</header>
@@ -171,16 +191,17 @@ onUnmounted(() => {
               <h2 class="break-all font-bold">{{ title(detail) }}</h2>
               <p v-if="detail.contact" class="break-all text-sm">{{ t('support.contactLabel') }}：<span class="select-all font-mono">{{ detail.contact }}</span></p>
             </header>
-            <SupportMessages :messages="detail.messages" :conversation-id="detail.id" staff class="h-[clamp(14rem,52dvh,36rem)]" />
-            <form class="space-y-2 border-t border-slate-200 p-4 dark:border-dark-700" @submit.prevent="reply">
+            <SupportMessages human :messages="detail.messages" :conversation-id="detail.id" staff class="h-[clamp(14rem,52dvh,36rem)]" />
+            <form class="space-y-2 border-t border-slate-200 p-4 dark:border-dark-700" @submit.prevent="reply()">
               <div class="flex flex-wrap items-center gap-2" role="group" :aria-label="t('support.quickRepliesLabel')">
                 <span class="text-xs font-semibold text-slate-500 dark:text-dark-200">{{ t('support.quickRepliesLabel') }}</span>
-                <button v-for="key in quickReplies" :key="key" type="button" class="rounded-full border border-indigo-200 bg-indigo-50 px-2.5 py-1.5 text-xs font-semibold text-indigo-900 hover:bg-indigo-100 disabled:opacity-50 dark:border-indigo-800 dark:bg-indigo-950/50 dark:text-indigo-100 dark:hover:bg-indigo-900" :disabled="busy" @click="useQuickReply(key)">{{ t(`support.quickReplies.${key}.label`) }}</button>
+                <button v-for="(item, idx) in quickReplies" :key="idx" type="button" class="rounded-full border border-indigo-200 bg-indigo-50 px-2.5 py-1.5 text-xs font-semibold text-indigo-900 hover:bg-indigo-100 disabled:opacity-50 dark:border-indigo-800 dark:bg-indigo-950/50 dark:text-indigo-100 dark:hover:bg-indigo-900" :disabled="busy" @click="reply(item.body)">{{ item.label }}</button>
               </div>
-              <textarea ref="composer" v-model="draft" class="input focus:border-indigo-500 focus:ring-indigo-500/30" rows="3" maxlength="1600" :aria-label="t('support.writeReply')" :placeholder="t('support.writeReply')" :readonly="busy" @keydown.enter="handleSendEnter($event, reply)" />
+              <textarea v-model="draft" class="input focus:border-indigo-500 focus:ring-indigo-500/30" rows="3" maxlength="1600" :aria-label="t('support.writeReply')" :placeholder="t('support.writeReply')" :readonly="busy" @paste="!busy && paste($event)" @keydown.enter="handleSendEnter($event, reply)" />
+              <SupportImagePicker :image="image" :invalid="imageInvalid" :disabled="busy" @choose="choose" @clear="clearImage" />
               <p class="text-xs text-slate-500 dark:text-dark-300">{{ t('support.sendShortcuts') }}</p>
               <p v-if="replyError" role="alert" class="text-sm text-red-700 dark:text-red-300">{{ t(`support.errors.${replyError}`) }}</p>
-              <button type="submit" class="btn btn-primary" :disabled="busy || !draft.trim()">{{ t(busy ? 'support.sending' : 'support.sendReply') }}</button>
+              <button type="submit" class="btn btn-primary" :disabled="busy || (!draft.trim() && !image)">{{ t(busy ? 'support.sending' : 'support.sendReply') }}</button>
             </form>
           </template>
           <p v-else class="p-6 text-sm text-slate-500 dark:text-dark-300">{{ t(replyError ? `support.errors.${replyError}` : current ? 'support.loading' : 'support.selectConversation') }}</p>

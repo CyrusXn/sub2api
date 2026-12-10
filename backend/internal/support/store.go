@@ -103,7 +103,7 @@ func (s sqlStore) createTrial(ctx context.Context, hash string, userID int64, co
 
 // 普通转接的系统提示不计入未读；独立申领用一条系统消息表示申请本身。
 const unreadCountSQL = `(SELECT COUNT(*) FROM support_messages m WHERE m.conversation_id=c.id
-  AND m.id > c.staff_read_visitor_id AND (m.role='visitor' OR (c.kind='trial' AND m.role='system')))`
+  AND m.id >= c.human_start_id AND m.id > c.staff_read_visitor_id AND (m.role='visitor' OR (c.kind='trial' AND m.role='system')))`
 
 const staffFieldsSQL = `COALESCE(u.email,''), COALESCE(u.username,''), ` + unreadCountSQL
 
@@ -125,14 +125,17 @@ func (s sqlStore) detail(ctx context.Context, key lookup) (snapshot, error) {
 			return snapshot{}, err
 		}
 	}
-	rows, err := tx.QueryContext(ctx, `SELECT id, role, body, created_at, ai_allowed FROM support_messages WHERE conversation_id=$1 ORDER BY id`, conv.ID)
+	rows, err := tx.QueryContext(ctx, `SELECT m.id, m.role, m.body, m.created_at, m.ai_allowed,
+ EXISTS(SELECT 1 FROM support_message_images i WHERE i.message_id=m.id)
+ FROM support_messages m JOIN support_conversations c ON c.id=m.conversation_id
+ WHERE c.id=$1 AND m.id>=c.human_start_id ORDER BY m.id`, conv.ID)
 	if err != nil {
 		return snapshot{}, err
 	}
 	defer rows.Close()
 	for rows.Next() {
 		var item message
-		if err := rows.Scan(&item.ID, &item.Role, &item.Body, &item.CreatedAt, &item.AIAllowed); err != nil {
+		if err := rows.Scan(&item.ID, &item.Role, &item.Body, &item.CreatedAt, &item.AIAllowed, &item.HasImage); err != nil {
 			return snapshot{}, err
 		}
 		out.Messages = append(out.Messages, item)
@@ -215,6 +218,7 @@ type change struct {
 	role, body        string
 	expectedVisitorID int64
 	aiAllowed         bool
+	image             []byte
 }
 
 func (s sqlStore) write(ctx context.Context, key lookup, op change) (conversation, int64, error) {
@@ -226,6 +230,18 @@ func (s sqlStore) write(ctx context.Context, key lookup, op change) (conversatio
 	conv, err := findConversation(ctx, tx, key, true)
 	if err != nil {
 		return conversation{}, 0, err
+	}
+	if len(op.image) > 0 {
+		if conv.Mode != modeHuman {
+			return conv, 0, errConversationChanged
+		}
+		var count int
+		if err = tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM support_message_images i JOIN support_messages m ON m.id=i.message_id WHERE m.conversation_id=$1`, conv.ID).Scan(&count); err != nil {
+			return conv, 0, err
+		}
+		if count >= 10 {
+			return conv, 0, errImageLimit
+		}
 	}
 	var readCursor int64
 	switch op.role {
@@ -260,6 +276,16 @@ func (s sqlStore) write(ctx context.Context, key lookup, op change) (conversatio
 	var messageID int64
 	if err = tx.QueryRowContext(ctx, `INSERT INTO support_messages (conversation_id, role, body, ai_allowed) VALUES ($1,$2,$3,$4) RETURNING id`, conv.ID, op.role, op.body, conv.Mode == modeAssistant && op.aiAllowed).Scan(&messageID); err != nil {
 		return conv, 0, err
+	}
+	if len(op.image) > 0 {
+		if _, err = tx.ExecContext(ctx, `INSERT INTO support_message_images (message_id, content) VALUES ($1,$2)`, messageID, op.image); err != nil {
+			return conv, 0, err
+		}
+	}
+	if op.role == "system" {
+		if _, err = tx.ExecContext(ctx, `UPDATE support_conversations SET human_start_id=$2 WHERE id=$1`, conv.ID, messageID); err != nil {
+			return conv, 0, err
+		}
 	}
 	if op.role == "visitor" || op.role == "system" {
 		conv.LatestVisitorID = messageID

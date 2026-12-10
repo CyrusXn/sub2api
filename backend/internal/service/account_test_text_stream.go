@@ -44,11 +44,14 @@ func startAccountTextProbePlaceholder(c *gin.Context) func() {
 		return func() {}
 	}
 	state := ensureTextStreamTiming(c, time.Now())
+	if state == nil || !state.placeholderEnabled {
+		return func() {}
+	}
 	original := c.Writer
 	w := &accountTextProbeWriter{ResponseWriter: original}
 	c.Writer = w
 	requestContext := c.Request.Context()
-	timer := time.AfterFunc(time.Until(state.started.Add(TextStreamPlaceholderDelay)), func() {
+	timer := time.AfterFunc(time.Until(state.generationStarted.Add(state.placeholderDelay)), func() {
 		w.mu.Lock()
 		defer w.mu.Unlock()
 		if !w.stopped && requestContext.Err() == nil {
