@@ -5,7 +5,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
+	"log"
 	"net"
 	"net/http"
 	"net/netip"
@@ -15,6 +17,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/pkg/openai"
 	"github.com/Wei-Shaw/sub2api/internal/util/urlvalidator"
 )
 
@@ -130,40 +133,105 @@ func assistantTurns(messages []message, throughID int64) []turn {
 }
 
 func (a *assistant) reply(ctx context.Context, turns []turn) string {
-	requestBody := struct {
+	answer, failure := a.requestReply(ctx, turns)
+	if failure != "" {
+		// 只记录分类，不记录访客内容、请求 URL、响应正文或密钥。
+		log.Printf("[support-ai] request failed: %s", failure)
+		return helpReply
+	}
+	return answer
+}
+
+func (a *assistant) requestReply(ctx context.Context, turns []turn) (string, string) {
+	endpoint := a.endpoint
+	var requestBody any = struct {
 		Model               string `json:"model"`
 		Messages            []turn `json:"messages"`
 		MaxCompletionTokens int    `json:"max_completion_tokens"`
 		ReasoningEffort     string `json:"reasoning_effort,omitempty"`
 	}{Model: a.model, Messages: append([]turn{{"system", publicKnowledge}}, turns...), MaxCompletionTokens: 1024, ReasoningEffort: a.reasoningEffort}
+	// Terra 在部分上游渠道只支持 Responses；同一请求只走一个协议，避免重试产生重复扣费。
+	useResponses := openai.IsGPT61TerraModelSpelling(a.model)
+	if useResponses {
+		endpoint = strings.TrimSuffix(endpoint, "/chat/completions") + "/responses"
+		type reasoning struct {
+			Effort string `json:"effort"`
+		}
+		var r *reasoning
+		if a.reasoningEffort != "" {
+			r = &reasoning{Effort: a.reasoningEffort}
+		}
+		requestBody = struct {
+			Model           string     `json:"model"`
+			Instructions    string     `json:"instructions"`
+			Input           []turn     `json:"input"`
+			MaxOutputTokens int        `json:"max_output_tokens"`
+			Store           bool       `json:"store"`
+			Reasoning       *reasoning `json:"reasoning,omitempty"`
+		}{Model: a.model, Instructions: publicKnowledge, Input: turns, MaxOutputTokens: 1024, Reasoning: r}
+	}
 	payload, _ := json.Marshal(requestBody)
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, a.endpoint, bytes.NewReader(payload))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(payload))
 	if err != nil {
-		return helpReply
+		return "", "request_build"
 	}
 	req.Header.Set("Authorization", "Bearer "+a.key)
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := a.client.Do(req)
 	if err != nil {
-		return helpReply
+		return "", "transport_or_timeout"
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return helpReply
+		return "", fmt.Sprintf("http_%d", resp.StatusCode)
 	}
-	var result struct {
-		Choices []struct {
-			Message struct {
-				Content string `json:"content"`
-			} `json:"message"`
-		} `json:"choices"`
+	decoder := json.NewDecoder(io.LimitReader(resp.Body, 64<<10))
+	var text string
+	if useResponses {
+		var result struct {
+			Status string `json:"status"`
+			Output []struct {
+				Type, Role string
+				Content    []struct{ Type, Text string }
+			} `json:"output"`
+		}
+		if decoder.Decode(&result) != nil {
+			return "", "invalid_response"
+		}
+		if result.Status != "completed" {
+			return "", "incomplete_response"
+		}
+		var answer strings.Builder
+		for _, item := range result.Output {
+			if item.Type != "message" || item.Role != "assistant" {
+				continue
+			}
+			for _, part := range item.Content {
+				if part.Type == "output_text" {
+					answer.WriteString(part.Text)
+				}
+			}
+		}
+		text = answer.String()
+	} else {
+		var result struct {
+			Choices []struct {
+				Message struct {
+					Content string `json:"content"`
+				} `json:"message"`
+			} `json:"choices"`
+		}
+		if decoder.Decode(&result) != nil {
+			return "", "invalid_response"
+		}
+		if len(result.Choices) == 0 {
+			return "", "empty_choices"
+		}
+		text = result.Choices[0].Message.Content
 	}
-	if json.NewDecoder(io.LimitReader(resp.Body, 64<<10)).Decode(&result) != nil || len(result.Choices) == 0 {
-		return helpReply
-	}
-	answer := strings.TrimSpace(strings.ReplaceAll(result.Choices[0].Message.Content, "\x00", ""))
+	answer := strings.TrimSpace(strings.ReplaceAll(text, "\x00", ""))
 	if answer == "" {
-		return helpReply
+		return "", "empty_content"
 	}
-	return limitText(answer, maxBody)
+	return limitText(answer, maxBody), ""
 }

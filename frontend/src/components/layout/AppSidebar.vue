@@ -200,6 +200,9 @@ import { sanitizeUrl } from '@/utils/url'
 import { FeatureFlags, makeSidebarFlag } from '@/utils/featureFlags'
 import { resolveSiteBillingMode } from '@/utils/siteBillingMode'
 import { useBatchImageAccess } from '@/composables/useBatchImageAccess'
+import { applySidebarMenu, filterSidebarMenu, type SidebarMenus } from '@/utils/sidebarMenu'
+
+const props = defineProps<{ menuPreferences?: SidebarMenus }>()
 
 interface NavItem {
   path: string
@@ -722,7 +725,9 @@ function finalizeNav(items: NavItem[]): NavItem[] {
 }
 
 // User navigation items (for regular users)
-const userNavItems = computed((): NavItem[] => finalizeNav(buildSelfNavItems(true)))
+const personalVisibility = computed(() => appStore.cachedPublicSettings?.sidebar_personal_visibility ?? {})
+const defaultUserNavItems = computed(() => finalizeNav(buildSelfNavItems(true)))
+const userNavItems = computed(() => filterSidebarMenu(defaultUserNavItems.value, personalVisibility.value, 'user'))
 
 // Personal navigation items (for admin's "My Account" section, without Dashboard).
 // Admins access 可用渠道 from this section just like regular users — there is no
@@ -730,7 +735,7 @@ const userNavItems = computed((): NavItem[] => finalizeNav(buildSelfNavItems(tru
 const personalNavItems = computed((): NavItem[] => finalizeNav(buildSelfNavItems(false)))
 
 // 简易模式仍保留公开渠道状态等用户入口。
-const adminPersonalNavItems = computed((): NavItem[] => (
+const defaultAdminPersonalNavItems = computed((): NavItem[] => (
   authStore.isSimpleMode
     ? personalNavItems.value.filter((item) => ['/workspace', '/model-quality', '/channel-status'].includes(item.path))
     : personalNavItems.value
@@ -751,7 +756,7 @@ const customMenuItemsForAdmin = computed(() => {
 })
 
 // Admin navigation items
-const adminNavItems = computed((): NavItem[] => {
+const defaultAdminNavItems = computed((): NavItem[] => {
   const baseItems: NavItem[] = [
     { path: '/admin/dashboard', label: t('nav.dashboard'), icon: DashboardIcon },
     { path: '/admin/ops', label: t('nav.ops'), icon: ChartIcon, featureFlag: flagOpsMonitoring },
@@ -766,9 +771,9 @@ const adminNavItems = computed((): NavItem[] => {
       children: [
         { path: '/admin/channels/pricing', label: t('nav.channelPricing'), icon: PriceTagIcon },
         { path: '/admin/channels/monitor', label: t('nav.channelMonitor'), icon: SignalIcon, featureFlag: flagChannelMonitor },
-        { path: '/admin/channels/monitor-config', label: t('nav.publicGroupMonitorConfig'), icon: SignalIcon },
       ],
     },
+    { path: '/admin/channels/monitor-config', label: t('nav.publicGroupMonitorConfig'), icon: SignalIcon },
     // 「仅充值」站点连管理端的「订阅管理」入口也一并收起（路由本身不拦截）。
     { path: '/admin/subscriptions', label: t('nav.subscriptions'), icon: CreditCardIcon, hideInSimpleMode: true, featureFlag: flagSubscription },
     { path: '/admin/accounts', label: t('nav.accounts'), icon: GlobeIcon },
@@ -843,6 +848,20 @@ const adminNavItems = computed((): NavItem[] => {
   }
   return visible
 })
+
+const menuCatalog = computed(() => ({
+  admin: defaultAdminNavItems.value,
+  personal: defaultUserNavItems.value,
+}))
+const adminNavItems = computed(() => applySidebarMenu(
+  filterSidebarMenu(menuCatalog.value.admin, { ...personalVisibility.value, ...adminSettingsStore.sidebarVisibility }, 'admin'),
+  props.menuPreferences?.admin ?? [],
+))
+const adminPersonalNavItems = computed(() => applySidebarMenu(
+  filterSidebarMenu(defaultAdminPersonalNavItems.value, personalVisibility.value, 'admin'),
+  props.menuPreferences?.personal ?? [],
+))
+defineExpose({ menuCatalog })
 
 function toggleSidebar() {
   appStore.toggleSidebar()

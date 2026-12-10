@@ -164,6 +164,7 @@ type SystemSettings struct {
 	TablePageSizeOptions        []int                      `json:"table_page_size_options"`
 	AdminQuickActions           []service.AdminQuickAction `json:"admin_quick_actions"`
 	CustomMenuItems             []CustomMenuItem           `json:"custom_menu_items"`
+	SidebarAdminVisibility      map[string]string          `json:"sidebar_admin_visibility"`
 	CustomEndpoints             []CustomEndpoint           `json:"custom_endpoints"`
 
 	DefaultConcurrency           int                          `json:"default_concurrency"`
@@ -404,6 +405,7 @@ type PublicSettings struct {
 	TableDefaultPageSize                int                      `json:"table_default_page_size"`
 	TablePageSizeOptions                []int                    `json:"table_page_size_options"`
 	CustomMenuItems                     []CustomMenuItem         `json:"custom_menu_items"`
+	SidebarPersonalVisibility           map[string]string        `json:"sidebar_personal_visibility"`
 	CustomEndpoints                     []CustomEndpoint         `json:"custom_endpoints"`
 	DingTalkOAuthEnabled                bool                     `json:"dingtalk_oauth_enabled"`
 	LinuxDoOAuthEnabled                 bool                     `json:"linuxdo_oauth_enabled"`

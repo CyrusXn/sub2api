@@ -2,6 +2,19 @@ export default {
   title: 'Online support',
   adminTitle: 'Support inbox',
   adminDescription: 'Reply to visitors and review trial credit requests. Dates and times are shown in Beijing time.',
+  quickQuestionsLabel: 'Quick questions',
+  quickQuestions: {
+    gpt: 'Recommend a GPT group', claude: 'Recommend a Claude group', pricing: 'How is pricing calculated?',
+    connect: 'How do I get started with the API?', trial: 'How do I apply for trial credit?',
+  },
+  quickRepliesLabel: 'Quick replies',
+  quickReplies: {
+    greeting: { label: 'Greeting', body: 'Hi! You’re chatting with a support agent. How can I help?' },
+    details: { label: 'Ask for details', body: 'Please share the model, group, time of the error, and any error code or request ID. Do not include API keys or passwords.' },
+    checking: { label: 'Investigating', body: 'Thanks. I’m checking this and will reply here when I have an update.' },
+    trialReceived: { label: 'Trial review', body: 'We’ve received your trial credit request. We’ll verify your eligibility and follow up using the QQ or WeChat ID you provided.' },
+    resolved: { label: 'Ask to retry', body: 'We’ve made a change. Please try again, and send the new error message and time if the issue persists.' },
+  },
   aiConfig: {
     title: 'AI support configuration',
     description: 'Configure the support endpoint, dedicated API key, and reasoning effort. The key is encrypted at rest, never shown again, and applies to subsequent conversations immediately.',

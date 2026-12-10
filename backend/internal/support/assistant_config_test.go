@@ -164,11 +164,37 @@ func TestAssistantReplySendsConfiguredReasoningEffort(t *testing.T) {
 		_, _ = w.Write([]byte(`{"choices":[{"message":{"content":"你好"}}]}`))
 	}))
 	defer server.Close()
-	a := &assistant{endpoint: server.URL + "/v1/chat/completions", key: "test-key", model: "gpt-6.1-terra", reasoningEffort: "high", client: server.Client()}
+	a := &assistant{endpoint: server.URL + "/v1/chat/completions", key: "test-key", model: "other-model", reasoningEffort: "high", client: server.Client()}
 	if answer := a.reply(context.Background(), []turn{{Role: "user", Content: "你好"}}); answer != "你好" {
 		t.Fatalf("reply=%q", answer)
 	}
-	if got.Model != "gpt-6.1-terra" || got.ReasoningEffort != "high" {
+	if got.Model != "other-model" || got.ReasoningEffort != "high" {
 		t.Fatalf("request omitted configured model/effort: %+v", got)
+	}
+}
+
+func TestAssistantTerraUsesResponses(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/responses" || r.Header.Get("Authorization") != "Bearer test-key" {
+			t.Errorf("unexpected request path or missing authorization: %s", r.URL.Path)
+		}
+		var got struct {
+			Model        string `json:"model"`
+			Instructions string `json:"instructions"`
+			Input        []turn `json:"input"`
+			Store        *bool  `json:"store"`
+			Reasoning    struct {
+				Effort string `json:"effort"`
+			} `json:"reasoning"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&got); err != nil || got.Model != "gpt-6.1-terra" || got.Reasoning.Effort != "high" || got.Store == nil || *got.Store || got.Instructions != publicKnowledge || len(got.Input) != 1 || got.Input[0] != (turn{Role: "user", Content: "你好"}) {
+			t.Errorf("unexpected Responses request: %+v, %v", got, err)
+		}
+		_, _ = w.Write([]byte(`{"status":"completed","output":[{"type":"reasoning","summary":[{"type":"summary_text","text":"不应显示"}]},{"type":"message","role":"assistant","content":[{"type":"output_text","text":"你好"},{"type":"output_text","text":"，请问有什么可以帮你？"}]}]}`))
+	}))
+	defer server.Close()
+	a := &assistant{endpoint: server.URL + "/v1/chat/completions", key: "test-key", model: "gpt-6.1-terra", reasoningEffort: "high", client: server.Client()}
+	if answer := a.reply(context.Background(), []turn{{Role: "user", Content: "你好"}}); answer != "你好，请问有什么可以帮你？" {
+		t.Fatalf("reply=%q", answer)
 	}
 }

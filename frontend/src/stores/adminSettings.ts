@@ -2,6 +2,7 @@ import { defineStore } from 'pinia'
 import { ref } from 'vue'
 import { adminAPI } from '@/api'
 import { defaultAdminQuickActions, normalizeAdminQuickActions } from '@/utils/adminQuickActions'
+import type { SidebarVisibilityRules } from '@/utils/sidebarMenu'
 import type { CustomMenuItem } from '@/types'
 
 export const useAdminSettingsStore = defineStore('adminSettings', () => {
@@ -50,6 +51,7 @@ export const useAdminSettingsStore = defineStore('adminSettings', () => {
   const opsRealtimeMonitoringEnabled = ref(readCachedBool('ops_realtime_monitoring_enabled_cached', true))
   const opsQueryModeDefault = ref(readCachedString('ops_query_mode_default_cached', 'auto'))
   const paymentEnabled = ref(readCachedBool('payment_enabled_cached', false))
+  const sidebarVisibility = ref<SidebarVisibilityRules>({})
   const customMenuItems = ref<CustomMenuItem[]>([])
   const adminQuickActions = ref(defaultAdminQuickActions())
 
@@ -73,6 +75,7 @@ export const useAdminSettingsStore = defineStore('adminSettings', () => {
       writeCachedString('ops_query_mode_default_cached', opsQueryModeDefault.value)
 
       adminQuickActions.value = normalizeAdminQuickActions(settings.admin_quick_actions)
+      sidebarVisibility.value = settings.sidebar_admin_visibility ?? {}
       customMenuItems.value = Array.isArray(settings.custom_menu_items) ? settings.custom_menu_items : []
 
       paymentEnabled.value = paymentConfigResp?.data?.enabled ?? paymentEnabled.value
@@ -143,6 +146,7 @@ export const useAdminSettingsStore = defineStore('adminSettings', () => {
     opsRealtimeMonitoringEnabled,
     opsQueryModeDefault,
     paymentEnabled,
+    sidebarVisibility,
     customMenuItems,
     adminQuickActions,
     fetch,

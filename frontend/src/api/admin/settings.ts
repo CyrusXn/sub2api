@@ -4,6 +4,7 @@
  */
 
 import type { AdminQuickAction } from "@/utils/adminQuickActions";
+import type { SidebarMenuScope, SidebarVisibilityRules } from "@/utils/sidebarMenu";
 import { apiClient } from "../client";
 import { listPlatformIds } from "@/constants/platformCatalog";
 import type {
@@ -518,6 +519,7 @@ export interface SystemSettings {
   table_page_size_options: number[];
   backend_mode_enabled: boolean;
   admin_quick_actions?: AdminQuickAction[];
+  sidebar_admin_visibility?: SidebarVisibilityRules;
   custom_menu_items: CustomMenuItem[];
   custom_endpoints: CustomEndpoint[];
   // SMTP settings
@@ -1112,6 +1114,10 @@ export async function getSettings(): Promise<SystemSettings> {
  * @param settings - Partial settings to update
  * @returns Updated settings
  */
+export async function updateSidebarVisibility(scope: SidebarMenuScope, rules: SidebarVisibilityRules): Promise<void> {
+  await apiClient.put(`/admin/settings/sidebar-visibility/${scope}`, rules);
+}
+
 export async function updateSettings(
   settings: UpdateSettingsRequest,
 ): Promise<SystemSettings> {

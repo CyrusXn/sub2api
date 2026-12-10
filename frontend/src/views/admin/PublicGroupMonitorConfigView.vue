@@ -2,7 +2,7 @@
   <AppLayout>
     <div class="space-y-4">
       <header class="card p-5">
-        <h1 class="text-xl font-bold text-slate-900 dark:text-white">{{ tr('公开分组监控配置', 'Public group monitoring setup') }}</h1>
+        <h1 class="text-xl font-bold text-slate-900 dark:text-white">{{ t('nav.publicGroupMonitorConfig') }}</h1>
         <p class="mt-2 text-sm leading-relaxed text-slate-600 dark:text-slate-300">{{ tr('公开文字分组默认启用。优先读取真实请求，连续无样本达到设定时长才补发探针。智力检测可以单独启用，探针和智力检测可能产生上游费用。', 'Public text groups are enabled by default. A catch-up probe runs after the configured time without traffic. Reasoning checks have their own opt-in interval. Both can incur upstream costs.') }}</p>
         <RouterLink to="/channel-status" class="mt-3 inline-block text-sm font-semibold text-teal-700 dark:text-teal-300">{{ tr('查看公开状态页 →', 'Open public status →') }}</RouterLink>
       </header>
@@ -34,7 +34,7 @@ import Select from '@/components/common/Select.vue'
 import AppLayout from '@/components/layout/AppLayout.vue'
 import { listGroupMonitorConfig, saveGroupMonitorConfig, type GroupMonitorConfigRow } from '@/api/publicGroupMonitor'
 
-const { locale } = useI18n()
+const { locale, t } = useI18n()
 const tr = (zh: string, en: string) => locale.value.startsWith('zh') ? zh : en
 type Row = GroupMonitorConfigRow & { quizInterval: number | ''; message?: string; error?: boolean }
 const rows = ref<Row[]>([])

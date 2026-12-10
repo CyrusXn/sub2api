@@ -272,6 +272,8 @@ import { FeatureFlags, isFeatureFlagEnabled } from '@/utils/featureFlags'
 import { resolveRouteMetaKeys } from '@/router/title'
 import { resolveSiteBillingMode } from '@/utils/siteBillingMode'
 
+const props = defineProps<{ menuTitle?: string }>()
+
 const router = useRouter()
 const route = useRoute()
 const { t } = useI18n()
@@ -331,6 +333,7 @@ const routeMetaKeys = computed(() => resolveRouteMetaKeys(route, {
 }))
 
 const pageTitle = computed(() => {
+  if (props.menuTitle) return props.menuTitle
   // For custom pages, use the menu item's label instead of generic "自定义页面"
   if (route.name === 'CustomPage') {
     const id = route.params.id as string

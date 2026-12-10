@@ -2,6 +2,19 @@ export default {
   title: '在线客服',
   adminTitle: '客服工作台',
   adminDescription: '处理访客咨询和体验额度申请。日期和时间均为北京时间。',
+  quickQuestionsLabel: '快捷问题',
+  quickQuestions: {
+    gpt: '推荐一个 GPT 分组', claude: '推荐一个 Claude 分组', pricing: '站内价格怎么算？',
+    connect: '如何接入 API？', trial: '怎么申请体验额度？',
+  },
+  quickRepliesLabel: '快捷回复',
+  quickReplies: {
+    greeting: { label: '欢迎咨询', body: '你好，我是人工客服。请问有什么可以帮你？' },
+    details: { label: '补充信息', body: '请提供使用的模型、分组和报错时间。如果有错误码或请求 ID，也可以一起发来。请不要发送 API Key 或密码。' },
+    checking: { label: '正在排查', body: '收到，我正在核实。你可以先离开页面，有结果后我会在这里回复。' },
+    trialReceived: { label: '体验额度核实', body: '已收到你的体验额度申请。我们会核实申请资格，后续通过你填写的 QQ 或微信联系你。' },
+    resolved: { label: '请再试一次', body: '这边已处理，请再试一次。如果仍有问题，请把新的报错时间和错误提示发给我。' },
+  },
   aiConfig: {
     title: 'AI 客服配置',
     description: '配置客服模型服务端点、专用 API Key 和推理强度。密钥会加密保存且不会再次显示，保存后立即对后续会话生效。',

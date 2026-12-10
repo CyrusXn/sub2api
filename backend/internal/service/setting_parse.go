@@ -372,6 +372,7 @@ func (s *SettingService) parseSettings(settings map[string]string) *SystemSettin
 		PurchaseSubscriptionURL:                strings.TrimSpace(settings[SettingKeyPurchaseSubscriptionURL]),
 		AdminQuickActions:                      settings[SettingKeyAdminQuickActions],
 		CustomMenuItems:                        settings[SettingKeyCustomMenuItems],
+		SidebarAdminVisibility:                 settings[SettingKeySidebarAdminVisibility],
 		CustomEndpoints:                        settings[SettingKeyCustomEndpoints],
 		BackendModeEnabled:                     settings[SettingKeyBackendModeEnabled] == "true",
 	}

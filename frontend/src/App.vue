@@ -180,5 +180,5 @@ onMounted(async () => {
   <AnnouncementPopup />
   <AdminComplianceDialog />
   <VisitorSupport :key="authStore.user?.id ?? 'visitor'" :user-id="authStore.user?.id" :show-launcher="showSupportLauncher" :doc-url="supportDocUrl" />
-  <AdminSupportNotifier v-if="authStore.isAdmin && authStore.user" :key="authStore.user.id" :admin-id="authStore.user.id" />
+  <AdminSupportNotifier v-if="authStore.isAdmin && authStore.user" :key="authStore.user.id" :admin-id="authStore.user.id" :show-launcher="route.path !== '/setup' && route.path !== '/admin/support'" :offset-launcher="showSupportLauncher" />
 </template>

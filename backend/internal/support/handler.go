@@ -45,6 +45,7 @@ type Handler struct {
 	aiConfigStore assistantConfigStore
 	encryptor     assistantEncryptor
 	aiAllowlist   urlvalidator.ValidationOptions
+	publicGroups  func(context.Context) ([]service.PlazaGroup, error)
 }
 
 func NewHandler(db *sql.DB, encryptor service.SecretEncryptor, cfg *config.Config) *Handler {
@@ -53,6 +54,11 @@ func NewHandler(db *sql.DB, encryptor service.SecretEncryptor, cfg *config.Confi
 		RequireAllowlist: cfg.Security.URLAllowlist.Enabled,
 		AllowedHosts:     cfg.Security.URLAllowlist.UpstreamHosts,
 	}}
+}
+
+// SetPublicGroupsProvider 复用模型广场的公开目录作为本地 FAQ 数据源，不复制私有分组。
+func (h *Handler) SetPublicGroupsProvider(provider func(context.Context) ([]service.PlazaGroup, error)) {
+	h.publicGroups = provider
 }
 
 func (h *Handler) Status(c *gin.Context) {
@@ -221,8 +227,12 @@ func (h *Handler) Send(allowAI func(context.Context) bool) gin.HandlerFunc {
 			return
 		}
 		ctx := c.Request.Context()
-		ai := h.currentAssistant(ctx)
-		consented := req.AllowAI && ai != nil
+		localAnswer, knownQuestion := quickKnowledgeAnswer(body, nil)
+		var ai *assistant
+		if !knownQuestion {
+			ai = h.currentAssistant(ctx)
+		}
+		consented := req.AllowAI && ai != nil && !knownQuestion
 		conv, id, err := h.store.write(ctx, key, change{role: "visitor", body: body, aiAllowed: consented})
 		if err != nil {
 			respondVisitorError(c, err)
@@ -230,7 +240,14 @@ func (h *Handler) Send(allowAI func(context.Context) bool) gin.HandlerFunc {
 		}
 		if conv.Mode == modeAssistant {
 			answer := helpReply
-			if ai == nil {
+			if knownQuestion {
+				if h.publicGroups != nil && needsGroupRecommendation(body) {
+					if groups, err := h.publicGroups(ctx); err == nil {
+						localAnswer = recommendGroup(body, groups, isPublicTextModel)
+					}
+				}
+				answer = localAnswer
+			} else if ai == nil {
 				answer = aiNotConfiguredReply
 			}
 			usedAI := false

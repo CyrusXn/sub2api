@@ -26,6 +26,12 @@ const parkedHuman = ref(readSupportValue(`${tokenKey}:human`))
 const detail = ref<SupportDetail>()
 const status = ref<Awaited<ReturnType<typeof visitorSupport.status>>>()
 const message = ref('')
+const composer = ref<HTMLTextAreaElement>()
+const quickQuestions = ['gpt', 'claude', 'pricing', 'connect', 'trial'] as const
+function useQuickQuestion(key: typeof quickQuestions[number]) {
+  message.value = t(`support.quickQuestions.${key}`)
+  composer.value?.focus()
+}
 const error = ref('')
 const busy = ref(false)
 const loaded = ref(false)
@@ -228,10 +234,11 @@ onUnmounted(() => {
 
 <template>
   <Teleport to="body">
-    <button v-if="props.showLauncher" type="button" aria-haspopup="dialog" :aria-expanded="open" :aria-label="unread || parkedUnread ? `${t('support.title')} · ${t('support.new')}` : t('support.title')" class="btn btn-primary fixed bottom-5 right-4 z-30 !h-12 !min-w-12 !rounded-full !px-3 !py-0 text-sm font-bold shadow-lg shadow-indigo-950/25 ring-1 ring-white/30 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-indigo-500 sm:bottom-6 sm:right-6 sm:!px-4" @click="open = true">
+    <button v-if="props.showLauncher" type="button" aria-haspopup="dialog" :aria-expanded="open" :aria-label="unread || parkedUnread ? `${t('support.title')} · ${t('support.new')}` : t('support.title')" class="support-launcher fixed bottom-5 right-4 z-30 inline-flex h-12 min-w-12 items-center justify-center gap-2 rounded-full px-2.5 text-sm font-bold focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-indigo-500 dark:focus-visible:outline-indigo-300 sm:bottom-6 sm:right-6 sm:px-4" @click="open = true">
+      <span class="support-launcher-track" aria-hidden="true" />
       <Icon name="chat" size="lg" aria-hidden="true" />
       <span class="hidden sm:inline">{{ t('support.title') }}</span>
-      <span v-if="unread || parkedUnread" aria-hidden="true" class="!absolute right-1 top-1 h-3 w-3 rounded-full border-2 border-white bg-amber-300" />
+      <span v-if="unread || parkedUnread" aria-hidden="true" class="absolute right-1 top-1 h-3 w-3 rounded-full border-2 border-white bg-amber-300" />
     </button>
   </Teleport>
 
@@ -258,8 +265,11 @@ onUnmounted(() => {
       <SupportMessages :messages="detail?.messages || []" :conversation-id="detail?.id" class="h-[clamp(8rem,32dvh,19rem)] rounded-xl border border-slate-200 dark:border-dark-700" />
       <p v-if="error" role="alert" class="text-sm text-red-700 dark:text-red-300">{{ t(`support.errors.${error}`) }} <button v-if="error === 'full'" type="button" class="underline" @click="restart">{{ t('support.restart') }}</button></p>
       <form class="space-y-2" @submit.prevent="perform('message')">
+        <div v-if="!human" class="flex flex-wrap gap-1.5" role="group" :aria-label="t('support.quickQuestionsLabel')">
+          <button v-for="key in quickQuestions" :key="key" :data-quick-question="key" type="button" class="rounded-full border border-indigo-200 bg-indigo-50 px-2.5 py-1.5 text-xs font-semibold text-indigo-900 hover:bg-indigo-100 disabled:opacity-50 dark:border-indigo-800 dark:bg-indigo-950/50 dark:text-indigo-100 dark:hover:bg-indigo-900" :disabled="busy || (!!token && !loaded)" @click="useQuickQuestion(key)">{{ t(`support.quickQuestions.${key}`) }}</button>
+        </div>
         <p class="text-xs leading-5 text-slate-500 dark:text-dark-300">{{ t(human ? 'support.humanPrivacy' : status?.ai_enabled ? 'support.aiPrivacy' : 'support.helpPrivacy') }}</p>
-        <textarea v-model="message" rows="2" maxlength="1600" class="input min-h-12 resize-y focus:border-indigo-500 focus:ring-indigo-500/30" aria-describedby="support-send-shortcuts" :aria-label="t('support.writeMessage')" :placeholder="t('support.writeMessage')" :readonly="busy || (!!token && !loaded)" @keydown.enter="handleSendEnter($event, () => perform('message'))" />
+        <textarea ref="composer" v-model="message" rows="2" maxlength="1600" class="input min-h-12 resize-y focus:border-indigo-500 focus:ring-indigo-500/30" aria-describedby="support-send-shortcuts" :aria-label="t('support.writeMessage')" :placeholder="t('support.writeMessage')" :readonly="busy || (!!token && !loaded)" @keydown.enter="handleSendEnter($event, () => perform('message'))" />
         <div class="flex flex-wrap items-center justify-between gap-2 text-xs">
           <div class="space-y-1">
             <p id="support-send-shortcuts" class="text-slate-500 dark:text-dark-300">{{ t('support.sendShortcuts') }}</p>
@@ -275,6 +285,85 @@ onUnmounted(() => {
 </template>
 
 <style scoped>
+.support-launcher {
+  --launcher-track: #fff;
+  --launcher-fill: linear-gradient(105deg, #e2eff8, #e9e3f7 50%, #e2e8f7);
+  --launcher-inner-border: linear-gradient(125deg, #b39cec, #b4e4f7 40%, #a4cef5 65%, #b7a2ed);
+  isolation: isolate;
+  border: 2px solid #8dcbdc;
+  color: #4255ae;
+  box-shadow: 0 7px 16px rgb(44 44 107 / 22%);
+}
+
+.dark .support-launcher {
+  --launcher-track: #d5e1ff;
+  --launcher-fill: linear-gradient(105deg, #1f3b51, #352b55 60%, #293757);
+  --launcher-inner-border: linear-gradient(125deg, #8e73d1, #649ddd 55%, #9d85e0);
+  border-color: #659cba;
+  color: #e1dcff;
+  box-shadow: 0 7px 16px rgb(10 10 25 / 45%);
+}
+
+.support-launcher::before,
+.support-launcher-track {
+  position: absolute;
+  border-radius: inherit;
+  pointer-events: none;
+}
+
+.support-launcher::before {
+  content: '';
+  z-index: -1;
+  inset: 4px;
+  border: 2px solid transparent;
+  background: var(--launcher-fill) padding-box, var(--launcher-inner-border) border-box;
+}
+
+.support-launcher:hover::before {
+  filter: brightness(1.06);
+}
+
+/* 不透明的内框和按钮底色盖住轨道，只露出内外框之间的白色窄环。 */
+.support-launcher-track {
+  inset: 0;
+  z-index: -2;
+  overflow: hidden;
+  background: var(--launcher-track);
+}
+
+.support-launcher-track::before {
+  content: '';
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 110%;
+  aspect-ratio: 1;
+  background: conic-gradient(transparent 55%, #baa4ff 72%, #7979ef 86%, #73d4f5 92%, transparent 100%);
+  transform: translate(-50%, -50%);
+  animation: support-launcher-sweep 3.6s linear infinite;
+}
+
+.support-launcher:not(:hover, :focus-visible, [aria-expanded='true']) {
+  transform-origin: center bottom;
+  animation: support-launcher-jelly 7s ease-in-out infinite;
+}
+
+@keyframes support-launcher-sweep {
+  to { transform: translate(-50%, -50%) rotate(1turn); }
+}
+
+@keyframes support-launcher-jelly {
+  0%, 91%, 100% { transform: none; }
+  92.5% { transform: scale(1.045, 0.93); }
+  95% { transform: translateY(-5px) scale(0.97, 1.055); }
+  97.5% { transform: scale(1.025, 0.97); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .support-launcher:not(:hover, :focus-visible, [aria-expanded='true']) { animation: none; }
+  .support-launcher-track::before { display: none; }
+}
+
 .support-nav-button {
   @apply inline-flex h-9 w-[7.5rem] shrink-0 items-center justify-center gap-1 whitespace-nowrap rounded-lg px-1 py-0 text-xs font-semibold transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-indigo-500 disabled:cursor-not-allowed disabled:opacity-50;
 }

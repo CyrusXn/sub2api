@@ -2335,6 +2335,7 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 		TablePageSizeOptions:                                   updatedSettings.TablePageSizeOptions,
 		AdminQuickActions:                                      service.ParseAdminQuickActions(updatedSettings.AdminQuickActions),
 		CustomMenuItems:                                        dto.ParseCustomMenuItems(updatedSettings.CustomMenuItems),
+		SidebarAdminVisibility:                                 service.ParseSidebarMenuVisibility(previousSettings.SidebarAdminVisibility),
 		CustomEndpoints:                                        dto.ParseCustomEndpoints(updatedSettings.CustomEndpoints),
 		DefaultConcurrency:                                     updatedSettings.DefaultConcurrency,
 		DefaultBalance:                                         updatedSettings.DefaultBalance,

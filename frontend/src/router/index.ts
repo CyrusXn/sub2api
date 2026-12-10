@@ -545,7 +545,7 @@ const routes: RouteRecordRaw[] = [
     path: '/admin/channels/monitor-config',
     name: 'PublicGroupMonitorConfig',
     component: () => import('@/views/admin/PublicGroupMonitorConfigView.vue'),
-    meta: { requiresAuth: true, requiresAdmin: true, title: 'Public Group Monitoring', titleKey: 'nav.publicGroupMonitorConfig' }
+    meta: { requiresAuth: true, requiresAdmin: true, title: 'Channel Monitoring Settings', titleKey: 'nav.publicGroupMonitorConfig' }
   },
   {
     path: '/channel-status',

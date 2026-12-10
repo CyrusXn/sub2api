@@ -261,6 +261,7 @@ func (h *SettingHandler) GetSettings(c *gin.Context) {
 		TablePageSizeOptions:                                   settings.TablePageSizeOptions,
 		AdminQuickActions:                                      service.ParseAdminQuickActions(settings.AdminQuickActions),
 		CustomMenuItems:                                        dto.ParseCustomMenuItems(settings.CustomMenuItems),
+		SidebarAdminVisibility:                                 service.ParseSidebarMenuVisibility(settings.SidebarAdminVisibility),
 		CustomEndpoints:                                        dto.ParseCustomEndpoints(settings.CustomEndpoints),
 		DefaultConcurrency:                                     settings.DefaultConcurrency,
 		DefaultBalance:                                         settings.DefaultBalance,
@@ -539,4 +540,18 @@ func systemSettingsResponseData(settings dto.SystemSettings, authSourceDefaults 
 	data["force_email_on_third_party_signup"] = authSourceDefaults.ForceEmailOnThirdPartySignup
 
 	return data
+}
+
+// UpdateSidebarMenuVisibility 只更新侧栏展示，不改变任何路由访问权限。
+func (h *SettingHandler) UpdateSidebarMenuVisibility(c *gin.Context) {
+	var rules service.SidebarMenuVisibility
+	if err := c.ShouldBindJSON(&rules); err != nil || rules == nil {
+		response.BadRequest(c, "Invalid sidebar menu rules")
+		return
+	}
+	if err := h.settingService.UpdateSidebarMenuVisibility(c.Request.Context(), c.Param("scope"), rules); err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	response.Success(c, rules)
 }

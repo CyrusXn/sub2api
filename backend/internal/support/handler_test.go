@@ -63,7 +63,7 @@ func TestAssistantWithoutConfigurationRepliesWithSiteHelp(t *testing.T) {
 	req.Header.Set("Authorization", "Support "+token)
 	res := httptest.NewRecorder()
 	r.ServeHTTP(res, req)
-	if res.Code != http.StatusOK || saved.role != "assistant" || saved.aiAllowed || !strings.Contains(saved.body, "尚未启用") || strings.Contains(saved.body, "无法生成") {
+	if res.Code != http.StatusOK || saved.role != "assistant" || saved.aiAllowed || !strings.Contains(saved.body, "使用手册") || strings.Contains(saved.body, "无法生成") {
 		t.Fatalf("status=%d reply=%+v", res.Code, saved)
 	}
 }
@@ -231,8 +231,8 @@ func TestSupportWithoutConsentOrDuringHandoffDoesNotCallModel(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, tc := range []struct{ name, mode, json string }{
-		{"未明确同意", modeAssistant, `{"body":"如何接入"}`},
-		{"已转人工", modeHuman, `{"body":"如何接入","allow_ai":true}`},
+		{"未明确同意", modeAssistant, `{"body":"遇到一个未知错误"}`},
+		{"已转人工", modeHuman, `{"body":"遇到一个未知错误","allow_ai":true}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := &Handler{ai: &assistant{}, store: supportStoreStub{
@@ -322,7 +322,7 @@ func TestSupportAssistantReceivesOnlyConsentedMessages(t *testing.T) {
 			if op.role == "assistant" {
 				saved = op.body
 			} else {
-				posted = op.aiAllowed && op.body == "如何接入"
+				posted = op.aiAllowed && op.body == "我的程序遇到一个未知错误"
 			}
 			return conv, 3, nil
 		},
@@ -330,13 +330,13 @@ func TestSupportAssistantReceivesOnlyConsentedMessages(t *testing.T) {
 			return snapshot{conversation: conv, Messages: []message{
 				{ID: 1, Role: "visitor", Body: "private-no-consent"},
 				{ID: 2, Role: "visitor", Body: "此前已同意的内容", AIAllowed: true},
-				{ID: 3, Role: "visitor", Body: "如何接入", AIAllowed: true},
+				{ID: 3, Role: "visitor", Body: "我的程序遇到一个未知错误", AIAllowed: true},
 			}}, nil
 		},
 	}}
 	r := gin.New()
 	r.POST("/send", h.Send(func(context.Context) bool { return true }))
-	req := httptest.NewRequest(http.MethodPost, "/send", strings.NewReader(`{"body":"如何接入","allow_ai":true}`))
+	req := httptest.NewRequest(http.MethodPost, "/send", strings.NewReader(`{"body":"我的程序遇到一个未知错误","allow_ai":true}`))
 	req.Header.Set("Authorization", "Support "+token)
 	res := httptest.NewRecorder()
 	r.ServeHTTP(res, req)
@@ -345,7 +345,7 @@ func TestSupportAssistantReceivesOnlyConsentedMessages(t *testing.T) {
 	}
 	select {
 	case turns := <-received:
-		if len(turns) != 3 || turns[0].Role != "system" || turns[1] != (turn{"user", "此前已同意的内容"}) || turns[2] != (turn{"user", "如何接入"}) {
+		if len(turns) != 3 || turns[0].Role != "system" || turns[1] != (turn{"user", "此前已同意的内容"}) || turns[2] != (turn{"user", "我的程序遇到一个未知错误"}) {
 			t.Fatalf("unexpected model context: %#v", turns)
 		}
 	default:

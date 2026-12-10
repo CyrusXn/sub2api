@@ -217,7 +217,7 @@ export default {
     channelPricing: 'Channel Pricing',
     channelMonitor: 'Channel Monitor',
     channelStatus: 'Channel Status',
-    publicGroupMonitorConfig: 'Public group monitoring setup',
+    publicGroupMonitorConfig: 'Channel Monitoring Settings',
     riskControl: 'Risk Control',
     securityAudit: 'Security Audit',
     contentModeration: 'Content Moderation',

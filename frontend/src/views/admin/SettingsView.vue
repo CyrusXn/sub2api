@@ -1,5 +1,5 @@
 <template>
-  <AppLayout>
+  <AppLayout v-slot="{ sidebarMenus }">
     <div class="mx-auto max-w-6xl space-y-6">
       <!-- Loading State -->
       <div v-if="loading" class="flex items-center justify-center py-12">
@@ -6350,6 +6350,7 @@
 
         <!-- Tab: General -->
         <div v-show="activeTab === 'general'" class="space-y-6">
+          <SidebarMenuSettings v-if="sidebarMenus" :settings="sidebarMenus" />
           <section class="card p-6" aria-labelledby="quick-actions-title">
             <h2 id="quick-actions-title" class="text-lg font-semibold text-gray-900 dark:text-white">常用功能</h2>
             <p class="mt-1 text-sm text-gray-500 dark:text-gray-400">仅管理员可见，保存后同步到仪表盘快捷操作和可拖动悬浮按钮。支持站内路径（如 /admin/users）或 HTTP(S) 地址。</p>
@@ -8992,6 +8993,7 @@ import type {
 } from "@/types";
 import type { ProviderInstance } from "@/types/payment";
 import AppLayout from "@/components/layout/AppLayout.vue";
+import SidebarMenuSettings from "@/components/admin/settings/SidebarMenuSettings.vue";
 import Icon from "@/components/icons/Icon.vue";
 import Select, { type SelectOption } from "@/components/common/Select.vue";
 import {

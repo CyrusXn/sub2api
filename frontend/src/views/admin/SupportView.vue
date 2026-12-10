@@ -15,6 +15,12 @@ const items = ref<SupportConversation[]>([])
 const current = ref<number>()
 const detail = ref<SupportDetail>()
 const draft = ref('')
+const composer = ref<HTMLTextAreaElement>()
+const quickReplies = ['greeting', 'details', 'checking', 'trialReceived', 'resolved'] as const
+function useQuickReply(key: typeof quickReplies[number]) {
+  draft.value = t(`support.quickReplies.${key}.body`)
+  composer.value?.focus()
+}
 const offset = ref(0)
 const hasMore = ref(false)
 const ready = ref(false)
@@ -167,7 +173,11 @@ onUnmounted(() => {
             </header>
             <SupportMessages :messages="detail.messages" :conversation-id="detail.id" staff class="h-[clamp(14rem,52dvh,36rem)]" />
             <form class="space-y-2 border-t border-slate-200 p-4 dark:border-dark-700" @submit.prevent="reply">
-              <textarea v-model="draft" class="input focus:border-indigo-500 focus:ring-indigo-500/30" rows="3" maxlength="1600" :aria-label="t('support.writeReply')" :placeholder="t('support.writeReply')" :readonly="busy" @keydown.enter="handleSendEnter($event, reply)" />
+              <div class="flex flex-wrap items-center gap-2" role="group" :aria-label="t('support.quickRepliesLabel')">
+                <span class="text-xs font-semibold text-slate-500 dark:text-dark-200">{{ t('support.quickRepliesLabel') }}</span>
+                <button v-for="key in quickReplies" :key="key" type="button" class="rounded-full border border-indigo-200 bg-indigo-50 px-2.5 py-1.5 text-xs font-semibold text-indigo-900 hover:bg-indigo-100 disabled:opacity-50 dark:border-indigo-800 dark:bg-indigo-950/50 dark:text-indigo-100 dark:hover:bg-indigo-900" :disabled="busy" @click="useQuickReply(key)">{{ t(`support.quickReplies.${key}.label`) }}</button>
+              </div>
+              <textarea ref="composer" v-model="draft" class="input focus:border-indigo-500 focus:ring-indigo-500/30" rows="3" maxlength="1600" :aria-label="t('support.writeReply')" :placeholder="t('support.writeReply')" :readonly="busy" @keydown.enter="handleSendEnter($event, reply)" />
               <p class="text-xs text-slate-500 dark:text-dark-300">{{ t('support.sendShortcuts') }}</p>
               <p v-if="replyError" role="alert" class="text-sm text-red-700 dark:text-red-300">{{ t(`support.errors.${replyError}`) }}</p>
               <button type="submit" class="btn btn-primary" :disabled="busy || !draft.trim()">{{ t(busy ? 'support.sending' : 'support.sendReply') }}</button>

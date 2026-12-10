@@ -55,6 +55,35 @@ describe('游客客服', () => {
     vi.mocked(visitorSupport.trialEligibility).mockResolvedValue({ eligibility: 'eligible' })
   })
 
+  it('在线客服入口默认显示独立的流光夹层，点按仍打开客服弹窗', async () => {
+    const wrapper = mountSupport()
+    try {
+      const launcher = wrapper.get('button[aria-haspopup="dialog"]')
+      expect(launcher.get('.support-launcher-track').attributes('aria-hidden')).toBe('true')
+      expect(launcher.classes()).toContain('support-launcher')
+      expect(launcher.classes()).not.toContain('btn-primary')
+      expect(launcher.attributes('aria-expanded')).toBe('false')
+      await launcher.trigger('click')
+      await flushPromises()
+      expect(wrapper.get('textarea').exists()).toBe(true)
+      expect(wrapper.get('button[aria-haspopup="dialog"]').attributes('aria-expanded')).toBe('true')
+    } finally { wrapper.unmount() }
+  })
+
+  it('点击快捷问题只填入草稿，由访客确认发送', async () => {
+    const wrapper = mountSupport()
+    try {
+      await wrapper.get('button').trigger('click')
+      await flushPromises()
+      await wrapper.get('[data-quick-question="gpt"]').trigger('click')
+      expect(wrapper.get('textarea').element.value).toBe('support.quickQuestions.gpt')
+      expect(visitorSupport.send).not.toHaveBeenCalled()
+      await wrapper.get('form').trigger('submit')
+      await flushPromises()
+      expect(visitorSupport.send).toHaveBeenCalledWith('visitor-test-session', 'support.quickQuestions.gpt', true)
+    } finally { wrapper.unmount() }
+  })
+
   it.each(['recharged', 'already_applied'] as const)('申领状态为 %s 时不显示入口，也不在登录回跳时展示表单', async (eligibility) => {
     beginTrialIntent()
     vi.mocked(visitorSupport.trialEligibility).mockResolvedValue({ eligibility })
