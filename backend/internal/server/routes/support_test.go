@@ -79,7 +79,7 @@ func TestSupportAuthenticatedRoutesRequireValidUserJWT(t *testing.T) {
 		t.Fatal(err)
 	}
 	r := gin.New()
-	RegisterSupportRoutes(r.Group("/api/v1"), support.NewHandler(db), rdb, jwtAuth)
+	RegisterSupportRoutes(r.Group("/api/v1"), support.NewHandler(db, nil, cfg), rdb, jwtAuth)
 	request := func(path, header, body string) *httptest.ResponseRecorder {
 		res := httptest.NewRecorder()
 		req := httptest.NewRequest(http.MethodPost, "/api/v1/support"+path, strings.NewReader(body))
@@ -92,6 +92,15 @@ func TestSupportAuthenticatedRoutesRequireValidUserJWT(t *testing.T) {
 			if res := request(path, header, ""); res.Code != http.StatusUnauthorized || res.Header().Get("Cache-Control") != "no-store" {
 				t.Fatalf("%s: wanted no-cache 401, got %d", path, res.Code)
 			}
+		}
+	}
+	for _, header := range []string{"", "Support " + token, "Bearer not-a-jwt"} {
+		res := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/support/trial/eligibility?user_id=99", nil)
+		req.Header.Set("Authorization", header)
+		r.ServeHTTP(res, req)
+		if res.Code != http.StatusUnauthorized || res.Header().Get("Cache-Control") != "no-store" {
+			t.Fatalf("trial eligibility: wanted no-cache 401, got %d", res.Code)
 		}
 	}
 	mock.ExpectExec(`DELETE FROM support_conversations WHERE id IN (
@@ -139,6 +148,28 @@ func TestSupportStaffOnlyRequiresAdminJWTAndDisablesCache(t *testing.T) {
 		r.ServeHTTP(res, httptest.NewRequest(http.MethodGet, "/staff", nil))
 		if res.Code != tc.status || res.Header().Get("Cache-Control") != "no-store" {
 			t.Errorf("%q: status=%d want=%d; cache=%q", tc.method, res.Code, tc.status, res.Header().Get("Cache-Control"))
+		}
+	}
+}
+
+func TestSupportAIConfigRequiresAdminJWTAndDisablesCache(t *testing.T) {
+	for _, method := range []string{http.MethodGet, http.MethodPut} {
+		for _, authMethod := range []string{"", "admin_api_key", "jwt"} {
+			r := gin.New()
+			admin := r.Group("/api/v1/admin", func(c *gin.Context) { c.Set("auth_method", authMethod) })
+			registerAdminSupportRoutes(admin, &support.Handler{})
+			res := httptest.NewRecorder()
+			r.ServeHTTP(res, httptest.NewRequest(method, "/api/v1/admin/support/ai-config", nil))
+			want := http.StatusForbidden
+			if authMethod == "jwt" {
+				want = http.StatusOK
+				if method == http.MethodPut {
+					want = http.StatusBadRequest // 已通过授权，到达请求体校验
+				}
+			}
+			if res.Code != want || res.Header().Get("Cache-Control") != "no-store" {
+				t.Errorf("%s %q: status=%d want=%d; cache=%q", method, authMethod, res.Code, want, res.Header().Get("Cache-Control"))
+			}
 		}
 	}
 }

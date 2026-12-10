@@ -7,11 +7,12 @@ import en from '@/i18n/locales/en/support'
 import zh from '@/i18n/locales/zh/support'
 import VisitorSupport from '../VisitorSupport.vue'
 import { notifySupport, openTrialSupport } from '../notifications'
+import { beginTrialIntent } from '../interactions'
 import { SupportError, visitorSupport, type SupportDetail } from '@/api/support'
 
 vi.mock('@/api/support', async importOriginal => ({
   ...await importOriginal<typeof import('@/api/support')>(),
-  visitorSupport: { status: vi.fn(), create: vi.fn(), detail: vi.fn(), send: vi.fn(), handoff: vi.fn(), submitTrial: vi.fn(), createAuthenticated: vi.fn() },
+  visitorSupport: { status: vi.fn(), create: vi.fn(), detail: vi.fn(), send: vi.fn(), handoff: vi.fn(), trialEligibility: vi.fn(), submitTrial: vi.fn(), createAuthenticated: vi.fn() },
 }))
 
 vi.mock('../notifications', async importOriginal => ({
@@ -51,6 +52,20 @@ describe('游客客服', () => {
     vi.mocked(visitorSupport.create).mockResolvedValue({ token: 'visitor-test-session' })
     vi.mocked(visitorSupport.detail).mockResolvedValue(baseDetail)
     vi.mocked(visitorSupport.send).mockResolvedValue(baseDetail)
+    vi.mocked(visitorSupport.trialEligibility).mockResolvedValue({ eligibility: 'eligible' })
+  })
+
+  it.each(['recharged', 'already_applied'] as const)('申领状态为 %s 时不显示入口，也不在登录回跳时展示表单', async (eligibility) => {
+    beginTrialIntent()
+    vi.mocked(visitorSupport.trialEligibility).mockResolvedValue({ eligibility })
+    const wrapper = mountSupport(42)
+    try {
+      await flushPromises()
+      expect(wrapper.find('#support-contact').exists()).toBe(false)
+      await wrapper.get('button').trigger('click')
+      await flushPromises()
+      expect(wrapper.text()).not.toContain('support.claimTrial')
+    } finally { wrapper.unmount() }
   })
 
   it.each([['zh', zh], ['en', en]] as const)('%s 申领表单使用真实翻译并默认选择 QQ', async (locale, support) => {
@@ -108,6 +123,32 @@ describe('游客客服', () => {
       expect(visitorSupport.send).not.toHaveBeenCalled()
       expect(visitorSupport.handoff).not.toHaveBeenCalled()
       expect(wrapper.text()).toContain('support.trialSubmitted')
+      wrapper.getComponent({ name: 'SupportTrialDialog' }).vm.$emit('close')
+      await flushPromises()
+      openTrialSupport()
+      await flushPromises()
+      expect(wrapper.find('#support-contact').exists()).toBe(false)
+    } finally { wrapper.unmount() }
+  })
+
+  it.each([
+    ['SUPPORT_TRIAL_ALREADY_APPLIED', 'support.trialAlreadyApplied'],
+    ['SUPPORT_TRIAL_RECHARGED', 'support.trialRecharged'],
+  ])('提交时服务端返回 %s 后不再展示申领表单', async (reason, message) => {
+    vi.mocked(visitorSupport.submitTrial).mockRejectedValue({ status: 409, reason })
+    const wrapper = mountSupport(42)
+    try {
+      openTrialSupport()
+      await flushPromises()
+      await wrapper.get('#support-contact').setValue('123456')
+      await wrapper.get('form').trigger('submit')
+      await flushPromises()
+      expect(wrapper.text()).toContain(message)
+      expect(wrapper.find('#support-contact').exists()).toBe(false)
+      wrapper.getComponent({ name: 'SupportTrialDialog' }).vm.$emit('close')
+      await wrapper.get('button').trigger('click')
+      await flushPromises()
+      expect(wrapper.text()).not.toContain('support.claimTrial')
     } finally { wrapper.unmount() }
   })
 

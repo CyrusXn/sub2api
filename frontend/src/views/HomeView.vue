@@ -106,7 +106,7 @@
         <div class="flex min-w-0 flex-wrap items-center gap-1.5 sm:gap-2">
           <a
             v-if="docUrl" data-testid="home-manual" :href="docUrl" target="_blank" rel="noopener noreferrer"
-            class="public-home-action public-home-action--mint"
+            class="public-home-action public-home-action--violet"
           >
             <Icon name="book" size="sm" aria-hidden="true" /> {{ t('home.publicCatalog.manual') }}
             <Icon name="chevronRight" size="sm" aria-hidden="true" />

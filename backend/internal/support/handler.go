@@ -3,18 +3,34 @@ package support
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"net/http"
 	"regexp"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/response"
+	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/Wei-Shaw/sub2api/internal/util/urlvalidator"
 	"github.com/gin-gonic/gin"
+)
+
+const (
+	trialEligible       = "eligible"
+	trialRecharged      = "recharged"
+	trialAlreadyApplied = "already_applied"
+)
+
+var (
+	errTrialRecharged      = errors.New("trial unavailable: user has recharge history")
+	errTrialAlreadyApplied = errors.New("trial already applied")
 )
 
 type store interface {
 	create(context.Context, string, int64) error
+	trialEligibility(context.Context, int64) (string, error)
 	createTrial(context.Context, string, int64, string) error
 	detail(context.Context, lookup) (snapshot, error)
 	inbox(context.Context, int) ([]inboxItem, error)
@@ -24,14 +40,23 @@ type store interface {
 }
 
 type Handler struct {
-	store store
-	ai    *assistant
+	store         store
+	ai            *assistant
+	aiConfigStore assistantConfigStore
+	encryptor     assistantEncryptor
+	aiAllowlist   urlvalidator.ValidationOptions
 }
 
-func NewHandler(db *sql.DB) *Handler { return &Handler{store: sqlStore{db}, ai: assistantFromEnv()} }
+func NewHandler(db *sql.DB, encryptor service.SecretEncryptor, cfg *config.Config) *Handler {
+	s := sqlStore{db}
+	return &Handler{store: s, ai: assistantFromEnv(), aiConfigStore: s, encryptor: encryptor, aiAllowlist: urlvalidator.ValidationOptions{
+		RequireAllowlist: cfg.Security.URLAllowlist.Enabled,
+		AllowedHosts:     cfg.Security.URLAllowlist.UpstreamHosts,
+	}}
+}
 
 func (h *Handler) Status(c *gin.Context) {
-	response.Success(c, gin.H{"human_open": isOpen(time.Now()), "ai_enabled": h.ai != nil})
+	response.Success(c, gin.H{"human_open": isOpen(time.Now()), "ai_enabled": h.currentAssistant(c.Request.Context()) != nil})
 }
 
 func (h *Handler) Create(c *gin.Context) {
@@ -90,7 +115,24 @@ func (h *Handler) CreateTrial(c *gin.Context, userID int64) {
 	response.Success(c, nil)
 }
 
+func (h *Handler) TrialEligibility(c *gin.Context, userID int64) {
+	eligibility, err := h.store.trialEligibility(c.Request.Context(), userID)
+	if err != nil {
+		respondError(c, err)
+		return
+	}
+	response.Success(c, gin.H{"eligibility": eligibility})
+}
+
 func respondError(c *gin.Context, err error) {
+	if errors.Is(err, errTrialAlreadyApplied) {
+		response.ErrorWithDetails(c, http.StatusConflict, "该账号已提交过体验额度申请", "SUPPORT_TRIAL_ALREADY_APPLIED", nil)
+		return
+	}
+	if errors.Is(err, errTrialRecharged) {
+		response.ErrorWithDetails(c, http.StatusConflict, "已有充值记录的账号不能申请新用户体验额度", "SUPPORT_TRIAL_RECHARGED", nil)
+		return
+	}
 	code, text := mapError(err)
 	response.Error(c, code, text)
 }
@@ -179,7 +221,8 @@ func (h *Handler) Send(allowAI func(context.Context) bool) gin.HandlerFunc {
 			return
 		}
 		ctx := c.Request.Context()
-		consented := req.AllowAI && h.ai != nil
+		ai := h.currentAssistant(ctx)
+		consented := req.AllowAI && ai != nil
 		conv, id, err := h.store.write(ctx, key, change{role: "visitor", body: body, aiAllowed: consented})
 		if err != nil {
 			respondVisitorError(c, err)
@@ -187,11 +230,14 @@ func (h *Handler) Send(allowAI func(context.Context) bool) gin.HandlerFunc {
 		}
 		if conv.Mode == modeAssistant {
 			answer := helpReply
+			if ai == nil {
+				answer = aiNotConfiguredReply
+			}
 			usedAI := false
 			if consented && allowAI(ctx) {
 				if current, err := h.store.detail(ctx, key); err == nil && current.Mode == modeAssistant && current.LatestVisitorID == id {
 					if turns := assistantTurns(current.Messages, id); len(turns) > 0 {
-						answer = h.ai.reply(ctx, turns)
+						answer = ai.reply(ctx, turns)
 						usedAI = answer != helpReply
 					}
 				}

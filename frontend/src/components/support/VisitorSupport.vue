@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, inject, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRouter } from 'vue-router'
 import { useAppStore } from '@/stores/app'
@@ -11,11 +11,13 @@ import SupportTrialDialog from './SupportTrialDialog.vue'
 import { SupportError, visitorSupport, type SupportDetail } from '@/api/support'
 import { newStaffMessageIDs, notifySupport, readSupportValue, supportEvent, writeSupportValue } from './notifications'
 import { beginTrialIntent, consumeTrialIntent, handleSendEnter } from './interactions'
+import { createTrialEligibility, trialEligibilityKey } from './trialEligibility'
 
 const props = defineProps<{ showLauncher: boolean; docUrl?: string; userId?: number }>()
 const { t } = useI18n()
 const router = useRouter()
 const appStore = useAppStore()
+const { canClaim, refresh: refreshTrialEligibility, resolve: resolveTrialEligibility } = inject(trialEligibilityKey, undefined) ?? createTrialEligibility(() => props.userId)
 const open = ref(false)
 const trial = ref(false)
 const tokenKey = props.userId ? `token:${props.userId}` : 'token'
@@ -185,9 +187,15 @@ function openAssistant() {
   writeSupportValue(`${tokenKey}:ai`, '')
 }
 
-function openTrial() {
+async function openTrial() {
+  if (props.userId) {
+    await refreshTrialEligibility()
+    if (!mounted || !canClaim.value) return
+    open.value = false
+    trial.value = true
+    return
+  }
   open.value = false
-  if (props.userId) { trial.value = true; return }
   beginTrialIntent()
   appStore.showWarning(t('support.signInToClaim'))
   void router.push('/login')
@@ -198,11 +206,11 @@ function restart() {
   seenInPage = undefined
   token.value = ''; writeSupportValue(tokenKey, ''); detail.value = undefined; error.value = ''; unread.value = false
 }
-watch(open, value => { if (value) { acknowledge(); void sync(true) } })
+watch(open, value => { if (value) { acknowledge(); void sync(true); void refreshTrialEligibility() } })
 watch(() => props.showLauncher, value => { if (!value) open.value = false })
 onMounted(() => {
   mounted = true
-  if (props.userId && consumeTrialIntent()) trial.value = true
+  if (props.userId && consumeTrialIntent()) void openTrial()
   window.addEventListener(supportEvent, openTrial)
   window.addEventListener('focus', syncVisible)
   document.addEventListener('visibilitychange', syncVisible)
@@ -220,37 +228,38 @@ onUnmounted(() => {
 
 <template>
   <Teleport to="body">
-    <button v-if="props.showLauncher" type="button" aria-haspopup="dialog" :aria-expanded="open" :aria-label="unread || parkedUnread ? `${t('support.title')} · ${t('support.new')}` : t('support.title')" class="fixed bottom-5 right-4 z-30 inline-flex h-12 min-w-12 items-center justify-center gap-2 rounded-full bg-teal-800 px-3 text-sm font-bold text-white shadow-lg shadow-teal-950/25 ring-1 ring-white/30 hover:bg-teal-700 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-teal-600 sm:bottom-6 sm:right-6 sm:px-4" @click="open = true">
+    <button v-if="props.showLauncher" type="button" aria-haspopup="dialog" :aria-expanded="open" :aria-label="unread || parkedUnread ? `${t('support.title')} · ${t('support.new')}` : t('support.title')" class="btn btn-primary fixed bottom-5 right-4 z-30 !h-12 !min-w-12 !rounded-full !px-3 !py-0 text-sm font-bold shadow-lg shadow-indigo-950/25 ring-1 ring-white/30 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-indigo-500 sm:bottom-6 sm:right-6 sm:!px-4" @click="open = true">
       <Icon name="chat" size="lg" aria-hidden="true" />
       <span class="hidden sm:inline">{{ t('support.title') }}</span>
-      <span v-if="unread || parkedUnread" aria-hidden="true" class="absolute right-0 top-0 h-3 w-3 rounded-full border-2 border-white bg-amber-300" />
+      <span v-if="unread || parkedUnread" aria-hidden="true" class="!absolute right-1 top-1 h-3 w-3 rounded-full border-2 border-white bg-amber-300" />
     </button>
   </Teleport>
 
   <BaseDialog :show="open" :title="t(human ? 'support.humanMode' : 'support.title')" @close="open = false">
     <div class="space-y-3">
-      <div class="rounded-xl bg-teal-50 px-3.5 py-3 text-sm leading-6 text-teal-950 dark:bg-teal-950/50 dark:text-teal-100">
+      <div class="rounded-xl bg-indigo-50 px-3.5 py-3 text-sm leading-6 text-indigo-950 dark:bg-indigo-950/50 dark:text-indigo-100">
         <p class="flex flex-wrap items-center gap-x-2 font-bold">
           <span class="h-2 w-2 rounded-full" :class="status?.human_open ? 'bg-emerald-500' : 'bg-amber-500'" aria-hidden="true"></span>
           {{ t(status ? status.human_open ? 'support.onDuty' : 'support.offDuty' : 'support.hoursLabel') }}
           <span class="text-xs font-normal">{{ t('support.hours') }}</span>
         </p>
-        <p v-if="!status?.human_open" class="mt-1 text-sm font-semibold">{{ t('support.wechatAfterHours') }} <strong class="select-all rounded bg-white/70 px-1.5 py-0.5 font-mono dark:bg-teal-900">{{ t('auth.wechatGroupContactId') }}</strong></p>
+        <p v-if="!status?.human_open" class="mt-1 text-sm font-semibold">{{ t('support.wechatAfterHours') }} <strong class="select-all rounded bg-white/70 px-1.5 py-0.5 font-mono dark:bg-indigo-900">{{ t('auth.wechatGroupContactId') }}</strong></p>
       </div>
+      <p v-if="!human && status?.ai_enabled === false" role="status" class="text-xs text-indigo-800 dark:text-indigo-200">{{ t('support.aiDisabled') }}</p>
       <div class="flex flex-nowrap gap-1.5 overflow-x-auto pb-1 text-xs font-semibold">
-        <button v-if="!human" type="button" class="shrink-0 whitespace-nowrap rounded-lg bg-teal-700 px-2 py-2 text-white hover:bg-teal-800 dark:bg-teal-400 dark:text-teal-950" :disabled="busy || (!!token && !loaded)" @click="openHuman">
-          {{ t(parkedHuman || status?.human_open ? 'support.handoff' : 'support.leaveMessage') }}<span v-if="parkedUnread" class="ml-1" :aria-label="t('support.new')">●</span>
+        <button v-if="!human" type="button" class="btn btn-primary support-nav-button" :disabled="busy || (!!token && !loaded)" @click="openHuman">
+          {{ t(parkedHuman || status?.human_open ? 'support.handoff' : 'support.leaveMessage') }}<span v-if="parkedUnread" class="!absolute right-1 top-1 h-1.5 w-1.5 rounded-full bg-amber-400" :aria-label="t('support.new')" />
         </button>
-        <button v-else type="button" class="shrink-0 whitespace-nowrap rounded-lg bg-teal-700 px-2 py-2 text-white hover:bg-teal-800 dark:bg-teal-400 dark:text-teal-950" :disabled="busy" @click="openAssistant">{{ t('support.backToAI') }}</button>
-        <RouterLink to="/model-factory" class="inline-flex shrink-0 items-center gap-0.5 whitespace-nowrap rounded-lg bg-indigo-100 px-2 py-2 text-indigo-900 hover:bg-indigo-200 dark:bg-indigo-900 dark:text-indigo-100" @click="open = false">{{ t('modelFactory.title') }} <Icon name="chevronRight" size="sm" aria-hidden="true" /></RouterLink>
-        <a v-if="docUrl" :href="docUrl" class="inline-flex shrink-0 items-center gap-0.5 whitespace-nowrap rounded-lg bg-sky-100 px-2 py-2 text-sky-900 hover:bg-sky-200 dark:bg-sky-900 dark:text-sky-100" target="_blank" rel="noopener noreferrer">{{ t('home.publicCatalog.manual') }} <Icon name="chevronRight" size="sm" aria-hidden="true" /></a>
-        <button type="button" class="shrink-0 whitespace-nowrap rounded-lg bg-amber-200 px-2 py-2 font-bold text-amber-950 hover:bg-amber-300" :disabled="busy" @click="openTrial">{{ t('support.claimTrial') }}</button>
+        <button v-else type="button" class="btn btn-primary support-nav-button" :disabled="busy" @click="openAssistant">{{ t('support.backToAI') }}</button>
+        <RouterLink to="/model-factory" class="support-nav-button bg-indigo-100 text-indigo-900 hover:bg-indigo-200 dark:bg-indigo-900 dark:text-indigo-100 dark:hover:bg-indigo-800" @click="open = false">{{ t('modelFactory.title') }} <Icon name="chevronRight" size="sm" aria-hidden="true" /></RouterLink>
+        <a v-if="docUrl" :href="docUrl" class="support-nav-button bg-indigo-100 text-indigo-900 hover:bg-indigo-200 dark:bg-indigo-900 dark:text-indigo-100 dark:hover:bg-indigo-800" target="_blank" rel="noopener noreferrer">{{ t('home.publicCatalog.manual') }} <Icon name="chevronRight" size="sm" aria-hidden="true" /></a>
+        <button v-if="canClaim" type="button" class="shrink-0 whitespace-nowrap rounded-lg bg-amber-200 px-2 py-2 font-bold text-amber-950 hover:bg-amber-300" :disabled="busy" @click="openTrial">{{ t('support.claimTrial') }}</button>
       </div>
       <SupportMessages :messages="detail?.messages || []" :conversation-id="detail?.id" class="h-[clamp(8rem,32dvh,19rem)] rounded-xl border border-slate-200 dark:border-dark-700" />
       <p v-if="error" role="alert" class="text-sm text-red-700 dark:text-red-300">{{ t(`support.errors.${error}`) }} <button v-if="error === 'full'" type="button" class="underline" @click="restart">{{ t('support.restart') }}</button></p>
       <form class="space-y-2" @submit.prevent="perform('message')">
         <p class="text-xs leading-5 text-slate-500 dark:text-dark-300">{{ t(human ? 'support.humanPrivacy' : status?.ai_enabled ? 'support.aiPrivacy' : 'support.helpPrivacy') }}</p>
-        <textarea v-model="message" rows="2" maxlength="1600" class="input min-h-12 resize-y" aria-describedby="support-send-shortcuts" :aria-label="t('support.writeMessage')" :placeholder="t('support.writeMessage')" :readonly="busy || (!!token && !loaded)" @keydown.enter="handleSendEnter($event, () => perform('message'))" />
+        <textarea v-model="message" rows="2" maxlength="1600" class="input min-h-12 resize-y focus:border-indigo-500 focus:ring-indigo-500/30" aria-describedby="support-send-shortcuts" :aria-label="t('support.writeMessage')" :placeholder="t('support.writeMessage')" :readonly="busy || (!!token && !loaded)" @keydown.enter="handleSendEnter($event, () => perform('message'))" />
         <div class="flex flex-wrap items-center justify-between gap-2 text-xs">
           <div class="space-y-1">
             <p id="support-send-shortcuts" class="text-slate-500 dark:text-dark-300">{{ t('support.sendShortcuts') }}</p>
@@ -262,5 +271,11 @@ onUnmounted(() => {
       <p v-if="token && !loaded" role="status" class="text-xs">{{ t('support.loading') }}</p>
     </div>
   </BaseDialog>
-  <SupportTrialDialog v-if="trial" @close="trial = false" />
+  <SupportTrialDialog v-if="trial" @close="trial = false" @ineligible="resolveTrialEligibility" />
 </template>
+
+<style scoped>
+.support-nav-button {
+  @apply inline-flex h-9 w-[7.5rem] shrink-0 items-center justify-center gap-1 whitespace-nowrap rounded-lg px-1 py-0 text-xs font-semibold transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-indigo-500 disabled:cursor-not-allowed disabled:opacity-50;
+}
+</style>

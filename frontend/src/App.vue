@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { RouterView, useRouter, useRoute } from 'vue-router'
-import { computed, defineAsyncComponent, onMounted, onBeforeUnmount, watch } from 'vue'
+import { computed, defineAsyncComponent, onMounted, onBeforeUnmount, provide, watch } from 'vue'
 import Toast from '@/components/common/Toast.vue'
 import NavigationProgress from '@/components/common/NavigationProgress.vue'
 import AdminComplianceDialog from '@/components/admin/AdminComplianceDialog.vue'
@@ -14,6 +14,7 @@ import { resolveSiteBillingMode } from '@/utils/siteBillingMode'
 import { sanitizeUrl } from '@/utils/url'
 import VisitorSupport from '@/components/support/VisitorSupport.vue'
 import { requestSupportNotificationPermission } from '@/components/support/notifications'
+import { createTrialEligibility, trialEligibilityKey } from '@/components/support/trialEligibility'
 
 const router = useRouter()
 const route = useRoute()
@@ -27,6 +28,9 @@ const AdminSupportNotifier = defineAsyncComponent(() => import('@/components/sup
 // 公共页和用户控制台共享游客客服；后台仍使用自己的客服工作台。
 const showSupportLauncher = computed(() => route.path !== '/setup' && route.path !== '/admin' && !route.path.startsWith('/admin/'))
 const supportDocUrl = computed(() => sanitizeUrl(appStore.cachedPublicSettings?.doc_url || appStore.docUrl || ''))
+const trialEligibility = createTrialEligibility(() => authStore.user?.id)
+provide(trialEligibilityKey, trialEligibility)
+watch(() => route.path, path => { if (path === '/home') void trialEligibility.refresh() })
 
 function updateDocumentTitle() {
   const customMenuItems = [

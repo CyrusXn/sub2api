@@ -1,16 +1,16 @@
 <template>
   <main class="mx-auto w-full max-w-7xl flex-1 px-4 pb-12 pt-6 sm:px-8 sm:pt-9">
     <section class="home-intro relative isolate overflow-hidden rounded-2xl bg-slate-950 px-5 py-6 text-white sm:px-8 sm:py-8">
-      <div class="grid items-center gap-5 lg:grid-cols-[minmax(0,1fr)_minmax(19rem,0.55fr)]">
+      <div class="grid items-center gap-5" :class="{ 'lg:grid-cols-[minmax(0,1fr)_minmax(19rem,0.55fr)]': canClaimTrial }">
         <div>
-          <p class="mb-3 text-xs font-semibold tracking-widest text-teal-200">{{ siteName }} <span class="mx-1 text-teal-600">/</span> {{ t('home.publicCatalog.eyebrow') }}</p>
+          <p class="mb-3 text-xs font-semibold tracking-widest text-indigo-200">{{ siteName }} <span class="mx-1 text-indigo-400">/</span> {{ t('home.publicCatalog.eyebrow') }}</p>
           <div class="max-w-2xl">
             <h1 class="text-2xl font-bold tracking-tight sm:text-4xl">{{ t('home.publicCatalog.headline') }}</h1>
             <p class="mt-2 text-sm leading-relaxed text-slate-300 sm:text-base">{{ t('home.publicCatalog.intro') }}</p>
           </div>
           <router-link
             :to="dashboardPath"
-            class="mt-5 inline-flex min-h-11 items-center justify-center gap-2 rounded-lg bg-teal-300 px-5 py-2 text-base font-bold text-slate-950 shadow-sm hover:bg-teal-200 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-teal-200"
+            class="btn btn-primary mt-5 min-h-11 px-5 py-2 text-base font-bold"
           >
             {{ t('home.goToDashboard') }} <Icon name="chevronRight" size="md" aria-hidden="true" />
           </router-link>
@@ -20,7 +20,7 @@
             <a href="#home-guide" class="home-intro-link" @click="highlightPanel">{{ t('home.publicCatalog.guideTitle') }} <Icon name="chevronDown" size="sm" aria-hidden="true" /></a>
           </div>
         </div>
-        <section id="home-trial" data-testid="home-trial" aria-labelledby="home-trial-title" class="home-trial relative min-w-0 overflow-hidden rounded-xl border p-4 text-teal-50 sm:p-5">
+        <section v-if="canClaimTrial" id="home-trial" data-testid="home-trial" aria-labelledby="home-trial-title" class="home-trial relative min-w-0 overflow-hidden rounded-xl border p-4 text-indigo-50 sm:p-5">
           <svg class="home-trial-sweep" aria-hidden="true" focusable="false">
             <rect x="1.25" y="1.25" rx="10" pathLength="100" />
           </svg>
@@ -30,7 +30,7 @@
             </span>
             {{ t('home.publicCatalog.trialTitle') }}
           </h2>
-          <p class="mt-2 text-sm leading-relaxed text-teal-100/85">{{ t('home.publicCatalog.trialNotice') }}</p>
+          <p class="mt-2 text-sm leading-relaxed text-indigo-100/85">{{ t('home.publicCatalog.trialNotice') }}</p>
           <p class="mt-1 text-sm leading-relaxed">
             {{ t('home.publicCatalog.trialContactPrefix') }}
             <strong class="font-mono text-base font-bold text-amber-100 select-all">{{ t('auth.wechatGroupContactId') }}</strong>{{ t('home.publicCatalog.trialContactSuffix') }}
@@ -39,7 +39,7 @@
             <button type="button" class="min-h-9 rounded-lg bg-amber-200 px-3 text-sm font-bold text-slate-950 hover:bg-amber-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-100" @click="openTrialSupport">
               {{ t('support.claimTrial') }}
             </button>
-            <button type="button" class="inline-flex min-h-9 items-center gap-1.5 rounded-lg border border-teal-300/35 px-3 text-sm font-semibold hover:bg-white/10 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-100" @click="copyToClipboard(t('auth.wechatGroupContactId'))">
+            <button type="button" class="inline-flex min-h-9 items-center gap-1.5 rounded-lg border border-indigo-300/35 px-3 text-sm font-semibold hover:bg-white/10 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-100" @click="copyToClipboard(t('auth.wechatGroupContactId'))">
               <Icon name="copy" size="sm" aria-hidden="true" /> {{ t('home.publicCatalog.copyWeChat') }}
             </button>
           </div>
@@ -56,7 +56,7 @@
               <p class="mt-1 text-sm text-slate-600 dark:text-dark-300">{{ t('home.publicCatalog.priceHint') }}</p>
             </div>
             <div class="flex flex-wrap gap-2">
-              <router-link to="/channel-status" class="public-home-action public-home-action--mint">
+              <router-link to="/channel-status" class="public-home-action public-home-action--violet">
                 {{ t('nav.channelStatus') }} <Icon name="chevronRight" size="sm" aria-hidden="true" />
               </router-link>
               <router-link to="/model-factory" class="public-home-action public-home-action--blue">
@@ -175,11 +175,11 @@
             <h2 id="home-guide-title" class="flex items-center gap-2 text-base font-bold">
               <Icon name="book" size="md" class="home-link" aria-hidden="true" /> {{ t('home.publicCatalog.guideTitle') }}
             </h2>
-            <a v-if="docUrl" :href="docUrl" target="_blank" rel="noopener noreferrer" class="public-home-action public-home-action--mint">
+            <a v-if="docUrl" :href="docUrl" target="_blank" rel="noopener noreferrer" class="public-home-action public-home-action--violet">
               {{ t('home.publicCatalog.openManual') }} <Icon name="chevronRight" size="sm" aria-hidden="true" />
             </a>
           </div>
-          <ol class="mt-3 list-decimal space-y-1 pl-5 text-sm leading-relaxed text-slate-600 marker:font-semibold marker:text-teal-700 dark:text-dark-300 dark:marker:text-teal-300">
+          <ol class="mt-3 list-decimal space-y-1 pl-5 text-sm leading-relaxed text-slate-600 marker:font-semibold marker:text-indigo-700 dark:text-dark-300 dark:marker:text-indigo-300">
             <li>{{ t('home.publicCatalog.stepKey') }}</li>
             <li>{{ t('home.publicCatalog.stepConnect') }}</li>
             <li>{{ t('home.publicCatalog.stepModel') }}</li>
@@ -227,7 +227,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, inject, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { listPublic, type PublicAnnouncement } from '@/api/announcements'
 import { getModelFactory } from '@/api/modelFactory'
@@ -241,12 +241,14 @@ import { platformLabel } from '@/utils/platformColors'
 import { formatScaled, resolveIntervalPrices } from '@/utils/pricing'
 import '@/styles/announcement-markdown.css'
 import { openTrialSupport } from '@/components/support/notifications'
+import { trialEligibilityKey } from '@/components/support/trialEligibility'
 import { BILLING_MODE_IMAGE, BILLING_MODE_TOKEN, BILLING_MODE_VIDEO } from '@/constants/channel'
 
 defineProps<{ siteName: string; docUrl: string; apiBaseUrl: string; dashboardPath: string }>()
 
 const { t, locale } = useI18n()
 const { copyToClipboard } = useClipboard()
+const canClaimTrial = inject(trialEligibilityKey, undefined)?.canClaim ?? true
 
 type LoadState = 'loading' | 'ready' | 'error'
 const requestScope = new AbortController()
@@ -414,14 +416,14 @@ watch(lastPage, (last) => { page.value = Math.min(page.value, last) })
 
 <style scoped>
 .home-intro {
-  background-image: radial-gradient(ellipse at 100% 10%, rgb(12 111 104 / 62%), transparent 65%);
+  background-image: radial-gradient(ellipse at 100% 10%, rgb(77 71 176 / 58%), transparent 65%);
 }
 .home-intro::after {
   content: '';
   position: absolute;
   inset: 0;
   z-index: -1;
-  background-image: radial-gradient(circle, rgb(153 246 228 / 32%) 1px, transparent 1.4px);
+  background-image: radial-gradient(circle, rgb(199 210 254 / 30%) 1px, transparent 1.4px);
   background-size: 16px 16px;
   mask-image: linear-gradient(105deg, transparent 45%, #000 100%);
 }
@@ -429,7 +431,7 @@ watch(lastPage, (last) => { page.value = Math.min(page.value, last) })
   border-color: rgb(252 211 77 / 58%);
   background:
     radial-gradient(ellipse at 0 0, rgb(251 191 36 / 16%), transparent 65%),
-    linear-gradient(135deg, #173632, #092824 76%);
+    linear-gradient(135deg, #252342, #111827 76%);
   box-shadow: 0 0 22px rgb(251 191 36 / 12%);
 }
 .home-trial-sweep {
@@ -462,11 +464,11 @@ watch(lastPage, (last) => { page.value = Math.min(page.value, last) })
 }
 .home-panel {
   @apply scroll-mt-5 rounded-xl border border-slate-200 bg-white dark:border-dark-800 dark:bg-dark-900;
-  --home-panel-glow: #0d9488;
+  --home-panel-glow: #818cf8;
 }
 
 :global(.dark) .home-panel {
-  --home-panel-glow: #5eead4;
+  --home-panel-glow: #a5b4fc;
 }
 
 .home-panel-highlight {
@@ -483,10 +485,10 @@ watch(lastPage, (last) => { page.value = Math.min(page.value, last) })
   }
 }
 .home-intro-link {
-  @apply inline-flex min-h-9 items-center gap-1.5 rounded-lg border border-teal-200/30 bg-white/10 px-3 py-1.5 text-sm font-semibold text-teal-50 hover:border-teal-200/60 hover:bg-white/20 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-teal-200;
+  @apply inline-flex min-h-9 items-center gap-1.5 rounded-lg border border-indigo-200/30 bg-white/10 px-3 py-1.5 text-sm font-semibold text-indigo-50 hover:border-indigo-200/60 hover:bg-white/20 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-200;
 }
 
 .home-link {
-  @apply text-teal-800 hover:text-teal-950 dark:text-teal-300 dark:hover:text-teal-200;
+  @apply text-indigo-800 hover:text-indigo-950 dark:text-indigo-300 dark:hover:text-indigo-200;
 }
 </style>

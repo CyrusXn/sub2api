@@ -38,6 +38,7 @@ func RegisterSupportRoutes(v1 *gin.RouterGroup, h *support.Handler, redisClient 
 	api.POST("/conversation/messages", rate("message", 10, time.Minute), h.Send(allowAI))
 	api.POST("/conversation/handoff", rate("handoff", 10, time.Hour), h.Handoff)
 	api.POST("/conversations/authenticated", gin.HandlerFunc(jwtAuth), rate("create", 12, time.Hour), withSupportUser(h.CreateAuthenticated))
+	api.GET("/trial/eligibility", gin.HandlerFunc(jwtAuth), rate("trial-read", 120, time.Minute), withSupportUser(h.TrialEligibility))
 	api.POST("/trial", gin.HandlerFunc(jwtAuth), rate("trial", 10, time.Hour), withSupportUser(h.CreateTrial))
 }
 
@@ -71,6 +72,9 @@ func registerAdminSupportRoutes(admin *gin.RouterGroup, h *support.Handler) {
 	if h == nil {
 		return
 	}
+	config := admin.Group("/support/ai-config", noSupportCache, supportStaffOnly)
+	config.GET("", h.AIConfig)
+	config.PUT("", h.UpdateAIConfig)
 	api := admin.Group("/support/conversations", noSupportCache, supportStaffOnly)
 	api.GET("", h.Inbox)
 	api.GET("/unread", h.Unread)

@@ -21,6 +21,7 @@ export interface SupportConversation {
 }
 export interface SupportDetail extends SupportConversation { messages: SupportMessage[] }
 interface SupportStatus { human_open: boolean; ai_enabled: boolean }
+export type TrialEligibility = 'eligible' | 'already_applied' | 'recharged'
 export class SupportError extends Error {
   constructor(public readonly status: number, public readonly reason?: string) { super(`Support request failed (${status})`) }
 
@@ -58,6 +59,7 @@ export const visitorSupport = {
   status: () => publicRequest<SupportStatus>('/status'),
   create: () => publicRequest<{ token: string }>('/conversations', undefined, {}),
   createAuthenticated: async () => (await apiClient.post<{ token: string }>('/support/conversations/authenticated')).data,
+  trialEligibility: async () => (await apiClient.get<{ eligibility: TrialEligibility }>('/support/trial/eligibility')).data,
   submitTrial: async (contact_type: 'qq' | 'wechat', contact: string) => {
     await apiClient.post('/support/trial', { contact_type, contact })
   },
@@ -68,7 +70,18 @@ export const visitorSupport = {
 }
 
 const adminPath = '/admin/support/conversations'
+const aiConfigPath = '/admin/support/ai-config'
+export type SupportReasoningEffort = '' | 'none' | 'low' | 'medium' | 'high' | 'xhigh' | 'max'
+export interface SupportAIConfig {
+  base_url: string
+  model: string
+  reasoning_effort: SupportReasoningEffort
+  api_key_configured: boolean
+}
+type SupportAIConfigUpdate = Omit<SupportAIConfig, 'api_key_configured'> & { api_key?: string; clear_api_key?: boolean }
 export const adminSupport = {
+  aiConfig: async () => (await apiClient.get<SupportAIConfig>(aiConfigPath)).data,
+  saveAIConfig: async (config: SupportAIConfigUpdate) => (await apiClient.put<SupportAIConfig>(aiConfigPath, config)).data,
   inbox: async (offset = 0) => (await apiClient.get<{ items: SupportConversation[]; has_more: boolean }>(adminPath, { params: { offset } })).data,
   detail: async (id: number) => (await apiClient.get<SupportDetail>(`${adminPath}/${id}`)).data,
   unread: async () => (await apiClient.get<{ items: SupportConversation[] }>(`${adminPath}/unread`)).data,

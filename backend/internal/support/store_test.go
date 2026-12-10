@@ -127,6 +127,44 @@ func TestSupportStoreReadsConsentWithoutExposingItThroughJSON(t *testing.T) {
 	}
 }
 
+func expectTrialEligibility(mock sqlmock.Sqlmock, eligibility string) {
+	mock.ExpectQuery(`SELECT id FROM users WHERE id=$1 AND deleted_at IS NULL FOR UPDATE`).WithArgs(int64(42)).
+		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(42))
+	mock.ExpectQuery(trialEligibilitySQL).WithArgs(int64(42)).
+		WillReturnRows(sqlmock.NewRows([]string{"eligibility"}).AddRow(eligibility))
+}
+
+func TestSupportTrialRejectsRechargesAndRepeatedClaims(t *testing.T) {
+	for _, tc := range []struct {
+		eligibility string
+		want        error
+	}{
+		{trialRecharged, errTrialRecharged},
+		{trialAlreadyApplied, errTrialAlreadyApplied},
+		{trialEligible, errTrialAlreadyApplied},
+	} {
+		t.Run(tc.eligibility, func(t *testing.T) {
+			db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherEqual))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer db.Close()
+			mock.ExpectBegin()
+			expectTrialEligibility(mock, tc.eligibility)
+			if tc.eligibility == trialEligible {
+				mock.ExpectQuery(reserveTrialSQL).WithArgs(int64(42)).WillReturnRows(sqlmock.NewRows([]string{"user_id"}))
+			}
+			mock.ExpectRollback()
+			if got := (sqlStore{db}).createTrial(context.Background(), "digest", 42, "QQ：12345"); !errors.Is(got, tc.want) {
+				t.Fatalf("want %v, got %v", tc.want, got)
+			}
+			if err := mock.ExpectationsWereMet(); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
 func TestSupportTrialRollsBackOnInitialMessageFailure(t *testing.T) {
 	db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherEqual))
 	if err != nil {
@@ -134,6 +172,8 @@ func TestSupportTrialRollsBackOnInitialMessageFailure(t *testing.T) {
 	}
 	defer db.Close()
 	mock.ExpectBegin()
+	expectTrialEligibility(mock, trialEligible)
+	mock.ExpectQuery(reserveTrialSQL).WithArgs(int64(42)).WillReturnRows(sqlmock.NewRows([]string{"user_id"}).AddRow(42))
 	mock.ExpectQuery(`INSERT INTO support_conversations (credential_hash, user_id, mode, kind, contact, needs_reply)
   VALUES ($1, $2, 'human', 'trial', $3, TRUE) RETURNING id`).WithArgs("digest", int64(42), "QQ：12345").
 		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(27))

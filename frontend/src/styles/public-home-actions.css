@@ -2,8 +2,8 @@
   @apply inline-flex min-h-9 items-center justify-center gap-1.5 rounded-lg border px-3 py-1.5 text-sm font-bold transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2;
 }
 
-.public-home-action--mint {
-  @apply border-teal-500 bg-teal-100 text-teal-950 hover:border-teal-700 hover:bg-teal-200 focus-visible:outline-teal-700 dark:border-teal-400 dark:bg-teal-900 dark:text-teal-50 dark:hover:bg-teal-800 dark:focus-visible:outline-teal-300;
+.public-home-action--violet {
+  @apply border-violet-500 bg-violet-100 text-violet-950 hover:border-violet-700 hover:bg-violet-200 focus-visible:outline-violet-700 dark:border-violet-400 dark:bg-violet-900 dark:text-violet-50 dark:hover:bg-violet-800 dark:focus-visible:outline-violet-300;
 }
 
 .public-home-action--blue {

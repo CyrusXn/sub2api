@@ -2,12 +2,15 @@
 import { onMounted, onUnmounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import AppLayout from '@/components/layout/AppLayout.vue'
+import Icon from '@/components/icons/Icon.vue'
+import SupportAIConfigDialog from '@/components/support/SupportAIConfigDialog.vue'
 import SupportMessages from '@/components/support/SupportMessages.vue'
 import SupportNotificationButton from '@/components/support/SupportNotificationButton.vue'
 import { formatSupportTitle, handleSendEnter, unreadBadge } from '@/components/support/interactions'
 import { adminSupport, type SupportConversation, type SupportDetail } from '@/api/support'
 
 const { t, locale } = useI18n()
+const showAIConfig = ref(false)
 const items = ref<SupportConversation[]>([])
 const current = ref<number>()
 const detail = ref<SupportDetail>()
@@ -129,8 +132,14 @@ onUnmounted(() => {
           <h1 class="text-2xl font-bold text-slate-900 dark:text-white">{{ t('support.adminTitle') }}</h1>
           <p class="mt-1 text-sm text-slate-600 dark:text-dark-200">{{ t('support.adminDescription') }}</p>
         </div>
-        <div class="text-xs"><SupportNotificationButton /></div>
+        <div class="flex flex-wrap items-center gap-3 text-xs">
+          <SupportNotificationButton />
+          <button type="button" class="btn btn-primary" @click="showAIConfig = true">
+            <Icon name="cog" size="sm" />{{ t('support.aiConfig.title') }}
+          </button>
+        </div>
       </header>
+      <SupportAIConfigDialog v-if="showAIConfig" @close="showAIConfig = false" />
       <div class="grid items-start gap-4 md:grid-cols-[minmax(14rem,0.36fr)_minmax(0,1fr)]">
         <section class="card overflow-hidden" :aria-label="t('support.inbox')">
           <header class="border-b border-slate-200 px-4 py-3 text-sm font-bold dark:border-dark-700">{{ t('support.inbox') }}</header>
@@ -138,7 +147,7 @@ onUnmounted(() => {
           <p v-else-if="!items.length" class="p-4 text-sm text-slate-500 dark:text-dark-300">{{ t(ready ? 'support.noConversations' : 'support.loading') }}</p>
           <ul class="max-h-[34rem] divide-y divide-slate-100 overflow-y-auto dark:divide-dark-800">
             <li v-for="item in items" :key="item.id">
-              <button type="button" :aria-pressed="item.id === current" :disabled="busy" class="flex w-full flex-wrap items-center justify-between gap-1 px-4 py-3 text-left text-sm hover:bg-teal-50 dark:hover:bg-teal-950/40" :class="item.id === current ? 'bg-teal-50 dark:bg-teal-950/40' : ''" @click="select(item.id)">
+              <button type="button" :aria-pressed="item.id === current" :disabled="busy" class="flex w-full flex-wrap items-center justify-between gap-1 px-4 py-3 text-left text-sm hover:bg-indigo-50 dark:hover:bg-indigo-950/40" :class="item.id === current ? 'bg-indigo-50 dark:bg-indigo-950/40' : ''" @click="select(item.id)">
                 <span class="min-w-0 flex-1 truncate font-semibold" :title="title(item)">{{ title(item) }}</span>
                 <span v-if="unread(item)" class="rounded-full bg-amber-200 px-2 py-0.5 text-xs font-bold text-amber-950" :aria-label="t('support.unreadMessages', { count: unread(item) })">{{ unreadBadge(unread(item)) }}</span>
                 <span class="w-full text-xs text-slate-500 dark:text-dark-300">{{ t(item.kind === 'trial' ? 'support.trialKind' : 'support.generalKind') }} · {{ formatDate(item.updated_at) }}</span>
@@ -158,7 +167,7 @@ onUnmounted(() => {
             </header>
             <SupportMessages :messages="detail.messages" :conversation-id="detail.id" staff class="h-[clamp(14rem,52dvh,36rem)]" />
             <form class="space-y-2 border-t border-slate-200 p-4 dark:border-dark-700" @submit.prevent="reply">
-              <textarea v-model="draft" class="input" rows="3" maxlength="1600" :aria-label="t('support.writeReply')" :placeholder="t('support.writeReply')" :readonly="busy" @keydown.enter="handleSendEnter($event, reply)" />
+              <textarea v-model="draft" class="input focus:border-indigo-500 focus:ring-indigo-500/30" rows="3" maxlength="1600" :aria-label="t('support.writeReply')" :placeholder="t('support.writeReply')" :readonly="busy" @keydown.enter="handleSendEnter($event, reply)" />
               <p class="text-xs text-slate-500 dark:text-dark-300">{{ t('support.sendShortcuts') }}</p>
               <p v-if="replyError" role="alert" class="text-sm text-red-700 dark:text-red-300">{{ t(`support.errors.${replyError}`) }}</p>
               <button type="submit" class="btn btn-primary" :disabled="busy || !draft.trim()">{{ t(busy ? 'support.sending' : 'support.sendReply') }}</button>

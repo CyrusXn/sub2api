@@ -24,6 +24,50 @@ func (s supportStoreStub) createTrial(_ context.Context, hash string, userID int
 	return s.submit(hash, userID, contact)
 }
 
+func TestTrialRejectionReasons(t *testing.T) {
+	for _, tc := range []struct {
+		err    error
+		reason string
+	}{
+		{errTrialAlreadyApplied, "SUPPORT_TRIAL_ALREADY_APPLIED"},
+		{errTrialRecharged, "SUPPORT_TRIAL_RECHARGED"},
+	} {
+		h := &Handler{store: supportStoreStub{submit: func(string, int64, string) error { return tc.err }}}
+		r := gin.New()
+		r.POST("/trial", func(c *gin.Context) { h.CreateTrial(c, 42) })
+		res := httptest.NewRecorder()
+		r.ServeHTTP(res, httptest.NewRequest(http.MethodPost, "/trial", strings.NewReader(`{"contact_type":"qq","contact":"123456"}`)))
+		var payload struct{ Reason string }
+		if err := json.Unmarshal(res.Body.Bytes(), &payload); err != nil || res.Code != http.StatusConflict || payload.Reason != tc.reason {
+			t.Fatalf("status=%d reason=%q jsonErr=%v", res.Code, payload.Reason, err)
+		}
+	}
+}
+
+func TestAssistantWithoutConfigurationRepliesWithSiteHelp(t *testing.T) {
+	token, _, err := newCredential()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var saved change
+	h := &Handler{store: supportStoreStub{
+		edit: func(_ lookup, op change) (conversation, int64, error) {
+			saved = op
+			return conversation{Mode: modeAssistant}, 1, nil
+		},
+		read: func(lookup) (snapshot, error) { return snapshot{}, nil },
+	}}
+	r := gin.New()
+	r.POST("/send", h.Send(func(context.Context) bool { t.Fatal("未启用 AI 不消耗预算"); return false }))
+	req := httptest.NewRequest(http.MethodPost, "/send", strings.NewReader(`{"body":"如何接入","allow_ai":true}`))
+	req.Header.Set("Authorization", "Support "+token)
+	res := httptest.NewRecorder()
+	r.ServeHTTP(res, req)
+	if res.Code != http.StatusOK || saved.role != "assistant" || saved.aiAllowed || !strings.Contains(saved.body, "尚未启用") || strings.Contains(saved.body, "无法生成") {
+		t.Fatalf("status=%d reply=%+v", res.Code, saved)
+	}
+}
+
 func (s supportStoreStub) markRead(_ context.Context, id, visitorID int64) error {
 	return s.mark(id, visitorID)
 }

@@ -3,6 +3,7 @@ package support
 import (
 	"context"
 	"database/sql"
+	"errors"
 )
 
 const conversationColumns = `id, mode, kind, contact, needs_reply, latest_visitor_id, updated_at`
@@ -36,12 +37,55 @@ func (s sqlStore) create(ctx context.Context, hash string, userID int64) error {
 	return err
 }
 
+// 与站内充值历史保持同一口径，不使用余额或累计入账（后者也包含返利转入）。
+const trialEligibilitySQL = `SELECT CASE
+  WHEN EXISTS (SELECT 1 FROM support_trial_claims WHERE user_id=u.id) THEN 'already_applied'
+  WHEN EXISTS (SELECT 1 FROM payment_orders p
+    WHERE p.user_id=u.id AND p.order_type='balance' AND p.amount>0 AND p.completed_at IS NOT NULL)
+    OR EXISTS (SELECT 1 FROM redeem_codes r
+    WHERE r.used_by=u.id AND r.status='used' AND r.type IN ('balance','admin_balance') AND r.value>0
+      AND NOT EXISTS (SELECT 1 FROM dashboard_business_credit_grants g WHERE g.entry_id=r.id)) THEN 'recharged'
+  ELSE 'eligible' END
+FROM users u WHERE u.id=$1 AND u.deleted_at IS NULL`
+
+func (s sqlStore) trialEligibility(ctx context.Context, userID int64) (string, error) {
+	var eligibility string
+	err := s.db.QueryRowContext(ctx, trialEligibilitySQL, userID).Scan(&eligibility)
+	return eligibility, err
+}
+
+const reserveTrialSQL = `INSERT INTO support_trial_claims (user_id) VALUES ($1) ON CONFLICT (user_id) DO NOTHING RETURNING user_id`
+
 func (s sqlStore) createTrial(ctx context.Context, hash string, userID int64, contact string) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
+	// 先锁账号，再用新快照读取流水，避免在已开始入账时读到入账前的数据。
+	var lockedUser int64
+	if err = tx.QueryRowContext(ctx, `SELECT id FROM users WHERE id=$1 AND deleted_at IS NULL FOR UPDATE`, userID).Scan(&lockedUser); err != nil {
+		return err
+	}
+	var eligibility string
+	if err = tx.QueryRowContext(ctx, trialEligibilitySQL, userID).Scan(&eligibility); err != nil {
+		return err
+	}
+	switch eligibility {
+	case trialAlreadyApplied:
+		return errTrialAlreadyApplied
+	case trialRecharged:
+		return errTrialRecharged
+	case trialEligible:
+	default:
+		return errors.New("unexpected trial eligibility")
+	}
+	var claimedID int64
+	if err = tx.QueryRowContext(ctx, reserveTrialSQL, userID).Scan(&claimedID); errors.Is(err, sql.ErrNoRows) {
+		return errTrialAlreadyApplied
+	} else if err != nil {
+		return err
+	}
 	var id, messageID int64
 	if err = tx.QueryRowContext(ctx, `INSERT INTO support_conversations (credential_hash, user_id, mode, kind, contact, needs_reply)
   VALUES ($1, $2, 'human', 'trial', $3, TRUE) RETURNING id`, hash, userID, contact).Scan(&id); err != nil {
