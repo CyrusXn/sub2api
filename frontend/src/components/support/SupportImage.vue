@@ -26,16 +26,19 @@ watch([visible, () => props.token, () => props.conversationId, () => props.messa
   onCleanup(() => { cancelled = true })
   try {
     const blob = props.staff && id ? await adminSupport.image(id, message) : await visitorSupport.image(token!, message)
-    if (!cancelled) url.value = URL.createObjectURL(blob)
+    if (!cancelled) {
+      if (!blob.type.startsWith('image/') || !blob.size) throw new Error('Invalid support image response')
+      url.value = URL.createObjectURL(blob)
+    }
   } catch { if (!cancelled) failed.value = true }
 }, { immediate: true })
 onBeforeUnmount(() => { if (url.value) URL.revokeObjectURL(url.value) })
 </script>
 <template>
-  <div ref="target" class="mt-1 min-h-5 max-w-[90%]">
-    <a v-if="url" :href="url" target="_blank" rel="noopener noreferrer" class="block" :aria-label="t('support.openImage')">
-      <img :src="url" :alt="t('support.imageAlt')" class="max-h-72 max-w-full rounded-xl object-contain" />
+  <div ref="target" class="min-h-5 min-w-0">
+    <a v-if="url && !failed" :href="url" target="_blank" rel="noopener noreferrer" class="block w-fit max-w-full" :aria-label="t('support.openImage')">
+      <img :src="url" :alt="t('support.imageAlt')" class="block max-h-72 max-w-full rounded-xl object-contain" @error="failed = true" />
     </a>
-    <span v-else class="text-xs text-slate-500 dark:text-dark-300">{{ t(failed ? 'support.imageLoadFailed' : 'support.imageAlt') }}</span>
+    <span v-else class="text-xs opacity-80">{{ t(failed ? 'support.imageLoadFailed' : 'support.loading') }}</span>
   </div>
 </template>

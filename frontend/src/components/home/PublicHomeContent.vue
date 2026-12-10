@@ -56,7 +56,7 @@
               <p class="mt-1 text-sm text-slate-600 dark:text-dark-300">{{ t('home.publicCatalog.priceHint') }}</p>
             </div>
             <div class="flex flex-wrap gap-2">
-              <router-link to="/channel-status" class="public-home-action public-home-action--violet">
+              <router-link v-if="showChannelStatus" to="/channel-status" class="public-home-action public-home-action--violet">
                 {{ t('nav.channelStatus') }} <Icon name="chevronRight" size="sm" aria-hidden="true" />
               </router-link>
               <router-link to="/model-factory" class="public-home-action public-home-action--blue">
@@ -229,6 +229,8 @@
 <script setup lang="ts">
 import { computed, inject, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { useAppStore, useAuthStore } from '@/stores'
+import { isSidebarPageHidden, resolvePersonalVisibility } from '@/utils/sidebarMenu'
 import { listPublic, type PublicAnnouncement } from '@/api/announcements'
 import { getModelFactory } from '@/api/modelFactory'
 import type { ModelPlazaGroup, PlazaModel } from '@/api/modelPlaza'
@@ -247,6 +249,9 @@ import { BILLING_MODE_IMAGE, BILLING_MODE_TOKEN, BILLING_MODE_VIDEO } from '@/co
 defineProps<{ siteName: string; docUrl: string; apiBaseUrl: string; dashboardPath: string }>()
 
 const { t, locale } = useI18n()
+const appStore = useAppStore()
+const authStore = useAuthStore()
+const showChannelStatus = computed(() => !isSidebarPageHidden('/channel-status', resolvePersonalVisibility(appStore.cachedPublicSettings?.sidebar_personal_visibility), authStore.isAdmin ? 'admin' : 'user'))
 const { copyToClipboard } = useClipboard()
 const canClaimTrial = inject(trialEligibilityKey, undefined)?.canClaim ?? true
 

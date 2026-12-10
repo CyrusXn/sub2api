@@ -15,7 +15,11 @@ export type SidebarMenuScope = 'admin' | 'personal'
 export type SidebarMenus = Record<SidebarMenuScope, SidebarMenuPreference[]>
 export type SidebarMenuCatalog = Record<SidebarMenuScope, SidebarMenuNode[]>
 export type SidebarVisibilityMode = 'show' | 'user' | 'all'
-export type SidebarVisibilityRules = Partial<Record<string, Exclude<SidebarVisibilityMode, 'show'>>>
+export type SidebarVisibilityRules = Partial<Record<string, SidebarVisibilityMode>>
+export const defaultPersonalVisibility: SidebarVisibilityRules = { '/channel-status': 'user' }
+export function resolvePersonalVisibility(rules?: SidebarVisibilityRules): SidebarVisibilityRules {
+  return { ...defaultPersonalVisibility, ...rules }
+}
 export interface SidebarMenuSettings {
   adminId: number | undefined
   catalog: SidebarMenuCatalog

@@ -3,7 +3,7 @@ import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import BaseDialog from '@/components/common/BaseDialog.vue'
 import SidebarMenuRows from './SidebarMenuRows.vue'
-import { makeSidebarMenuDraft, type SidebarMenuDraft, type SidebarMenuPreference, type SidebarMenuScope, type SidebarMenuSettings, type SidebarVisibilityRules } from '@/utils/sidebarMenu'
+import { defaultPersonalVisibility, makeSidebarMenuDraft, type SidebarMenuDraft, type SidebarMenuPreference, type SidebarMenuScope, type SidebarMenuSettings, type SidebarVisibilityRules } from '@/utils/sidebarMenu'
 
 const props = defineProps<{ settings: SidebarMenuSettings }>()
 const { t } = useI18n()
@@ -26,7 +26,7 @@ function open(section: SidebarMenuScope) {
 
 function resetDraft() {
   if (!scope.value) return
-  draft.value = makeSidebarMenuDraft(props.settings.catalog[scope.value], [])
+  draft.value = makeSidebarMenuDraft(props.settings.catalog[scope.value], [], scope.value === 'personal' ? defaultPersonalVisibility : {})
   resetting.value = true
 }
 
@@ -40,9 +40,10 @@ async function save() {
   const rows = flatten(draft.value)
   const entries: SidebarMenuPreference[] = rows.map(({ key, label }) => ({ key, label }))
   const visible = new Set(entries.map(entry => entry.key))
-  const rules: SidebarVisibilityRules = resetting.value ? {} : { ...props.settings.visibility[section] }
+  const defaults = section === 'personal' ? defaultPersonalVisibility : {}
+  const rules: SidebarVisibilityRules = { ...(resetting.value ? defaults : props.settings.visibility[section]) }
   for (const { key, visibility } of rows) {
-    if (visibility === 'show') delete rules[key]
+    if (visibility === 'show' && !defaults[key]) delete rules[key]
     else rules[key] = visibility
   }
   // 编辑当前可见项时，保留暂时被功能开关或简易模式隐藏的菜单偏好。

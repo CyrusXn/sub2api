@@ -40,7 +40,7 @@ func (s *SettingService) UpdateSidebarMenuVisibility(ctx context.Context, scope 
 	for path, mode := range rules {
 		if len(path) > 128 || !sidebarMenuKeyPattern.MatchString(path) || path == "/admin/settings" ||
 			(scope == "personal" && (path == "/admin" || strings.HasPrefix(path, "/admin/"))) ||
-			(mode != "all" && !(mode == "user" && scope == "personal")) {
+			(mode != "all" && !(scope == "personal" && (mode == "user" || (mode == "show" && path == "/channel-status")))) {
 			return infraerrors.BadRequest("SIDEBAR_MENU_RULES", "Invalid sidebar menu rule")
 		}
 	}

@@ -27,7 +27,7 @@ const appStore = vi.hoisted(() => ({
     risk_control_enabled?: boolean
     subscription_enabled?: boolean
     custom_menu_items?: []
-    sidebar_personal_visibility?: Record<string, 'user' | 'all'>
+    sidebar_personal_visibility?: Record<string, 'user' | 'all' | 'show'>
   },
   fetchPublicSettings: vi.fn(),
 }))
@@ -152,6 +152,26 @@ describe('feature route guard', () => {
     const visitor = runGuard({ requiresAuth: false }, '/channel-status')
     await visitor.navigation
     expect(visitor.next).toHaveBeenCalledWith({ path: '/home', replace: true })
+  })
+
+  it('hides channel status by default for visitors and ordinary users, but honors explicitly showing it', async () => {
+    appStore.publicSettingsLoaded = true
+    appStore.cachedPublicSettings = {}
+    for (const authenticated of [false, true]) {
+      authStore.isAuthenticated = authenticated
+      const hidden = runGuard({ requiresAuth: false }, '/channel-status')
+      await hidden.navigation
+      expect(hidden.next).toHaveBeenCalledWith({ path: '/home', replace: true })
+    }
+    authStore.isAdmin = true
+    const admin = runGuard({ requiresAuth: false }, '/channel-status')
+    await admin.navigation
+    expect(admin.next).toHaveBeenCalledWith()
+    authStore.isAdmin = false
+    appStore.cachedPublicSettings = { sidebar_personal_visibility: { '/channel-status': 'show' } }
+    const enabled = runGuard({ requiresAuth: false }, '/channel-status')
+    await enabled.navigation
+    expect(enabled.next).toHaveBeenCalledWith()
   })
 
   it('blocks a hidden admin child without blocking an unrelated page with a shared prefix', async () => {

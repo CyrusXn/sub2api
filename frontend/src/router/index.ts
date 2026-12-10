@@ -13,7 +13,7 @@ import { useRoutePrefetch } from '@/composables/useRoutePrefetch'
 import { getSetupStatus } from '@/api/setup'
 import { resolveCompletedSetupRedirectPath } from './setupRedirect'
 import { resolveRouteDocumentTitle } from './title'
-import { isSidebarPageHidden } from '@/utils/sidebarMenu'
+import { isSidebarPageHidden, resolvePersonalVisibility } from '@/utils/sidebarMenu'
 
 /**
  * Route definitions with lazy loading
@@ -934,7 +934,7 @@ router.beforeEach(async (to, _from, next) => {
       publicSettingsAttempted = true
       await appStore.fetchPublicSettings()
     }
-    const personal = appStore.cachedPublicSettings?.sidebar_personal_visibility ?? {}
+    const personal = resolvePersonalVisibility(appStore.cachedPublicSettings?.sidebar_personal_visibility)
     if (requiresAdmin && !adminSettingsStore.sidebarVisibilityLoaded) await adminSettingsStore.fetch(true)
     const rules = requiresAdmin ? { ...personal, ...adminSettingsStore.sidebarVisibility } : personal
     if ((requiresAdmin && !adminSettingsStore.sidebarVisibilityLoaded) ||

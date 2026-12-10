@@ -200,7 +200,7 @@ import { sanitizeUrl } from '@/utils/url'
 import { FeatureFlags, makeSidebarFlag } from '@/utils/featureFlags'
 import { resolveSiteBillingMode } from '@/utils/siteBillingMode'
 import { useBatchImageAccess } from '@/composables/useBatchImageAccess'
-import { applySidebarMenu, filterSidebarMenu, type SidebarMenus } from '@/utils/sidebarMenu'
+import { applySidebarMenu, filterSidebarMenu, resolvePersonalVisibility, type SidebarMenus } from '@/utils/sidebarMenu'
 
 const props = defineProps<{ menuPreferences?: SidebarMenus }>()
 
@@ -725,7 +725,7 @@ function finalizeNav(items: NavItem[]): NavItem[] {
 }
 
 // User navigation items (for regular users)
-const personalVisibility = computed(() => appStore.cachedPublicSettings?.sidebar_personal_visibility ?? {})
+const personalVisibility = computed(() => resolvePersonalVisibility(appStore.cachedPublicSettings?.sidebar_personal_visibility))
 const defaultUserNavItems = computed(() => finalizeNav(buildSelfNavItems(true)))
 const userNavItems = computed(() => filterSidebarMenu(defaultUserNavItems.value, personalVisibility.value, 'user'))
 

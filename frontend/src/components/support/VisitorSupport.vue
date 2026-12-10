@@ -360,7 +360,7 @@ onUnmounted(() => {
 
 .support-launcher:not(:hover, :focus-visible, [aria-expanded='true']) {
   transform-origin: center bottom;
-  animation: support-launcher-jelly 7s ease-in-out infinite;
+  animation: support-launcher-jelly 3s ease-in-out infinite;
 }
 
 @keyframes support-launcher-sweep {

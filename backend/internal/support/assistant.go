@@ -50,7 +50,8 @@ func newAssistant(endpoint, key, model, effort string, publicOnly bool) *assista
 	timeout := 12 * time.Second
 	if publicOnly {
 		transport = publicAssistantTransport
-		timeout = 20 * time.Second
+		// 推理模型可能在生成完整答复前沉默；仍低于访客请求的 45 秒总预算。
+		timeout = 38 * time.Second
 	}
 	return &assistant{endpoint: endpoint, key: key, model: model, reasoningEffort: effort, client: &http.Client{
 		Transport:     transport,
@@ -183,7 +184,11 @@ func (a *assistant) requestReply(ctx context.Context, turns []turn, knowledge ..
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := a.client.Do(req)
 	if err != nil {
-		return "", "transport_or_timeout"
+		var netErr net.Error
+		if errors.As(err, &netErr) && netErr.Timeout() {
+			return "", "timeout"
+		}
+		return "", "transport"
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {

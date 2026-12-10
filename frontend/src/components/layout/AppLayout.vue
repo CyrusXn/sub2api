@@ -39,7 +39,7 @@ import AppSidebar from './AppSidebar.vue'
 import AppHeader from './AppHeader.vue'
 import AdminQuickActions from './AdminQuickActions.vue'
 import UpstreamBalanceReminder from '@/components/admin/balance/UpstreamBalanceReminder.vue'
-import { readSidebarMenus, saveSidebarMenu, sidebarTitleOverride, type SidebarMenuCatalog, type SidebarMenuPreference, type SidebarMenuScope, type SidebarVisibilityRules } from '@/utils/sidebarMenu'
+import { readSidebarMenus, resolvePersonalVisibility, saveSidebarMenu, sidebarTitleOverride, type SidebarMenuCatalog, type SidebarMenuPreference, type SidebarMenuScope, type SidebarVisibilityRules } from '@/utils/sidebarMenu'
 
 const appStore = useAppStore()
 const authStore = useAuthStore()
@@ -57,7 +57,7 @@ const menuTitle = computed(() => adminId.value && (
   ?? sidebarTitleOverride(route.path, catalog.value.personal, menuPreferences.value.personal)
 ) || undefined)
 
-const visibility = computed(() => ({ admin: adminSettingsStore.sidebarVisibility, personal: appStore.cachedPublicSettings?.sidebar_personal_visibility ?? {} }))
+const visibility = computed(() => ({ admin: adminSettingsStore.sidebarVisibility, personal: resolvePersonalVisibility(appStore.cachedPublicSettings?.sidebar_personal_visibility) }))
 
 async function saveMenu(scope: SidebarMenuScope, preferences: SidebarMenuPreference[], rules: SidebarVisibilityRules) {
   const id = adminId.value
