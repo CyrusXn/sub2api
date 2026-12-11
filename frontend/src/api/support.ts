@@ -20,7 +20,7 @@ export interface SupportConversation {
   latest_visitor_id: number
   updated_at: string
 }
-export interface SupportDetail extends SupportConversation { messages: SupportMessage[] }
+export interface SupportDetail extends SupportConversation { messages: SupportMessage[]; sent_image_id?: number }
 interface SupportStatus { human_open: boolean; ai_enabled: boolean }
 export type TrialEligibility = 'eligible' | 'already_applied' | 'recharged'
 export class SupportError extends Error {
@@ -68,7 +68,7 @@ export const visitorSupport = {
   },
   detail: (token: string) => publicRequest<SupportDetail>('/conversation', token),
   send: (token: string, body: string, allow_ai: boolean) => publicRequest<SupportDetail>('/conversation/messages', token, { body, allow_ai }),
-  sendImage: (token: string, image: File, body: string) => publicRequest<SupportDetail>('/conversation/images', token, imageForm(image, body)),
+  sendImage: async (token: string, image: File, body: string) => publicRequest<SupportDetail>('/conversation/images', token, await imageForm(image, body)),
   image: (token: string, id: number) => publicRequest<Blob>(`/conversation/images/${id}`, token, undefined, true),
   handoff: (token: string, kind: SupportConversation['kind'], contact = '') =>
     publicRequest<SupportDetail>('/conversation/handoff', token, { kind, contact }),
@@ -78,12 +78,33 @@ const adminPath = '/admin/support/conversations'
 const aiConfigPath = '/admin/support/ai-config'
 const quickRepliesPath = '/admin/support/quick-replies'
 export interface SupportQuickReply { label: string; body: string }
-function imageForm(image: File, body: string, cursor?: number) {
+async function imageForm(image: File, body: string, cursor?: number) {
   const form = new FormData()
-  form.append('image', image, 'support-image')
+  form.append('image', await compactSupportImage(image), 'support-image')
   form.append('body', body)
   if (cursor != null) form.append('latest_visitor_id', String(cursor))
   return form
+}
+
+// 大截图先在浏览器压小，减少上传；服务端仍会独立校验、清理图片。
+async function compactSupportImage(image: File): Promise<Blob> {
+  if (image.size <= 512 * 1024 || typeof createImageBitmap !== 'function') return image
+  try {
+    const bitmap = await createImageBitmap(image)
+    try {
+      const scale = Math.min(1, 2048 / Math.max(bitmap.width, bitmap.height))
+      const canvas = document.createElement('canvas')
+      canvas.width = Math.max(1, Math.round(bitmap.width * scale))
+      canvas.height = Math.max(1, Math.round(bitmap.height * scale))
+      const context = canvas.getContext('2d', { alpha: false })
+      if (!context) return image
+      context.fillStyle = '#fff'
+      context.fillRect(0, 0, canvas.width, canvas.height)
+      context.drawImage(bitmap, 0, 0, canvas.width, canvas.height)
+      const compact = await new Promise<Blob | null>(resolve => canvas.toBlob(resolve, 'image/jpeg', 0.88))
+      return compact && compact.size < image.size ? compact : image
+    } finally { bitmap.close() }
+  } catch { return image }
 }
 export type SupportReasoningEffort = '' | 'none' | 'low' | 'medium' | 'high' | 'xhigh' | 'max'
 export interface SupportAIConfig {
@@ -97,7 +118,7 @@ export const adminSupport = {
   quickReplies: async () => (await apiClient.get<{ items: SupportQuickReply[] | null }>(quickRepliesPath)).data.items,
   saveQuickReplies: async (items: SupportQuickReply[]) => (await apiClient.put<{ items: SupportQuickReply[] }>(quickRepliesPath, { items })).data.items,
   sendImage: async (id: number, image: File, body: string, cursor: number) =>
-    (await apiClient.post<SupportDetail>(`${adminPath}/${id}/images`, imageForm(image, body, cursor), { headers: { 'Content-Type': undefined } })).data,
+    (await apiClient.post<SupportDetail>(`${adminPath}/${id}/images`, await imageForm(image, body, cursor), { headers: { 'Content-Type': undefined } })).data,
   image: async (id: number, message: number) => {
     const res = await apiClient.get(`${adminPath}/${id}/images/${message}`, { responseType: 'blob' })
     return res.data as Blob

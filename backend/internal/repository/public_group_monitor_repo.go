@@ -3,6 +3,7 @@ package repository
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/service"
@@ -10,7 +11,7 @@ import (
 )
 
 func (r *channelMonitorV2Repository) ListPublicGroupMonitorConfig(ctx context.Context) (map[int64]service.PublicGroupMonitorConfig, error) {
-	rows, err := r.db.QueryContext(ctx, `SELECT c.group_id,c.enabled,c.model,c.platform,c.idle_minutes,c.quiz_minutes
+	rows, err := r.db.QueryContext(ctx, `SELECT c.group_id,c.enabled,c.model,c.platform,c.idle_minutes,c.quiz_minutes,c.quiz_model,c.quiz_platform
  FROM public_group_monitor_config c JOIN groups g ON g.id=c.group_id
  WHERE g.deleted_at IS NULL AND NOT g.is_exclusive AND g.status='active'`)
 	if err != nil {
@@ -20,7 +21,7 @@ func (r *channelMonitorV2Repository) ListPublicGroupMonitorConfig(ctx context.Co
 	out := make(map[int64]service.PublicGroupMonitorConfig)
 	for rows.Next() {
 		var c service.PublicGroupMonitorConfig
-		if err := rows.Scan(&c.GroupID, &c.Enabled, &c.Model, &c.Platform, &c.IdleMinutes, &c.QuizMinutes); err != nil {
+		if err := rows.Scan(&c.GroupID, &c.Enabled, &c.Model, &c.Platform, &c.IdleMinutes, &c.QuizMinutes, &c.QuizModel, &c.QuizPlatform); err != nil {
 			return nil, err
 		}
 		out[c.GroupID] = c
@@ -28,19 +29,35 @@ func (r *channelMonitorV2Repository) ListPublicGroupMonitorConfig(ctx context.Co
 	return out, rows.Err()
 }
 
-func (r *channelMonitorV2Repository) SavePublicGroupMonitorConfig(ctx context.Context, c service.PublicGroupMonitorConfig) error {
-	result, err := r.db.ExecContext(ctx, `INSERT INTO public_group_monitor_config (group_id,enabled,model,platform,idle_minutes,quiz_minutes)
- SELECT id,$2,$3,$4,$5,$6 FROM groups WHERE id=$1 AND NOT is_exclusive AND deleted_at IS NULL AND status='active'
+func (r *channelMonitorV2Repository) SavePublicGroupMonitorConfigs(ctx context.Context, configs []service.PublicGroupMonitorConfig) error {
+	data, err := json.Marshal(configs)
+	if err != nil {
+		return err
+	}
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	result, err := tx.ExecContext(ctx, `INSERT INTO public_group_monitor_config (group_id,enabled,model,platform,idle_minutes,quiz_minutes,quiz_model,quiz_platform)
+ SELECT g.id,i.enabled,i.model,i.platform,i.idle_minutes,i.quiz_minutes,i.quiz_model,i.quiz_platform
+ FROM jsonb_to_recordset($1::jsonb) AS i(group_id bigint,enabled boolean,model text,platform text,idle_minutes int,quiz_minutes int,quiz_model text,quiz_platform text)
+ JOIN groups g ON g.id=i.group_id AND NOT g.is_exclusive AND g.deleted_at IS NULL AND g.status='active'
+ ORDER BY g.id
  ON CONFLICT(group_id) DO UPDATE SET enabled=EXCLUDED.enabled, model=EXCLUDED.model, platform=EXCLUDED.platform,
- idle_minutes=EXCLUDED.idle_minutes, quiz_minutes=EXCLUDED.quiz_minutes`, c.GroupID, c.Enabled, c.Model, c.Platform, c.IdleMinutes, c.QuizMinutes)
+ idle_minutes=EXCLUDED.idle_minutes, quiz_minutes=EXCLUDED.quiz_minutes,
+ quiz_model=EXCLUDED.quiz_model, quiz_platform=EXCLUDED.quiz_platform`, string(data))
 	if err != nil {
 		return err
 	}
 	n, err := result.RowsAffected()
-	if err == nil && n == 0 {
+	if err != nil {
+		return err
+	}
+	if n != int64(len(configs)) {
 		return service.ErrPublicGroupMonitorConfig
 	}
-	return err
+	return tx.Commit()
 }
 
 // 仅按终态真实请求归并；恢复的上游尝试（下游状态 <400）不算失败。
@@ -142,7 +159,12 @@ func (r *channelMonitorV2Repository) CollectPublicGroupMonitor(ctx context.Conte
 		return err
 	}
 	if end.Minute() == 0 {
-		if _, err := tx.ExecContext(ctx, `DELETE FROM public_group_monitor_points WHERE checked_at<$1`, end.AddDate(0, 0, -8)); err != nil {
+		// 只保留一个过期的状态锚点；无流量也不把最近实测改为等待检测。
+		if _, err := tx.ExecContext(ctx, `DELETE FROM public_group_monitor_points p WHERE p.checked_at<$1
+ AND (p.source='quiz' OR p.status IS NULL OR p.status='unknown' OR EXISTS (
+   SELECT 1 FROM public_group_monitor_points newer WHERE newer.group_id=p.group_id AND newer.source IN ('traffic','probe')
+   AND newer.status IN ('operational','degraded','error') AND (newer.checked_at>p.checked_at OR (newer.checked_at=p.checked_at AND newer.source<p.source))
+ ))`, end.AddDate(0, 0, -8)); err != nil {
 			return err
 		}
 	}
@@ -201,19 +223,20 @@ func (r *channelMonitorV2Repository) ClaimPublicGroupMonitor(ctx context.Context
 	if err := tx.QueryRowContext(ctx, `SELECT pg_try_advisory_xact_lock(28520261210)`).Scan(&locked); err != nil || !locked {
 		return false, err
 	}
-	model := g.SelectedMonitorModel()
+	model := g.SelectedMonitorModel(source)
 	result, err := tx.ExecContext(ctx, `INSERT INTO public_group_monitor_points(group_id,source,checked_at,model,platform)
  SELECT g.id,$2,$3,$4,$5 FROM groups g CROSS JOIN public_group_monitor_collection w
  LEFT JOIN public_group_monitor_config c ON c.group_id=g.id
  WHERE g.id=$1 AND g.deleted_at IS NULL AND NOT g.is_exclusive AND g.status='active' AND coalesce(c.enabled,true)
  AND coalesce(c.model,'')=$6 AND coalesce(c.platform,'')=$7 AND coalesce(c.idle_minutes,60)=$8 AND coalesce(c.quiz_minutes,0)=$9
+ AND coalesce(c.quiz_model,'')=$10 AND coalesce(c.quiz_platform,'')=$11
  AND w.collected_through >= $3
- AND ($2='quiz' AND $9>0 OR $2='probe' AND w.started_at<=$3::timestamptz-make_interval(mins=>$8))
+ AND ($2='quiz' AND $9>0 AND $10<>'' OR $2='probe' AND w.started_at<=$3::timestamptz-make_interval(mins=>$8))
  AND (SELECT count(*) FROM public_group_monitor_points p WHERE p.source<>'traffic' AND p.checked_at=$3) < 4
  AND NOT EXISTS (SELECT 1 FROM public_group_monitor_points p WHERE p.group_id=g.id
    AND (p.source=$2 OR ($2='probe' AND p.source='traffic'))
    AND p.checked_at > $3::timestamptz-make_interval(mins=>CASE WHEN $2='quiz' THEN $9 ELSE $8 END))
- ON CONFLICT DO NOTHING`, g.GroupID, source, end, model.Model, model.Platform, g.Model, g.Platform, g.IdleMinutes, g.QuizMinutes)
+ ON CONFLICT DO NOTHING`, g.GroupID, source, end, model.Model, model.Platform, g.Model, g.Platform, g.IdleMinutes, g.QuizMinutes, g.QuizModel, g.QuizPlatform)
 	if err != nil {
 		return false, err
 	}

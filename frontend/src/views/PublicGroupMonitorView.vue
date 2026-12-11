@@ -31,28 +31,29 @@
       <p v-else-if="!cards.length" role="status" class="card p-4 text-sm text-slate-500 dark:text-slate-300">{{ loading ? tr('正在读取渠道状态…', 'Loading status…') : tr('当前没有可展示的公开文字分组。', 'No public text groups to display.') }}</p>
       <div v-if="cards.length" class="grid gap-5 lg:grid-cols-[12rem_minmax(0,1fr)]">
         <aside class="flex flex-wrap content-start gap-2 lg:block lg:space-y-1.5" :aria-label="tr('按供应商筛选', 'Filter by provider')">
-          <button v-for="provider in providers" :key="provider" type="button" class="flex items-center gap-3 rounded-xl border px-3 py-2.5 text-left text-sm font-semibold lg:w-full lg:justify-between" :aria-pressed="selected === provider" :class="selected === provider ? 'border-teal-200 bg-teal-50 text-teal-800 dark:border-teal-900 dark:bg-teal-950 dark:text-teal-200' : 'border-transparent text-slate-600 hover:bg-white dark:text-slate-300 dark:hover:bg-dark-800'" @click="selected = provider">
+          <button v-for="provider in monitorProviders" :key="provider" type="button" class="flex items-center gap-3 rounded-xl border px-3 py-2.5 text-left text-sm font-semibold lg:w-full lg:justify-between" :aria-pressed="selected === provider" :class="selected === provider ? 'border-teal-200 bg-teal-50 text-teal-800 dark:border-teal-900 dark:bg-teal-950 dark:text-teal-200' : 'border-transparent text-slate-600 hover:bg-white dark:text-slate-300 dark:hover:bg-dark-800'" @click="selected = provider">
             {{ provider ? providerLabel(provider) : tr('全部供应商', 'All providers') }}
             <span class="rounded bg-slate-100 px-1.5 text-xs tabular-nums dark:bg-dark-800">{{ cards.filter(card => !provider || card.provider === provider).length }}</span>
           </button>
         </aside>
         <section class="grid min-w-0 gap-4 sm:grid-cols-2 xl:grid-cols-3" :aria-label="tr('分组健康', 'Group health')">
+          <p v-if="!visibleCards.length" class="card col-span-full self-start p-4 text-sm text-slate-500 dark:text-slate-300">{{ tr('该供应商暂无公开文字分组。', 'No public text groups for this provider.') }}</p>
           <article v-for="card in visibleCards" :key="card.id" class="flex min-w-0 flex-col rounded-2xl border border-slate-200 bg-white p-4 shadow-sm dark:border-dark-700 dark:bg-dark-900 sm:p-5">
             <div class="flex flex-wrap items-start justify-between gap-2">
               <div class="min-w-0">
                 <h2 class="break-words font-bold text-slate-900 dark:text-white">{{ card.name }}</h2>
-                <p class="mt-1 break-words text-xs text-slate-500 dark:text-slate-400">{{ card.model ? tr('补测模型', 'Probe model') + ' · ' + card.model : providerLabel(card.provider) }}</p>
+                <p class="mt-1 break-words text-xs text-slate-500 dark:text-slate-400">{{ providerLabel(card.provider) }}</p>
               </div>
-              <span class="inline-flex items-center gap-1.5 rounded-full bg-slate-50 px-2 py-1 text-xs font-semibold text-slate-700 dark:bg-dark-800 dark:text-slate-200"><i class="h-2 w-2 rounded-full" :class="tone[card.health?.status || 'unknown']" aria-hidden="true" />{{ statusLabel(card.health?.status || 'unknown') }}</span>
+              <span v-if="card.health && card.health.status !== 'unknown'" class="inline-flex items-center gap-1.5 rounded-full bg-slate-50 px-2 py-1 text-xs font-semibold text-slate-700 dark:bg-dark-800 dark:text-slate-200"><i class="h-2 w-2 rounded-full" :class="tone[card.health.status]" aria-hidden="true" />{{ statusLabel(card.health.status) }}</span>
             </div>
             <dl class="my-5 grid grid-cols-2 gap-2">
               <div><dt class="text-xs text-slate-500 dark:text-slate-400">{{ tr('首字', 'First token') }}</dt><dd class="mt-1 text-2xl font-bold tabular-nums text-slate-950 dark:text-white">{{ card.latest_traffic?.latency_ms == null ? '—' : `${(card.latest_traffic.latency_ms / 1000).toFixed(2)} s` }}</dd></div>
-              <div><dt class="text-xs text-slate-500 dark:text-slate-400">{{ tr('真实请求', 'Live traffic') }}</dt><dd class="mt-1 text-sm font-semibold text-slate-700 dark:text-slate-200">{{ card.latest_traffic ? formatTime(card.latest_traffic.checked_at) : '—' }}</dd></div>
+              <div><dt class="text-xs text-slate-500 dark:text-slate-400">{{ tr('倍率', 'Multiplier') }}</dt><dd class="mt-1 text-2xl font-bold tabular-nums text-slate-950 dark:text-white">{{ card.rate_multiplier }}×</dd></div>
             </dl>
             <div class="mt-auto border-t border-slate-100 pt-3 dark:border-dark-700">
               <div class="flex justify-between gap-2 text-xs font-semibold text-slate-600 dark:text-slate-300"><span>{{ tr('监控记录', 'Health history') }} · {{ displayedRange }}</span></div>
-              <div class="mt-2 flex h-7 items-end gap-1" :aria-label="tr('历史采样', 'Sample timeline')">
-                <span v-for="({ point, carried }, idx) in timelineBars(card.timeline, card.last_signal)" :key="idx" class="min-w-0 flex-1 rounded-sm" :class="point ? ['h-full', tone[point.status]] : 'h-full bg-slate-100 dark:bg-dark-700'" :title="point ? `${carried ? tr('沿用状态', 'Carried forward') + ' · ' : ''}${formatTime(point.checked_at)} · ${statusLabel(point.status)} · ${sourceLabel(point)}` : tr('等待首测', 'Awaiting first check')" />
+              <div v-if="card.health" class="mt-2 flex h-7 items-end gap-1" :aria-label="tr('历史采样', 'Sample timeline')">
+                <span v-for="({ point, carried }, idx) in timelineBars(card.timeline, card.last_signal)" :key="idx" class="min-w-0 flex-1 rounded-sm" :class="point ? ['h-full', tone[point.status]] : 'h-full bg-slate-100 dark:bg-dark-700'" :title="point ? `${carried ? tr('沿用状态', 'Carried forward') + ' · ' : ''}${formatTime(point.checked_at)} · ${statusLabel(point.status)} · ${sourceLabel(point)}` : undefined" />
               </div>
             </div>
             <div v-if="card.quiz" class="mt-4 rounded-xl border border-sky-100 bg-sky-50/70 px-3 py-2.5 dark:border-sky-900 dark:bg-sky-950/40">
@@ -77,6 +78,7 @@ import Icon from '@/components/icons/Icon.vue'
 import PlazaNavBar from '@/components/modelPlaza/PlazaNavBar.vue'
 import { useAppStore } from '@/stores/app'
 import { useAuthStore } from '@/stores/auth'
+import { monitorProviders, orderMonitorCards } from './publicGroupMonitorOrder'
 
 const { locale } = useI18n()
 const tr = (zh: string, en: string) => locale.value.startsWith('zh') ? zh : en
@@ -88,15 +90,14 @@ const range = ref<MonitorRange>('3h')
 const displayedRange = ref<MonitorRange>('3h')
 const statuses: GroupHealth[] = ['operational', 'degraded', 'error']
 const tone: Record<GroupHealth, string> = { operational: 'bg-emerald-500', degraded: 'bg-amber-400', error: 'bg-red-500', unknown: 'bg-slate-300 dark:bg-slate-600' }
-const statusLabel = (status: GroupHealth) => ({ operational: tr('健康', 'Healthy'), degraded: tr('延迟', 'Slow'), error: tr('错误', 'Error'), unknown: tr('等待检测', 'Awaiting check') })[status]
+const statusLabel = (status: GroupHealth) => ({ operational: tr('健康', 'Healthy'), degraded: tr('延迟', 'Slow'), error: tr('错误', 'Error'), unknown: '—' })[status]
 const quizLabel = (status: GroupHealth) => status === 'operational' ? tr('正确', 'Correct') : status === 'error' ? tr('未通过', 'Failed') : tr('暂无有效检测', 'Not checked')
 const sourceLabel = (point: GroupMonitorPoint) => point.source === 'traffic' ? tr('真实请求', 'Live traffic') : tr('补充探针', 'Catch-up probe')
-const providerLabel = (provider: string) => ({ openai: 'OpenAI', anthropic: 'Claude', gemini: 'Gemini', deepseek: 'DeepSeek', grok: 'Grok', composite: tr('混合分组', 'Composite') })[provider] ?? provider
-const formatTime = (value: string) => new Intl.DateTimeFormat(locale.value, { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false }).format(new Date(value))
+const providerLabel = (provider: string) => ({ openai: 'OpenAI', anthropic: 'Claude', gemini: 'Gemini', grok: 'Grok', domestic: tr('国模', 'Chinese models'), composite: tr('混合分组', 'Composite') })[provider] ?? provider
+const formatTime = (value: string) => new Intl.DateTimeFormat(locale.value, { timeZone: 'Asia/Shanghai', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(new Date(value))
 const cards = ref<PublicGroupMonitorCard[]>([])
-const providers = computed(() => ['', ...new Set(cards.value.map(card => card.provider))])
 const selected = ref('')
-const visibleCards = computed(() => cards.value.filter(card => !selected.value || card.provider === selected.value))
+const visibleCards = computed(() => orderMonitorCards(cards.value, selected.value))
 const loading = ref(true)
 const failure = ref<'notAvailableHere' | 'loadFailed'>()
 const through = ref(Date.now())
@@ -138,7 +139,6 @@ async function load() {
     cards.value = items
     through.value = Date.now()
     displayedRange.value = selectedRange
-    if (!providers.value.includes(selected.value)) selected.value = ''
     failure.value = undefined
   } catch (err) {
     if (current.signal.aborted) return

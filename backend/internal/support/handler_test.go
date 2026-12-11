@@ -1,9 +1,13 @@
 package support
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
+	"image"
+	"image/png"
+	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -22,6 +26,65 @@ type supportStoreStub struct {
 
 func (s supportStoreStub) createTrial(_ context.Context, hash string, userID int64, contact string) error {
 	return s.submit(hash, userID, contact)
+}
+
+func TestSupportImageSendReturnsTheWrittenMessageID(t *testing.T) {
+	token, hash, err := newCredential()
+	if err != nil {
+		t.Fatal(err)
+	}
+	const sentID = 45
+	for _, staff := range []bool{false, true} {
+		t.Run(map[bool]string{false: "访客", true: "客服"}[staff], func(t *testing.T) {
+			wantKey, wantRole := lookup{hash: hash}, "visitor"
+			if staff {
+				wantKey, wantRole = lookup{id: 3}, "staff"
+			}
+			var reqBody bytes.Buffer
+			form := multipart.NewWriter(&reqBody)
+			part, err := form.CreateFormFile("image", "attachment.png")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := png.Encode(part, image.NewRGBA(image.Rect(0, 0, 8, 8))); err != nil {
+				t.Fatal(err)
+			}
+			if err := form.WriteField("body", "截图说明"); err != nil {
+				t.Fatal(err)
+			}
+			if err := form.WriteField("latest_visitor_id", "42"); err != nil {
+				t.Fatal(err)
+			}
+			if err := form.Close(); err != nil {
+				t.Fatal(err)
+			}
+			h := &Handler{store: supportStoreStub{
+				edit: func(key lookup, msg change) (conversation, int64, error) {
+					if key != wantKey || msg.role != wantRole || msg.body != "截图说明" || len(msg.image) == 0 || staff && msg.expectedVisitorID != 42 {
+						t.Fatal("图文未作为同一条消息写入当前会话")
+					}
+					return conversation{ID: 3, Mode: modeHuman}, sentID, nil
+				},
+				read: func(key lookup) (snapshot, error) {
+					if key != wantKey {
+						t.Fatal("刷新了错误的会话")
+					}
+					return snapshot{Messages: []message{{ID: sentID, Body: "截图说明", HasImage: true}, {ID: 46}}}, nil
+				},
+			}}
+			r := gin.New()
+			r.POST("/:id/images", h.SendImage(staff))
+			req := httptest.NewRequest(http.MethodPost, "/3/images", &reqBody)
+			req.Header.Set("Content-Type", form.FormDataContentType())
+			req.Header.Set("Authorization", "Support "+token)
+			res := httptest.NewRecorder()
+			r.ServeHTTP(res, req)
+			var out struct{ Data snapshot }
+			if err := json.Unmarshal(res.Body.Bytes(), &out); res.Code != http.StatusOK || err != nil || out.Data.SentImageID != sentID {
+				t.Fatalf("status=%d imageID=%d jsonErr=%v", res.Code, out.Data.SentImageID, err)
+			}
+		})
+	}
 }
 
 func TestTrialRejectionReasons(t *testing.T) {
@@ -58,7 +121,7 @@ func TestAssistantWithoutConfigurationRepliesWithSiteHelp(t *testing.T) {
 		read: func(lookup) (snapshot, error) { return snapshot{}, nil },
 	}}
 	r := gin.New()
-	r.POST("/send", h.Send(func(context.Context) bool { t.Fatal("未启用 AI 不消耗预算"); return false }))
+	r.POST("/send", h.Send(func(context.Context, int64) bool { t.Fatal("未启用 AI 不消耗预算"); return false }))
 	req := httptest.NewRequest(http.MethodPost, "/send", strings.NewReader(`{"body":"如何接入","allow_ai":true}`))
 	req.Header.Set("Authorization", "Support "+token)
 	res := httptest.NewRecorder()
@@ -245,7 +308,7 @@ func TestSupportWithoutConsentOrDuringHandoffDoesNotCallModel(t *testing.T) {
 				read: func(lookup) (snapshot, error) { return snapshot{}, nil },
 			}}
 			r := gin.New()
-			r.POST("/send", h.Send(func(context.Context) bool {
+			r.POST("/send", h.Send(func(context.Context, int64) bool {
 				t.Error("unexpected AI budget use")
 				return false
 			}))
@@ -335,7 +398,12 @@ func TestSupportAssistantReceivesOnlyConsentedMessages(t *testing.T) {
 		},
 	}}
 	r := gin.New()
-	r.POST("/send", h.Send(func(context.Context) bool { return true }))
+	r.POST("/send", h.Send(func(_ context.Context, id int64) bool {
+		if id != conv.ID {
+			t.Errorf("budget conversation ID=%d want=%d", id, conv.ID)
+		}
+		return true
+	}))
 	req := httptest.NewRequest(http.MethodPost, "/send", strings.NewReader(`{"body":"API Key 返回 401 怎么办","allow_ai":true}`))
 	req.Header.Set("Authorization", "Support "+token)
 	res := httptest.NewRecorder()

@@ -12,7 +12,7 @@ import { SupportError, visitorSupport, type SupportDetail } from '@/api/support'
 
 vi.mock('@/api/support', async importOriginal => ({
   ...await importOriginal<typeof import('@/api/support')>(),
-  visitorSupport: { status: vi.fn(), create: vi.fn(), detail: vi.fn(), send: vi.fn(), handoff: vi.fn(), trialEligibility: vi.fn(), submitTrial: vi.fn(), createAuthenticated: vi.fn() },
+  visitorSupport: { status: vi.fn(), create: vi.fn(), detail: vi.fn(), send: vi.fn(), sendImage: vi.fn(), image: vi.fn(), handoff: vi.fn(), trialEligibility: vi.fn(), submitTrial: vi.fn(), createAuthenticated: vi.fn() },
 }))
 
 vi.mock('../notifications', async importOriginal => ({
@@ -80,6 +80,30 @@ describe('游客客服', () => {
       await flushPromises()
       expect(wrapper.get('textarea').element.value).toBe('保留草稿')
       expect(visitorSupport.send).toHaveBeenCalledWith('visitor-test-session', 'support.quickQuestions.gpt', true)
+    } finally { wrapper.unmount() }
+  })
+
+  it('在 AI HTTP 回复前显示右侧气泡与思考状态，成功后只保留服务端消息', async () => {
+    const sent = { id: 2, role: 'visitor' as const, body: '测试乐观发送', created_at: baseDetail.updated_at }
+    const answer = { ...sent, id: 3, role: 'assistant' as const, body: '实际答复' }
+    let finish!: (value: SupportDetail) => void
+    vi.mocked(visitorSupport.send).mockReturnValue(new Promise(resolve => { finish = resolve }))
+    const wrapper = mountSupport()
+    try {
+      await wrapper.get('button').trigger('click')
+      await flushPromises()
+      await wrapper.get('textarea').setValue(sent.body)
+      await wrapper.get('form').trigger('submit')
+      await flushPromises()
+      expect(wrapper.get('[data-support-pending]').classes()).toContain('items-end')
+      expect(wrapper.get('[data-support-pending]').text()).toContain(sent.body)
+      expect(wrapper.get('[data-support-responding]').text()).toContain('support.thinking')
+      finish({ ...baseDetail, messages: [sent, answer] })
+      await flushPromises()
+      expect(wrapper.find('[data-support-pending]').exists()).toBe(false)
+      expect(wrapper.find('[data-support-responding]').exists()).toBe(false)
+      expect(wrapper.get('[role="log"]').text().split(sent.body)).toHaveLength(2)
+      expect(wrapper.get('[role="log"]').text()).toContain(answer.body)
     } finally { wrapper.unmount() }
   })
 
@@ -180,15 +204,15 @@ describe('游客客服', () => {
     } finally { wrapper.unmount() }
   })
 
-  it('非接待时段引导微信，站内留言不要求留资也不发给 AI', async () => {
+  it('非接待时段仍显示转人工，转接不发送访客消息，也不要求留资', async () => {
     const wrapper = mountSupport()
     try {
       await wrapper.get('button').trigger('click')
       await flushPromises()
       vi.mocked(visitorSupport.handoff).mockResolvedValue({ ...baseDetail, mode: 'human' })
       expect(wrapper.text()).toContain('support.wechatAfterHours')
-      expect(wrapper.text()).not.toContain('support.handoff')
-      await wrapper.findAll('button').find(button => button.text() === 'support.leaveMessage')!.trigger('click')
+      expect(wrapper.text()).not.toContain('support.leaveMessage')
+      await wrapper.findAll('button').find(button => button.text() === 'support.handoff')!.trigger('click')
       await flushPromises()
       expect(visitorSupport.handoff).toHaveBeenCalledWith('visitor-test-session', 'general', '')
       expect(wrapper.find('#support-contact').exists()).toBe(false)
@@ -325,7 +349,7 @@ describe('游客客服', () => {
       expect(visitorSupport.send).toHaveBeenCalledTimes(1)
       fail(new Error('timeout'))
       await flushPromises()
-      expect(wrapper.get('[role="alert"]').text()).toBe('support.errors.unavailable')
+      expect(wrapper.get('[role="alert"]').text()).toBe('support.errors.sendFailed')
       expect(input.element.value).toBe('请问怎么使用？')
       expect(visitorSupport.send).toHaveBeenCalledTimes(1)
     } finally { wrapper.unmount() }

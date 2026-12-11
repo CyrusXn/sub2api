@@ -55,7 +55,7 @@ func TestVisitorCredentials(t *testing.T) {
 
 func TestHandoffState(t *testing.T) {
 	s := conversation{Mode: modeAssistant}
-	if !s.handoff() || s.Mode != modeHuman || !s.NeedsReply {
+	if !s.handoff() || s.Mode != modeHuman || s.NeedsReply {
 		t.Fatal(s)
 	}
 	s.NeedsReply = false

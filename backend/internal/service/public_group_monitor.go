@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/domain"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/tlsfingerprint"
 	"github.com/gin-gonic/gin"
 )
@@ -21,12 +22,14 @@ const publicGroupQuiz = `不使用任何外部工具回答以下问题：在一�
 var ErrPublicGroupMonitorConfig = errors.New("分组、文字模型或检测时长无效")
 
 type PublicGroupMonitorConfig struct {
-	GroupID     int64  `json:"group_id"`
-	Enabled     bool   `json:"enabled"`
-	Model       string `json:"model"`
-	Platform    string `json:"platform"`
-	IdleMinutes int    `json:"idle_minutes"`
-	QuizMinutes int    `json:"quiz_minutes"`
+	GroupID      int64  `json:"group_id"`
+	Enabled      bool   `json:"enabled"`
+	Model        string `json:"model"`
+	Platform     string `json:"platform"`
+	IdleMinutes  int    `json:"idle_minutes"`
+	QuizMinutes  int    `json:"quiz_minutes"`
+	QuizModel    string `json:"quiz_model"`
+	QuizPlatform string `json:"quiz_platform"`
 }
 
 type PublicGroupMonitorModel struct {
@@ -38,9 +41,10 @@ type PublicGroupMonitorModel struct {
 
 type PublicGroupMonitorGroup struct {
 	PublicGroupMonitorConfig
-	Name     string                    `json:"name"`
-	Provider string                    `json:"provider"`
-	Models   []PublicGroupMonitorModel `json:"models"`
+	Name           string                    `json:"name"`
+	Provider       string                    `json:"provider"`
+	RateMultiplier float64                   `json:"rate_multiplier"`
+	Models         []PublicGroupMonitorModel `json:"models"`
 }
 
 type PublicGroupMonitorPoint struct {
@@ -54,20 +58,20 @@ type PublicGroupMonitorPoint struct {
 }
 
 type PublicGroupMonitorCard struct {
-	ID       int64                      `json:"id"`
-	Name     string                     `json:"name"`
-	Provider string                     `json:"provider"`
-	Model    string                     `json:"model"`
-	Health   *PublicGroupMonitorPoint   `json:"health"`
-	Traffic  *PublicGroupMonitorPoint   `json:"latest_traffic"`
-	Last     *PublicGroupMonitorPoint   `json:"last_signal"`
-	Timeline []PublicGroupMonitorPoint  `json:"timeline"`
-	Quiz     *[]PublicGroupMonitorPoint `json:"quiz,omitempty"`
+	ID             int64                      `json:"id"`
+	Name           string                     `json:"name"`
+	Provider       string                     `json:"provider"`
+	RateMultiplier float64                    `json:"rate_multiplier"`
+	Health         *PublicGroupMonitorPoint   `json:"health"`
+	Traffic        *PublicGroupMonitorPoint   `json:"latest_traffic"`
+	Last           *PublicGroupMonitorPoint   `json:"last_signal"`
+	Timeline       []PublicGroupMonitorPoint  `json:"timeline"`
+	Quiz           *[]PublicGroupMonitorPoint `json:"quiz,omitempty"`
 }
 
 type PublicGroupMonitorRepository interface {
 	ListPublicGroupMonitorConfig(context.Context) (map[int64]PublicGroupMonitorConfig, error)
-	SavePublicGroupMonitorConfig(context.Context, PublicGroupMonitorConfig) error
+	SavePublicGroupMonitorConfigs(context.Context, []PublicGroupMonitorConfig) error
 	ReadPublicGroupMonitor(context.Context, []PublicGroupMonitorGroup, time.Time, int) (map[int64][]PublicGroupMonitorPoint, error)
 	CollectPublicGroupMonitor(context.Context, []PublicGroupMonitorGroup, time.Time) error
 	ClaimPublicGroupMonitor(context.Context, PublicGroupMonitorGroup, time.Time, string) (bool, error)
@@ -85,7 +89,7 @@ func (s *ChannelMonitorV2Service) PublicGroupMonitorConfig(ctx context.Context) 
 	}
 	out := make([]PublicGroupMonitorGroup, 0, len(groups))
 	for _, group := range groups {
-		row := PublicGroupMonitorGroup{Name: group.Name, Provider: group.Platform, Models: make([]PublicGroupMonitorModel, 0, len(group.Models))}
+		row := PublicGroupMonitorGroup{Name: group.Name, Provider: group.Platform, RateMultiplier: group.RateMultiplier, Models: make([]PublicGroupMonitorModel, 0, len(group.Models))}
 		for _, m := range group.Models {
 			if !s.publicMonitorFactory.isPublicMonitorText(m.Name) {
 				continue
@@ -100,6 +104,7 @@ func (s *ChannelMonitorV2Service) PublicGroupMonitorConfig(ctx context.Context) 
 		if len(row.Models) == 0 {
 			continue
 		}
+		row.Provider = publicGroupMonitorProvider(row.Name, row.Provider, row.Models)
 		sort.SliceStable(row.Models, func(i, j int) bool { return preferPublicMonitorModel(row.Models[i], row.Models[j]) })
 		row.PublicGroupMonitorConfig = PublicGroupMonitorConfig{GroupID: group.ID, Enabled: true, IdleMinutes: 60}
 		if c, ok := configured[group.ID]; ok {
@@ -108,6 +113,24 @@ func (s *ChannelMonitorV2Service) PublicGroupMonitorConfig(ctx context.Context) 
 		out = append(out, row)
 	}
 	return out, nil
+}
+
+var publicGroupDomesticName = regexp.MustCompile(`(?i)(^|[^a-z0-9])(glm[0-9]*|deepseek|kimi|minimax|moonshot|zhipu|qwen|doubao)([^a-z0-9]|$)`)
+
+func publicGroupMonitorProvider(name, platform string, models []PublicGroupMonitorModel) string {
+	if domain.IsCNProviderPlatform(platform) || strings.Contains(name, "国模") || strings.Contains(name, "国产") || publicGroupDomesticName.MatchString(name) {
+		return "domestic"
+	}
+	// 兼容 OpenAI 协议的专用国模分组；混合模型目录不会因为包含单个国模而被移走。
+	for _, model := range models {
+		if !domain.IsCNProviderPlatform(model.Platform) && !publicGroupDomesticName.MatchString(model.Model) {
+			return platform
+		}
+	}
+	if len(models) > 0 {
+		return "domestic"
+	}
+	return platform
 }
 
 // 只有目录明确识别为对话/文本补全的模型才参与监控。
@@ -148,44 +171,63 @@ func preferPublicMonitorModel(a, b PublicGroupMonitorModel) bool {
 	return a.Model < b.Model
 }
 
-func (g PublicGroupMonitorGroup) SelectedMonitorModel() PublicGroupMonitorModel {
+func (g PublicGroupMonitorGroup) monitorModel(model, platform string) PublicGroupMonitorModel {
 	for _, option := range g.Models {
-		if option.Model == g.Model && option.Platform == g.Platform {
+		if option.Model == model && option.Platform == platform {
 			return option
 		}
-	}
-	if g.Model == "" && len(g.Models) > 0 {
-		return g.Models[0]
 	}
 	return PublicGroupMonitorModel{}
 }
 
-func (s *ChannelMonitorV2Service) SavePublicGroupMonitorConfig(ctx context.Context, input PublicGroupMonitorConfig) error {
-	if input.GroupID <= 0 || input.IdleMinutes < 10 || input.IdleMinutes > 1440 ||
-		(input.QuizMinutes != 0 && (input.QuizMinutes < 5 || input.QuizMinutes > 10080)) || (input.Model == "") != (input.Platform == "") {
+func (g PublicGroupMonitorGroup) SelectedMonitorModel(source string) PublicGroupMonitorModel {
+	if source == "quiz" {
+		if g.QuizMinutes <= 0 || g.QuizModel == "" {
+			return PublicGroupMonitorModel{}
+		}
+		return g.monitorModel(g.QuizModel, g.QuizPlatform)
+	}
+	if g.Model == "" && len(g.Models) > 0 {
+		return g.Models[0]
+	}
+	return g.monitorModel(g.Model, g.Platform)
+}
+
+func (s *ChannelMonitorV2Service) SavePublicGroupMonitorConfigs(ctx context.Context, inputs []PublicGroupMonitorConfig) error {
+	if len(inputs) == 0 {
 		return ErrPublicGroupMonitorConfig
 	}
 	rows, err := s.PublicGroupMonitorConfig(ctx)
 	if err != nil {
 		return err
 	}
+	groups := make(map[int64]PublicGroupMonitorGroup, len(rows))
 	for _, row := range rows {
-		if row.GroupID != input.GroupID {
-			continue
-		}
-		row.PublicGroupMonitorConfig = input
-		if input.Enabled && input.Model != "" && row.SelectedMonitorModel().Model == "" {
-			break
-		}
-		return s.repo.SavePublicGroupMonitorConfig(ctx, input)
+		groups[row.GroupID] = row
 	}
-	return ErrPublicGroupMonitorConfig
+	for _, input := range inputs {
+		row, ok := groups[input.GroupID]
+		if !ok || input.IdleMinutes < 10 || input.IdleMinutes > 1440 ||
+			(input.QuizMinutes != 0 && (input.QuizMinutes < 5 || input.QuizMinutes > 10080)) ||
+			(input.Model == "") != (input.Platform == "") || (input.QuizModel == "") != (input.QuizPlatform == "") {
+			return ErrPublicGroupMonitorConfig
+		}
+		// 已下架的旧配置可原样保留，但不能新增目录外模型。
+		probeChanged := input.Model != row.Model || input.Platform != row.Platform
+		quizChanged := input.QuizModel != row.QuizModel || input.QuizPlatform != row.QuizPlatform
+		if (probeChanged && input.Model != "" && row.monitorModel(input.Model, input.Platform).Model == "") ||
+			(quizChanged && input.QuizModel != "" && row.monitorModel(input.QuizModel, input.QuizPlatform).Model == "") {
+			return ErrPublicGroupMonitorConfig
+		}
+		delete(groups, input.GroupID)
+	}
+	return s.repo.SavePublicGroupMonitorConfigs(ctx, inputs)
 }
 
-func selectPublicGroupHealth(points []PublicGroupMonitorPoint, now time.Time, idleMinutes int) *PublicGroupMonitorPoint {
+func selectPublicGroupHealth(points []PublicGroupMonitorPoint) *PublicGroupMonitorPoint {
 	for i := range points {
 		p := &points[i]
-		if p.Source != "quiz" && p.Status != "unknown" && p.CheckedAt.After(now.Add(-time.Duration(idleMinutes)*time.Minute)) {
+		if p.Source != "quiz" && (p.Status == MonitorStatusOperational || p.Status == MonitorStatusDegraded || p.Status == MonitorStatusError) {
 			return p
 		}
 	}
@@ -210,25 +252,21 @@ func (s *ChannelMonitorV2Service) PublicGroupMonitorCards(ctx context.Context, h
 		if !g.Enabled {
 			continue
 		}
-		model := g.SelectedMonitorModel()
-		card := PublicGroupMonitorCard{ID: g.GroupID, Name: g.Name, Provider: g.Provider, Model: model.Model, Timeline: []PublicGroupMonitorPoint{}}
-		if g.QuizMinutes > 0 {
+		quiz := g.SelectedMonitorModel("quiz")
+		card := PublicGroupMonitorCard{ID: g.GroupID, Name: g.Name, Provider: g.Provider, RateMultiplier: g.RateMultiplier, Timeline: []PublicGroupMonitorPoint{}}
+		if quiz.Model != "" {
 			points := make([]PublicGroupMonitorPoint, 0, 24)
 			card.Quiz = &points
 		}
 		points := make([]PublicGroupMonitorPoint, 0, len(history[g.GroupID]))
 		for _, p := range history[g.GroupID] {
-			if p.Source != "traffic" && (p.Model != model.Model || p.Platform != model.Platform) {
+			if p.Source == "quiz" && (card.Quiz == nil || p.Model != quiz.Model || p.Platform != quiz.Platform) {
 				continue
 			}
 			points = append(points, p)
 			if p.Source == "traffic" && card.Traffic == nil {
 				latest := p
 				card.Traffic = &latest
-			}
-			if p.Source != "quiz" && p.Status != "unknown" && card.Last == nil {
-				latest := p
-				card.Last = &latest
 			}
 			if p.Source == "quiz" {
 				if card.Quiz != nil && len(*card.Quiz) < 24 {
@@ -238,7 +276,8 @@ func (s *ChannelMonitorV2Service) PublicGroupMonitorCards(ctx context.Context, h
 				card.Timeline = append(card.Timeline, p)
 			}
 		}
-		card.Health = selectPublicGroupHealth(points, now, g.IdleMinutes)
+		card.Health = selectPublicGroupHealth(points)
+		card.Last = card.Health
 		cards = append(cards, card)
 	}
 	return cards, nil
@@ -270,15 +309,15 @@ func (s *ChannelMonitorV2Service) runPublicGroupMonitor(ctx context.Context, end
 		if ctx.Err() != nil || budget == 0 {
 			break
 		}
-		model := g.SelectedMonitorModel()
-		if !g.Enabled || model.Model == "" || (g.Model == "" && model.UnitPrice == nil) {
+		if !g.Enabled {
 			continue
 		}
 		for _, source := range []string{"probe", "quiz"} {
 			if budget == 0 || ctx.Err() != nil {
 				break
 			}
-			if source == "quiz" && g.QuizMinutes == 0 {
+			model := g.SelectedMonitorModel(source)
+			if model.Model == "" || (source == "probe" && g.Model == "" && model.UnitPrice == nil) {
 				continue
 			}
 			claimed, err := s.repo.ClaimPublicGroupMonitor(ctx, g, end, source)

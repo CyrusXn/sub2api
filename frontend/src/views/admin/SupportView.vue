@@ -2,6 +2,7 @@
 import { onMounted, onUnmounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import AppLayout from '@/components/layout/AppLayout.vue'
+import SupportDraftImage from '@/components/support/SupportDraftImage.vue'
 import Icon from '@/components/icons/Icon.vue'
 import SupportAIConfigDialog from '@/components/support/SupportAIConfigDialog.vue'
 import SupportQuickRepliesDialog from '@/components/support/SupportQuickRepliesDialog.vue'
@@ -18,6 +19,8 @@ const items = ref<SupportConversation[]>([])
 const current = ref<number>()
 const detail = ref<SupportDetail>()
 const draft = ref('')
+const pending = ref<{ body: string; image?: File }>()
+const recentImage = ref<{ id: number; file: File }>()
 const { image, imageInvalid, choose, paste, clear: clearImage } = useSupportImage()
 const defaultQuickReplies = ['greeting', 'details', 'checking', 'trialReceived', 'resolved'] as const
 const quickReplies = ref<SupportQuickReply[]>([])
@@ -83,7 +86,7 @@ async function loadInbox(pageOffset = offset.value) {
   finally { if (active && seq === inboxRequest) ready.value = true }
 }
 
-async function loadDetail(id: number) {
+async function loadDetail(id: number, silent = false) {
   const seq = ++detailRequest
   try {
     const result = await adminSupport.detail(id)
@@ -92,13 +95,14 @@ async function loadDetail(id: number) {
       if (replyError.value === 'unavailable') replyError.value = ''
       void acknowledge()
     }
-  } catch { if (active && current.value === id && seq === detailRequest) replyError.value = 'unavailable' }
+  } catch { if (!silent && active && current.value === id && seq === detailRequest) replyError.value = 'unavailable' }
 }
 function select(id: number) {
   if (current.value === id || busy.value) return
   current.value = id
   detail.value = undefined
   draft.value = ''
+  recentImage.value = undefined
   clearImage()
   replyError.value = ''
   void loadDetail(id)
@@ -109,20 +113,29 @@ async function reply(quickText?: string) {
   const attachment = quickText == null ? image.value : undefined
   if (!item || (!text && !attachment) || busy.value) return
   busy.value = true
+  pending.value = { body: text, image: attachment }
   detailRequest++
   replyError.value = ''
+  let refreshAfterFailure = false
   try {
     const updated = attachment ? await adminSupport.sendImage(item.id, attachment, text, item.latest_visitor_id) :
       await adminSupport.reply(item.id, text, item.latest_visitor_id)
     if (!active) return
+    if (attachment && updated.sent_image_id) recentImage.value = { id: updated.sent_image_id, file: attachment }
     detail.value = updated
     if (quickText == null) { draft.value = ''; clearImage() }
     void loadInbox()
   } catch (err) {
     const status = (err as { status?: number })?.status
-    if (active) replyError.value = status === 409 ? 'changed' : attachment && (status === 400 || status === 413) ? 'imageFailed' : 'unavailable'
-  } finally { busy.value = false }
-  if (active && replyError.value) void loadDetail(item.id)
+    if (active) {
+      replyError.value = status === 409 ? 'changed' : attachment && (status === 400 || status === 413) ? 'imageFailed' : 'sendFailed'
+      refreshAfterFailure = status === 409 || !status || status >= 500
+    }
+  } finally {
+    pending.value = undefined
+    busy.value = false
+    if (refreshAfterFailure) void loadDetail(item.id, true)
+  }
 }
 async function sync() {
   if (!active || syncing || busy.value) return
@@ -191,17 +204,22 @@ onUnmounted(() => {
               <h2 class="break-all font-bold">{{ title(detail) }}</h2>
               <p v-if="detail.contact" class="break-all text-sm">{{ t('support.contactLabel') }}：<span class="select-all font-mono">{{ detail.contact }}</span></p>
             </header>
-            <SupportMessages human :messages="detail.messages" :conversation-id="detail.id" staff class="h-[clamp(14rem,52dvh,36rem)]" />
+            <SupportMessages human :messages="detail.messages" :conversation-id="detail.id" :pending="pending" :recent-image="recentImage" staff class="h-[clamp(16rem,57dvh,42rem)]" />
             <form class="space-y-2 border-t border-slate-200 p-4 dark:border-dark-700" @submit.prevent="reply()">
-              <div class="flex flex-wrap items-center gap-2" role="group" :aria-label="t('support.quickRepliesLabel')">
+              <div class="flex flex-wrap items-center gap-x-3 gap-y-1 sm:justify-between" role="group" :aria-label="t('support.quickRepliesLabel')">
                 <span class="text-xs font-semibold text-slate-500 dark:text-dark-200">{{ t('support.quickRepliesLabel') }}</span>
-                <button v-for="(item, idx) in quickReplies" :key="idx" type="button" class="rounded-full border border-indigo-200 bg-indigo-50 px-2.5 py-1.5 text-xs font-semibold text-indigo-900 hover:bg-indigo-100 disabled:opacity-50 dark:border-indigo-800 dark:bg-indigo-950/50 dark:text-indigo-100 dark:hover:bg-indigo-900" :disabled="busy" @click="reply(item.body)">{{ item.label }}</button>
+                <button v-for="(item, idx) in quickReplies" :key="idx" type="button" class="text-xs font-semibold text-indigo-700 underline underline-offset-4 hover:text-indigo-900 disabled:opacity-50 dark:text-indigo-300 dark:hover:text-indigo-100" :disabled="busy" @click="reply(item.body)">{{ item.label }}</button>
               </div>
-              <textarea v-model="draft" class="input focus:border-indigo-500 focus:ring-indigo-500/30" rows="3" maxlength="1600" :aria-label="t('support.writeReply')" :placeholder="t('support.writeReply')" :readonly="busy" @paste="!busy && paste($event)" @keydown.enter="handleSendEnter($event, reply)" />
-              <SupportImagePicker :image="image" :invalid="imageInvalid" :disabled="busy" @choose="choose" @clear="clearImage" />
-              <p class="text-xs text-slate-500 dark:text-dark-300">{{ t('support.sendShortcuts') }}</p>
+              <div class="rounded-xl border border-slate-200 bg-white focus-within:border-indigo-500 focus-within:ring-2 focus-within:ring-indigo-500/30 dark:border-dark-700 dark:bg-dark-900">
+                <SupportDraftImage v-if="image && !pending?.image" :image="image" :disabled="busy" @clear="clearImage" />
+                <textarea v-model="draft" class="input block resize-y !border-0 !bg-transparent !shadow-none !ring-0" rows="2" maxlength="1600" :aria-label="t('support.writeReply')" :placeholder="t('support.writeReply')" :readonly="busy" @paste="!busy && paste($event)" @keydown.enter="handleSendEnter($event, reply)" />
+              </div>
+              <SupportImagePicker :invalid="imageInvalid" :disabled="busy" @choose="choose" />
               <p v-if="replyError" role="alert" class="text-sm text-red-700 dark:text-red-300">{{ t(`support.errors.${replyError}`) }}</p>
-              <button type="submit" class="btn btn-primary" :disabled="busy || (!draft.trim() && !image)">{{ t(busy ? 'support.sending' : 'support.sendReply') }}</button>
+              <div class="flex flex-wrap items-center justify-between gap-2">
+                <p class="text-xs text-slate-500 dark:text-dark-300">{{ t('support.sendShortcuts') }}</p>
+                <button type="submit" class="btn btn-primary" :disabled="busy || (!draft.trim() && !image)">{{ t(busy ? 'support.sending' : 'support.sendReply') }}</button>
+              </div>
             </form>
           </template>
           <p v-else class="p-6 text-sm text-slate-500 dark:text-dark-300">{{ t(replyError ? `support.errors.${replyError}` : current ? 'support.loading' : 'support.selectConversation') }}</p>

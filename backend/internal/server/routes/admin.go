@@ -75,6 +75,7 @@ func RegisterAdminRoutes(
 			})
 			groupMonitor.GET("", h.ChannelMonitorV2.ListPublicGroupConfig)
 			groupMonitor.PUT("", h.ChannelMonitorV2.SavePublicGroupConfig)
+			groupMonitor.PUT("/batch", h.ChannelMonitorV2.SavePublicGroupConfigs)
 		}
 
 		// OpenAI OAuth

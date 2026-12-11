@@ -123,14 +123,16 @@ func (s *conversation) handoff() bool {
 	if s.Mode == modeHuman {
 		return false
 	}
-	s.Mode, s.NeedsReply = modeHuman, true
+	// 转接本身不是一条咨询；等访客实际发送消息后才进入待回复状态。
+	s.Mode, s.NeedsReply = modeHuman, false
 	return true
 }
 
 type snapshot struct {
 	conversation
 	*staffFields
-	Messages []message `json:"messages"`
+	Messages    []message `json:"messages"`
+	SentImageID int64     `json:"sent_image_id,omitempty"`
 }
 
 type staffFields struct {

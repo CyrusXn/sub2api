@@ -12,7 +12,7 @@ export interface PublicGroupMonitorCard {
   id: number
   name: string
   provider: string
-  model: string
+  rate_multiplier: number
   health: GroupMonitorPoint | null
   latest_traffic?: GroupMonitorPoint | null
   last_signal?: GroupMonitorPoint | null
@@ -26,6 +26,8 @@ export interface GroupMonitorConfig {
   platform: string
   idle_minutes: number
   quiz_minutes: number
+  quiz_model: string
+  quiz_platform: string
 }
 export interface GroupMonitorConfigRow extends GroupMonitorConfig {
   name: string
@@ -43,4 +45,7 @@ export async function listGroupMonitorConfig() {
 }
 export async function saveGroupMonitorConfig(config: GroupMonitorConfig) {
   await apiClient.put('/admin/public-group-monitor', config)
+}
+export async function saveGroupMonitorConfigs(items: GroupMonitorConfig[]) {
+  await apiClient.put('/admin/public-group-monitor/batch', { items })
 }

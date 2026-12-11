@@ -174,6 +174,10 @@ func adminKey(c *gin.Context) (lookup, bool) {
 }
 
 func (h *Handler) respondDetail(c *gin.Context, key lookup) {
+	h.respondDetailAfterImage(c, key, 0)
+}
+
+func (h *Handler) respondDetailAfterImage(c *gin.Context, key lookup, imageID int64) {
 	out, err := h.store.detail(c.Request.Context(), key)
 	if err != nil {
 		if key.id == 0 {
@@ -187,6 +191,7 @@ func (h *Handler) respondDetail(c *gin.Context, key lookup) {
 	if key.id == 0 {
 		out = out.visitor()
 	}
+	out.SentImageID = imageID
 	response.Success(c, out)
 }
 
@@ -210,7 +215,7 @@ func bind(c *gin.Context, req any) bool {
 	return true
 }
 
-func (h *Handler) Send(allowAI func(context.Context) bool) gin.HandlerFunc {
+func (h *Handler) Send(allowAI func(context.Context, int64) bool) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		key, ok := visitorKey(c)
 		if !ok {
@@ -251,19 +256,18 @@ func (h *Handler) Send(allowAI func(context.Context) bool) gin.HandlerFunc {
 					answer = knowledge
 				}
 				if req.AllowAI {
-					if ai := h.currentAssistant(ctx); ai != nil && allowAI != nil && allowAI(ctx) {
+					if len(facts) > 0 {
+						answer = helpReply
+					}
+					if ai := h.currentAssistant(ctx); ai != nil && allowAI != nil {
 						if current, err := h.store.detail(ctx, key); err == nil && current.Mode == modeAssistant && current.LatestVisitorID == id {
-							if turns := assistantTurns(current.Messages, id); len(turns) > 0 {
+							if turns := assistantTurns(current.Messages, id); len(turns) > 0 && allowAI(ctx, conv.ID) {
 								generated := ai.reply(ctx, turns, knowledge)
 								if generated != helpReply {
 									answer, usedAI = generated, true
-								} else if len(facts) > 0 {
-									answer = helpReply
 								}
 							}
 						}
-					} else if len(facts) > 0 {
-						answer = helpReply
 					}
 				}
 			} else if !req.AllowAI && !catalogIntent(body) && !privateOrCaseIntent(body) {
@@ -288,7 +292,7 @@ func (h *Handler) Handoff(c *gin.Context) {
 	if !bind(c, &req) {
 		return
 	}
-	body := "已转接人工客服。客服回复后可在此对话查看。"
+	body := "已转接人工客服，请在下方发送消息。客服回复后可在此对话查看。"
 	switch req.Kind {
 	case "general":
 		if req.Contact != "" {
@@ -303,7 +307,7 @@ func (h *Handler) Handoff(c *gin.Context) {
 		return
 	}
 	if !isOpen(time.Now()) {
-		body += " 当前不在人工接待时段；可先留言，或添加微信 ncwqwert。"
+		body += " 当前不在人工接待时段，可在此发送消息等候回复，也可联系微信客服 ncwqwert。"
 	}
 	_, _, err := h.store.write(c.Request.Context(), key, change{role: "system", body: body})
 	if err != nil {

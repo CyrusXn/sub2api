@@ -1,4 +1,4 @@
-import { ref } from 'vue'
+import { onScopeDispose, ref, watch } from 'vue'
 
 export function useSupportImage() {
   const image = ref<File>()
@@ -25,4 +25,16 @@ export function useSupportImage() {
   }
   function clear() { image.value = undefined; imageInvalid.value = false }
   return { image, imageInvalid, choose, paste, clear }
+}
+
+export function useSupportImagePreview(file: () => File | undefined) {
+  const preview = ref('')
+  const stop = watch(file, (next, _, onCleanup) => {
+    if (!next || typeof URL.createObjectURL !== 'function') { preview.value = ''; return }
+    const url = URL.createObjectURL(next)
+    preview.value = url
+    onCleanup(() => URL.revokeObjectURL(url))
+  }, { immediate: true })
+  onScopeDispose(stop)
+  return preview
 }

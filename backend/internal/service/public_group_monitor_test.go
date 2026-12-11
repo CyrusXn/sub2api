@@ -18,12 +18,41 @@ func TestPublicGroupMonitorStatusSelection(t *testing.T) {
 	now := time.Now().Truncate(time.Minute)
 	points := []PublicGroupMonitorPoint{
 		{Source: "quiz", CheckedAt: now.Add(-time.Minute), Status: MonitorStatusError},
+		{Source: "probe", CheckedAt: now.Add(-2 * time.Minute), Status: "unknown"},
 		{Source: "probe", CheckedAt: now.Add(-3 * time.Minute), Status: MonitorStatusError},
-		{Source: "traffic", CheckedAt: now.Add(-8 * time.Minute), Status: MonitorStatusOperational},
+		{Source: "traffic", CheckedAt: now.Add(-48 * time.Hour), Status: MonitorStatusOperational},
 	}
-	require.Equal(t, MonitorStatusError, selectPublicGroupHealth(points, now, 60).Status)
-	require.Equal(t, MonitorStatusOperational, selectPublicGroupHealth(points[2:], now, 60).Status)
-	require.Nil(t, selectPublicGroupHealth(points[2:], now, 5))
+	require.Equal(t, MonitorStatusError, selectPublicGroupHealth(points).Status)
+	require.Equal(t, MonitorStatusOperational, selectPublicGroupHealth(points[3:]).Status)
+	require.Nil(t, selectPublicGroupHealth(points[:2]))
+}
+
+func TestPublicGroupMonitorDomesticProvider(t *testing.T) {
+	for _, name := range []string{"【国模】", "专线 GLM-5", "DeepSeek V4", "Kimi K2", "MiniMax-M2"} {
+		require.Equal(t, "domestic", publicGroupMonitorProvider(name, "openai", nil))
+	}
+	require.Equal(t, "domestic", publicGroupMonitorProvider("专线", "zhipu", nil))
+	require.Equal(t, "domestic", publicGroupMonitorProvider("专线", "openai", []PublicGroupMonitorModel{{Model: "glm-5"}}))
+	require.Equal(t, "openai", publicGroupMonitorProvider("OpenAI", "openai", []PublicGroupMonitorModel{{Model: "gpt-6"}, {Model: "glm-5"}}))
+}
+
+func TestPublicGroupMonitorQuizRequiresIndependentSelection(t *testing.T) {
+	cheap, expensive := 0.06, 2.0
+	g := PublicGroupMonitorGroup{
+		PublicGroupMonitorConfig: PublicGroupMonitorConfig{QuizMinutes: 60},
+		Models: []PublicGroupMonitorModel{
+			{Model: "cheap", Platform: "openai", Available: true, UnitPrice: &cheap},
+			{Model: "expensive", Platform: "anthropic", Available: true, UnitPrice: &expensive},
+		},
+	}
+	require.True(t, preferPublicMonitorModel(g.Models[0], g.Models[1]))
+	require.Equal(t, "cheap", g.SelectedMonitorModel("probe").Model)
+	require.Empty(t, g.SelectedMonitorModel("quiz").Model)
+	g.QuizModel, g.QuizPlatform = "expensive", "anthropic"
+	require.Equal(t, "cheap", g.SelectedMonitorModel("probe").Model)
+	require.Equal(t, "expensive", g.SelectedMonitorModel("quiz").Model)
+	g.QuizMinutes = 0
+	require.Empty(t, g.SelectedMonitorModel("quiz").Model)
 }
 
 func TestPublicGroupQuizGrading(t *testing.T) {

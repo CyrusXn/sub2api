@@ -122,7 +122,7 @@ func (h *Handler) SendImage(staff bool) gin.HandlerFunc {
 			response.BadRequest(c, "请发送符合大小限制的 PNG 或 JPEG 图片")
 			return
 		}
-		_, _, err = h.store.write(c.Request.Context(), key, change{role: role, body: body, image: data, expectedVisitorID: cursor})
+		_, imageID, err := h.store.write(c.Request.Context(), key, change{role: role, body: body, image: data, expectedVisitorID: cursor})
 		if errors.Is(err, errImageLimit) {
 			response.Error(c, http.StatusConflict, "每个会话最多发送 10 张图片")
 			return
@@ -135,6 +135,6 @@ func (h *Handler) SendImage(staff bool) gin.HandlerFunc {
 			}
 			return
 		}
-		h.respondDetail(c, key)
+		h.respondDetailAfterImage(c, key, imageID)
 	}
 }

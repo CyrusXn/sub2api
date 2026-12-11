@@ -3,6 +3,7 @@ package routes
 import (
 	"context"
 	"net/http"
+	"strconv"
 	"time"
 
 	ratelimit "github.com/Wei-Shaw/sub2api/internal/middleware"
@@ -22,26 +23,42 @@ func RegisterSupportRoutes(v1 *gin.RouterGroup, h *support.Handler, redisClient 
 	rate := func(key string, n int, d time.Duration) gin.HandlerFunc {
 		return limiter.LimitWithOptions("support:"+key, n, d, options)
 	}
-	allowAI := func(ctx context.Context) bool {
-		// 用全站共享预算限制匿名 AI 成本；限流或 Redis 故障改为公开帮助，不影响人工。
-		short, err := limiter.Allow(ctx, "support:ai:minute", 12, time.Minute)
-		if err != nil || !short.Allowed {
-			return false
-		}
-		daily, err := limiter.Allow(ctx, "support:ai:day", 200, 24*time.Hour)
-		return err == nil && daily.Allowed
-	}
 	api := v1.Group("/support", noSupportCache)
 	api.GET("/status", rate("read", 120, time.Minute), h.Status)
 	api.POST("/conversations", rate("create", 12, time.Hour), h.Create)
 	api.GET("/conversation", rate("read", 120, time.Minute), h.VisitorDetail)
-	api.POST("/conversation/messages", rate("message", 10, time.Minute), h.Send(allowAI))
+	api.POST("/conversation/messages", rate("message", 10, time.Minute), h.Send(supportAIBudget(limiter.Allow)))
 	api.POST("/conversation/images", rate("image", 10, time.Hour), h.SendImage(false))
 	api.GET("/conversation/images/:message", rate("image-read", 90, time.Minute), h.Image(false))
 	api.POST("/conversation/handoff", rate("handoff", 10, time.Hour), h.Handoff)
 	api.POST("/conversations/authenticated", gin.HandlerFunc(jwtAuth), rate("create", 12, time.Hour), withSupportUser(h.CreateAuthenticated))
 	api.GET("/trial/eligibility", gin.HandlerFunc(jwtAuth), rate("trial-read", 120, time.Minute), withSupportUser(h.TrialEligibility))
 	api.POST("/trial", gin.HandlerFunc(jwtAuth), rate("trial", 10, time.Hour), withSupportUser(h.CreateTrial))
+}
+
+func supportAIBudget(allow func(context.Context, string, int, time.Duration) (ratelimit.AllowResult, error)) func(context.Context, int64) bool {
+	return func(ctx context.Context, conversationID int64) bool {
+		if conversationID <= 0 {
+			return false
+		}
+		// 优先拦截刷单个会话的调用，避免其耗尽全站共享预算；Redis 故障时不调用模型。
+		prefix := "support:ai:conversation:" + strconv.FormatInt(conversationID, 10)
+		for _, bucket := range []struct {
+			key    string
+			limit  int
+			window time.Duration
+		}{
+			{prefix + ":minute", 3, time.Minute},
+			{prefix + ":day", 12, 24 * time.Hour},
+			{"support:ai:minute", 12, time.Minute},
+			{"support:ai:day", 200, 24 * time.Hour},
+		} {
+			if result, err := allow(ctx, bucket.key, bucket.limit, bucket.window); err != nil || !result.Allowed {
+				return false
+			}
+		}
+		return true
+	}
 }
 
 func withSupportUser(handle func(*gin.Context, int64)) gin.HandlerFunc {

@@ -2,6 +2,7 @@ package routes
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -10,6 +11,7 @@ import (
 
 	"github.com/DATA-DOG/go-sqlmock"
 	"github.com/Wei-Shaw/sub2api/internal/config"
+	ratelimit "github.com/Wei-Shaw/sub2api/internal/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/Wei-Shaw/sub2api/internal/support"
@@ -171,5 +173,47 @@ func TestSupportAIConfigRequiresAdminJWTAndDisablesCache(t *testing.T) {
 				t.Errorf("%s %q: status=%d want=%d; cache=%q", method, authMethod, res.Code, want, res.Header().Get("Cache-Control"))
 			}
 		}
+	}
+}
+
+func TestSupportAIBudgetIsolatesConversationsAndLimitsGlobalSpend(t *testing.T) {
+	counts := map[string]int{}
+	budget := supportAIBudget(func(_ context.Context, key string, limit int, _ time.Duration) (ratelimit.AllowResult, error) {
+		counts[key]++
+		return ratelimit.AllowResult{Allowed: counts[key] <= limit}, nil
+	})
+	ctx := context.Background()
+	for id := int64(1); id <= 4; id++ {
+		for i := 0; i < 3; i++ {
+			if !budget(ctx, id) {
+				t.Fatalf("conversation %d unexpectedly denied", id)
+			}
+		}
+		if budget(ctx, id) || counts["support:ai:minute"] != 3*int(id) {
+			t.Fatalf("conversation %d should stop before consuming shared budget", id)
+		}
+	}
+	if budget(ctx, 5) {
+		t.Fatal("global limit should stop requests from new conversations")
+	}
+	counts["support:ai:minute"] = 0
+	counts["support:ai:conversation:6:day"] = 12
+	if budget(ctx, 6) || counts["support:ai:minute"] != 0 {
+		t.Fatal("conversation day limit must not consume shared budget")
+	}
+	counts["support:ai:day"] = 200
+	if budget(ctx, 7) {
+		t.Fatal("global day limit should stop requests after minute reset")
+	}
+}
+
+func TestSupportAIBudgetFailsClosed(t *testing.T) {
+	calls := 0
+	budget := supportAIBudget(func(context.Context, string, int, time.Duration) (ratelimit.AllowResult, error) {
+		calls++
+		return ratelimit.AllowResult{}, errors.New("redis unavailable")
+	})
+	if budget(context.Background(), 0) || calls != 0 || budget(context.Background(), 42) || calls != 1 {
+		t.Fatal("invalid conversation ID or unavailable budget must not authorize the model call")
 	}
 }

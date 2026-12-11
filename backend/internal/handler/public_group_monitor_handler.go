@@ -2,6 +2,7 @@ package handler
 
 import (
 	"errors"
+	"net/http"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/response"
 	"github.com/Wei-Shaw/sub2api/internal/service"
@@ -37,7 +38,23 @@ func (h *ChannelMonitorV2Handler) SavePublicGroupConfig(c *gin.Context) {
 		response.BadRequest(c, "无效的监控配置")
 		return
 	}
-	if err := h.service.SavePublicGroupMonitorConfig(c.Request.Context(), input); err != nil {
+	h.savePublicGroupConfigs(c, []service.PublicGroupMonitorConfig{input})
+}
+
+func (h *ChannelMonitorV2Handler) SavePublicGroupConfigs(c *gin.Context) {
+	var input struct {
+		Items []service.PublicGroupMonitorConfig `json:"items"`
+	}
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 1<<20)
+	if err := c.ShouldBindJSON(&input); err != nil {
+		response.BadRequest(c, "无效的监控配置")
+		return
+	}
+	h.savePublicGroupConfigs(c, input.Items)
+}
+
+func (h *ChannelMonitorV2Handler) savePublicGroupConfigs(c *gin.Context, inputs []service.PublicGroupMonitorConfig) {
+	if err := h.service.SavePublicGroupMonitorConfigs(c.Request.Context(), inputs); err != nil {
 		if errors.Is(err, service.ErrPublicGroupMonitorConfig) {
 			response.BadRequest(c, err.Error())
 		} else {

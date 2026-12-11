@@ -5,6 +5,7 @@ import { useRouter } from 'vue-router'
 import { useAppStore } from '@/stores/app'
 import BaseDialog from '@/components/common/BaseDialog.vue'
 import Icon from '@/components/icons/Icon.vue'
+import SupportDraftImage from './SupportDraftImage.vue'
 import SupportImagePicker from './SupportImagePicker.vue'
 import SupportMessages from './SupportMessages.vue'
 import SupportNotificationButton from './SupportNotificationButton.vue'
@@ -28,6 +29,8 @@ const parkedHuman = ref(readSupportValue(`${tokenKey}:human`))
 const detail = ref<SupportDetail>()
 const status = ref<Awaited<ReturnType<typeof visitorSupport.status>>>()
 const message = ref('')
+const pending = ref<{ body: string; image?: File }>()
+const recentImage = ref<{ id: number; file: File }>()
 const { image, imageInvalid, choose, paste, clear: clearImage } = useSupportImage()
 const quickQuestions = ['gpt', 'claude', 'pricing', 'connect', 'trial'] as const
 function useQuickQuestion(key: typeof quickQuestions[number]) {
@@ -39,6 +42,10 @@ const loaded = ref(false)
 const unread = ref(false)
 const parkedUnread = ref(false)
 const human = computed(() => detail.value?.mode === 'human')
+const responding = computed(() => {
+  if (pending.value) return !human.value && status.value?.ai_enabled ? 'thinking' : undefined
+  if (human.value && detail.value?.needs_reply && detail.value.messages.at(-1)?.role === 'visitor') return 'waitingForStaff'
+})
 let seenInPage: { conversation: number; message: number } | undefined
 let poll: ReturnType<typeof setInterval> | undefined
 let polling = false
@@ -141,7 +148,10 @@ async function perform(action: 'message' | 'general', quickText?: string) {
   revision++
   error.value = ''
   const writingToHuman = human.value
+  if (action === 'message') pending.value = { body, image: attachment }
   const previousToken = token.value
+  let writing = false
+  let refreshAfterFailure = false
   const allowAI = !writingToHuman && status.value?.ai_enabled === true
   const write = (current: string) => action === 'message' ? (attachment ? visitorSupport.sendImage(current, attachment, body) : visitorSupport.send(current, body, allowAI)) :
     visitorSupport.handoff(current, 'general', '')
@@ -154,6 +164,7 @@ async function perform(action: 'message' | 'general', quickText?: string) {
     let current = await tokenForWrite()
     let value: SupportDetail
     try {
+      writing = true
       value = await write(current)
     } catch (err) {
       // 只在服务端确认没有写入旧会话时重试；不把人工消息悄悄转给助手。
@@ -163,6 +174,7 @@ async function perform(action: 'message' | 'general', quickText?: string) {
       value = await write(current)
     }
     if (!mounted || current !== token.value) return
+    if (attachment && value.sent_image_id) recentImage.value = { id: value.sent_image_id, file: attachment }
     apply(value)
     loaded.value = true
     if (action === 'message' && quickText == null) { message.value = ''; clearImage() }
@@ -171,10 +183,12 @@ async function perform(action: 'message' | 'general', quickText?: string) {
       if (mounted) restoreConversation(previousToken, true)
       writeSupportValue(`${tokenKey}:ai`, '')
     } else if (err instanceof SupportError && err.conversationExpired) restart()
-    error.value = attachment && err instanceof SupportError && [400, 409, 413].includes(err.status) ? 'imageFailed' : supportErrorKey(err)
+    refreshAfterFailure = action === 'message' && writing && (!(err instanceof SupportError) || err.status >= 500)
+    error.value = refreshAfterFailure ? 'sendFailed' : attachment && err instanceof SupportError && [400, 409, 413].includes(err.status) ? 'imageFailed' : supportErrorKey(err)
   } finally {
+    pending.value = undefined
     busy.value = false
-    if (mounted && token.value && !loaded.value) void sync()
+    if (mounted && token.value && (!loaded.value || refreshAfterFailure)) void sync()
   }
 }
 
@@ -224,6 +238,7 @@ function restart() {
   revision++
   loaded.value = false
   seenInPage = undefined
+  recentImage.value = undefined
   token.value = ''; writeSupportValue(tokenKey, ''); detail.value = undefined; error.value = ''; unread.value = false
 }
 watch(open, value => { if (value) { acknowledge(); void sync(true); void refreshTrialEligibility() } })
@@ -256,35 +271,38 @@ onUnmounted(() => {
     </button>
   </Teleport>
 
-  <BaseDialog :show="open" :title="t(human ? 'support.humanMode' : 'support.title')" @close="open = false">
-    <div class="space-y-3">
-      <div class="rounded-xl bg-indigo-50 px-3.5 py-3 text-sm leading-6 text-indigo-950 dark:bg-indigo-950/50 dark:text-indigo-100">
+  <BaseDialog :show="open" width="wide" :title="t(human ? 'support.humanMode' : 'support.title')" @close="open = false">
+    <div class="flex h-[min(calc(95dvh-5.5rem),48rem)] flex-col gap-2 sm:h-[min(calc(90dvh-6.5rem),48rem)]">
+      <div class="shrink-0 rounded-xl bg-indigo-50 px-3 py-2 text-sm leading-6 text-indigo-950 dark:bg-indigo-950/50 dark:text-indigo-100">
         <p class="flex flex-wrap items-center gap-x-2 font-bold">
           <span class="h-2 w-2 rounded-full" :class="status?.human_open ? 'bg-emerald-500' : 'bg-amber-500'" aria-hidden="true"></span>
           {{ t(status ? status.human_open ? 'support.onDuty' : 'support.offDuty' : 'support.hoursLabel') }}
           <span class="text-xs font-normal">{{ t('support.hours') }}</span>
         </p>
-        <p v-if="!status?.human_open" class="mt-1 text-sm font-semibold">{{ t('support.wechatAfterHours') }} <strong class="select-all rounded bg-white/70 px-1.5 py-0.5 font-mono dark:bg-indigo-900">{{ t('auth.wechatGroupContactId') }}</strong></p>
+        <p v-if="!status?.human_open" class="mt-1 text-sm font-semibold">{{ t('support.wechatAfterHours') }} <strong class="inline-block select-all rounded bg-[#FDE68A] px-1.5 font-mono text-amber-950">{{ t('auth.wechatGroupContactId') }}</strong></p>
       </div>
       <p v-if="!human && status?.ai_enabled === false" role="status" class="text-xs text-indigo-800 dark:text-indigo-200">{{ t('support.aiDisabled') }}</p>
-      <div class="flex flex-nowrap gap-1.5 overflow-x-auto pb-1 text-xs font-semibold">
+      <div class="flex shrink-0 flex-wrap gap-1.5 text-xs font-semibold min-[480px]:flex-nowrap">
         <button v-if="!human" type="button" class="btn btn-primary support-nav-button" :disabled="busy || (!!token && !loaded)" @click="openHuman">
-          {{ t(parkedHuman || status?.human_open ? 'support.handoff' : 'support.leaveMessage') }}<span v-if="parkedUnread" class="!absolute right-1 top-1 h-1.5 w-1.5 rounded-full bg-amber-400" :aria-label="t('support.new')" />
+          {{ t('support.handoff') }}<span v-if="parkedUnread" class="!absolute right-1 top-1 h-1.5 w-1.5 rounded-full bg-amber-400" :aria-label="t('support.new')" />
         </button>
         <button v-else type="button" class="btn btn-primary support-nav-button" :disabled="busy" @click="openAssistant">{{ t('support.backToAI') }}</button>
         <RouterLink to="/model-factory" class="support-nav-button bg-indigo-100 text-indigo-900 hover:bg-indigo-200 dark:bg-indigo-900 dark:text-indigo-100 dark:hover:bg-indigo-800" @click="open = false">{{ t('modelFactory.title') }} <Icon name="chevronRight" size="sm" aria-hidden="true" /></RouterLink>
         <a v-if="docUrl" :href="docUrl" class="support-nav-button bg-indigo-100 text-indigo-900 hover:bg-indigo-200 dark:bg-indigo-900 dark:text-indigo-100 dark:hover:bg-indigo-800" target="_blank" rel="noopener noreferrer">{{ t('home.publicCatalog.manual') }} <Icon name="chevronRight" size="sm" aria-hidden="true" /></a>
-        <button v-if="canClaim" type="button" class="shrink-0 whitespace-nowrap rounded-lg bg-amber-200 px-2 py-2 font-bold text-amber-950 hover:bg-amber-300" :disabled="busy" @click="openTrial">{{ t('support.claimTrial') }}</button>
+        <button v-if="canClaim" type="button" class="support-nav-button !basis-auto bg-amber-200 font-bold text-amber-950 hover:bg-amber-300" :disabled="busy" @click="openTrial">{{ t('support.claimTrial') }}</button>
       </div>
-      <SupportMessages :messages="detail?.messages || []" :conversation-id="detail?.id" :token="token" :human="human" class="h-[clamp(8rem,32dvh,19rem)] rounded-xl border border-slate-200 dark:border-dark-700" />
+      <SupportMessages :messages="detail?.messages || []" :conversation-id="detail?.id" :token="token" :human="human" :pending="pending" :recent-image="recentImage" :responding="responding" class="flex-1 !min-h-28 rounded-xl border border-slate-200 dark:border-dark-700" />
       <p v-if="error" role="alert" class="text-sm text-red-700 dark:text-red-300">{{ t(`support.errors.${error}`) }} <button v-if="error === 'full'" type="button" class="underline" @click="restart">{{ t('support.restart') }}</button></p>
-      <form class="space-y-2" @submit.prevent="perform('message')">
-        <div class="flex flex-wrap gap-1.5" role="group" :aria-label="t('support.quickQuestionsLabel')">
-          <button v-for="key in quickQuestions" :key="key" :data-quick-question="key" type="button" class="rounded-full border border-indigo-200 bg-indigo-50 px-2.5 py-1.5 text-xs font-semibold text-indigo-900 hover:bg-indigo-100 disabled:opacity-50 dark:border-indigo-800 dark:bg-indigo-950/50 dark:text-indigo-100 dark:hover:bg-indigo-900" :disabled="busy || (!!token && !loaded)" @click="useQuickQuestion(key)">{{ t(`support.quickQuestions.${key}`) }}</button>
+      <form class="shrink-0 space-y-2" @submit.prevent="perform('message')">
+        <div class="flex flex-wrap gap-x-3 gap-y-1 sm:justify-between" role="group" :aria-label="t('support.quickQuestionsLabel')">
+          <button v-for="key in quickQuestions" :key="key" :data-quick-question="key" type="button" class="support-quick-link" :disabled="busy || (!!token && !loaded)" @click="useQuickQuestion(key)">{{ t(`support.quickQuestions.${key}`) }}</button>
         </div>
         <p class="text-xs leading-5 text-slate-500 dark:text-dark-300">{{ t(human ? 'support.humanPrivacy' : status?.ai_enabled ? 'support.aiPrivacy' : 'support.helpPrivacy') }}</p>
-        <textarea v-model="message" rows="2" maxlength="1600" class="input min-h-12 resize-y focus:border-indigo-500 focus:ring-indigo-500/30" aria-describedby="support-send-shortcuts" :aria-label="t('support.writeMessage')" :placeholder="t('support.writeMessage')" :readonly="busy || (!!token && !loaded)" @paste="human && !busy && paste($event)" @keydown.enter="handleSendEnter($event, () => perform('message'))" />
-        <SupportImagePicker v-if="human" :image="image" :invalid="imageInvalid" :disabled="busy || !loaded" @choose="choose" @clear="clearImage" />
+        <div class="rounded-xl border border-slate-200 bg-white focus-within:border-indigo-500 focus-within:ring-2 focus-within:ring-indigo-500/30 dark:border-dark-700 dark:bg-dark-900">
+          <SupportDraftImage v-if="human && image && !pending?.image" :image="image" :disabled="busy" @clear="clearImage" />
+          <textarea v-model="message" rows="2" maxlength="1600" class="input block min-h-12 resize-y !border-0 !bg-transparent !shadow-none !ring-0" aria-describedby="support-send-shortcuts" :aria-label="t('support.writeMessage')" :placeholder="t('support.writeMessage')" :readonly="busy || (!!token && !loaded)" @paste="human && !busy && paste($event)" @keydown.enter="handleSendEnter($event, () => perform('message'))" />
+        </div>
+        <SupportImagePicker v-if="human" :invalid="imageInvalid" :disabled="busy || !loaded" @choose="choose" />
         <div class="flex flex-wrap items-center justify-between gap-2 text-xs">
           <div class="space-y-1">
             <p id="support-send-shortcuts" class="text-slate-500 dark:text-dark-300">{{ t('support.sendShortcuts') }}</p>
@@ -380,6 +398,9 @@ onUnmounted(() => {
 }
 
 .support-nav-button {
-  @apply inline-flex h-9 w-[7.5rem] shrink-0 items-center justify-center gap-1 whitespace-nowrap rounded-lg px-1 py-0 text-xs font-semibold transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-indigo-500 disabled:cursor-not-allowed disabled:opacity-50;
+  @apply relative inline-flex min-h-9 flex-[1_0_5.5rem] items-center justify-center gap-1 rounded-lg px-2 py-1 text-center text-xs font-semibold leading-tight transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-indigo-500 disabled:cursor-not-allowed disabled:opacity-50;
+}
+.support-quick-link {
+  @apply text-xs font-semibold text-indigo-700 underline underline-offset-4 hover:text-indigo-900 disabled:opacity-50 dark:text-indigo-300 dark:hover:text-indigo-100;
 }
 </style>
