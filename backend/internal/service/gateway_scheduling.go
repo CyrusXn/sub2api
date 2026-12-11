@@ -78,6 +78,7 @@ func (s *GatewayService) SelectAccountForModelWithExclusions(ctx context.Context
 		// 无分组时只使用原生 anthropic 平台
 		platform = PlatformAnthropic
 	}
+	ctx = withUpstreamModelSelection(ctx, groupID)
 	ctx = s.withGatewayProfitControlGate(ctx, groupID)
 	ctx = s.withCompositePoolQuotaAutoPauseContext(ctx)
 
@@ -136,6 +137,7 @@ func (s *GatewayService) SelectAccountWithLoadAwareness(ctx context.Context, gro
 		ctx = WithoutCompositeRouteContext(ctx)
 	}
 	ctx = s.withGroupContext(ctx, group)
+	ctx = withUpstreamModelSelection(ctx, groupID)
 	ctx = s.withGatewayProfitControlGate(ctx, groupID)
 
 	ctx, platform, hasForcePlatform, err := s.resolvePlatform(ctx, groupID, group, requestedModel)

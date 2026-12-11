@@ -320,7 +320,7 @@ func ValidateGPT61SolReasoningEffort(model, effort string) error {
 	if IsGPT61SolModelSpelling(model) {
 		switch strings.ToLower(strings.TrimSpace(effort)) {
 		case "none", "minimal":
-			return fmt.Errorf("gpt-6.1-sol does not support reasoning effort %q; use low, medium, high, xhigh or max", effort)
+			return fmt.Errorf("does not support reasoning effort %q; use low, medium, high, xhigh or max", effort)
 		}
 	}
 	return nil
@@ -330,7 +330,7 @@ func ValidateGPT61SolReasoningEffort(model, effort string) error {
 // GPT-6.1 Terra accepts none through max.
 func ValidateGPT61TerraReasoningEffort(model, effort string) error {
 	if IsGPT61TerraModelSpelling(model) && strings.EqualFold(strings.TrimSpace(effort), "minimal") {
-		return fmt.Errorf("gpt-6.1-terra does not support reasoning effort %q; use none, low, medium, high, xhigh or max", effort)
+		return fmt.Errorf("does not support reasoning effort %q; use none, low, medium, high, xhigh or max", effort)
 	}
 	return nil
 }
@@ -351,8 +351,8 @@ func ValidateGPT61ReasoningEffort(model, effort string) error {
 func ValidateGPT62ReasoningEffort(model, effort string) error {
 	switch strings.ToLower(strings.TrimSpace(effort)) {
 	case "none", "minimal":
-		if base := GPT62ModelID(model); base != "" {
-			return fmt.Errorf("%s does not support reasoning effort %q; use low, medium, high, xhigh or max", base, effort)
+		if GPT62ModelID(model) != "" {
+			return fmt.Errorf("does not support reasoning effort %q; use low, medium, high, xhigh or max", effort)
 		}
 	}
 	return nil

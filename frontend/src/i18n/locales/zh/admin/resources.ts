@@ -407,7 +407,7 @@ export default {
         content: '内容（支持 Markdown）',
         status: '状态',
         notifyMode: '通知方式',
-        notifyModeHint: '弹窗模式会自动弹出通知给用户',
+        notifyModeHint: '弹窗模式会在站内弹出公告。新公告对用户可见后，已开启桌面提醒的用户也会收到浏览器通知。',
         publicOnHome: '在首页向访客公开',
         publicOnHomeHint: '生效后，未登录访客也能阅读完整公告。仅适用于无定向条件的公告，请勿公开内部信息。',
         startsAt: '开始时间',

@@ -355,6 +355,25 @@ describe('admin AccountsView lite account list', () => {
     wrapper.unmount()
   })
 
+  it('loads all account groups by default even when GPT Plus exists', async () => {
+    getAllGroups.mockResolvedValue([
+      { id: 2, name: '【GPT】plus 纯正高速稳定', platform: 'openai' },
+      { id: 7, name: 'codex', platform: 'openai' }
+    ])
+
+    const wrapper = mountView()
+    await flushPromises()
+
+    expect(listAccounts).toHaveBeenNthCalledWith(
+      1,
+      1,
+      20,
+      expect.objectContaining({ group: '' }),
+      expect.objectContaining({ signal: expect.any(AbortSignal) })
+    )
+    wrapper.unmount()
+  })
+
   it('keeps existing rows mounted and busy while a manual list refresh is pending', async () => {
     const wrapper = mountView()
     await flushPromises()

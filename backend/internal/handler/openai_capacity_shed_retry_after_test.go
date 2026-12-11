@@ -58,7 +58,7 @@ func TestOpenAIGatewayHandlerResponses_LongOverloadRetryAfterSwitchesImmediately
 	require.Equal(t, "completed", gjson.GetBytes(rec.Body.Bytes(), "status").String())
 }
 
-func TestOpenAIGatewayHandlerResponses_ShortOverloadRetryAfterRetriesSameAccount(t *testing.T) {
+func TestOpenAIGatewayHandlerResponses_ShortOverloadRetryAfterAlsoSwitches(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 
 	upstream := newAstraProCapturedUpstream(capacityShedHTTPOverloadResponse("10"), astra200())
@@ -68,8 +68,9 @@ func TestOpenAIGatewayHandlerResponses_ShortOverloadRetryAfterRetriesSameAccount
 	handler.Responses(c)
 
 	_, accountIDs, _ := upstream.snapshot()
-	require.Equal(t, []int64{1, 1}, accountIDs)
+	require.Equal(t, []int64{1, 2}, accountIDs, "上游 503 即使附短 Retry-After 也应优先使用备用账号")
 	require.Equal(t, http.StatusOK, rec.Code)
+	require.Equal(t, "completed", gjson.GetBytes(rec.Body.Bytes(), "status").String())
 }
 
 func TestOpenAIGatewayHandlerResponses_AllAccountsLongOverloadFailsFast503(t *testing.T) {

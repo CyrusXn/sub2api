@@ -72,12 +72,31 @@ func TestResponsesInvalidReasoningDoesNotFailover(t *testing.T) {
 			_, err := svc.forwardResponsesViaRawChatCompletions(context.Background(), c, account, []byte(body), time.Now())
 
 			var failover *UpstreamFailoverError
-			require.ErrorContains(t, err, tc.model+" does not support reasoning effort")
+			require.ErrorContains(t, err, "does not support reasoning effort")
+			require.NotContains(t, rec.Body.String(), tc.model)
 			require.False(t, errors.As(err, &failover))
 			require.Equal(t, http.StatusBadRequest, rec.Code)
 			require.Empty(t, upstream.requests)
 		})
 	}
+}
+
+func TestChatMappedModelReasoningErrorOmitsModelName(t *testing.T) {
+	const body = `{"model":"public-alias","stream":true,"reasoning_effort":"none","messages":[{"role":"user","content":"hello"}]}`
+	c, rec := newSolToolsFallbackContext(body)
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(body))
+	account := &Account{ID: 1, Platform: PlatformOpenAI, Type: AccountTypeAPIKey, Credentials: map[string]any{"model_mapping": map[string]any{"public-alias": "gpt-6.1-sol"}}}
+	upstream := &httpUpstreamRecorder{}
+	svc := &OpenAIGatewayService{cfg: rawChatCompletionsTestConfig(), accountRepo: &accountRepoStub{}, httpUpstream: upstream}
+
+	_, err := svc.ForwardAsChatCompletions(context.Background(), c, account, []byte(body), "", "")
+
+	const message = `does not support reasoning effort "none"; use low, medium, high, xhigh or max`
+	require.EqualError(t, err, message)
+	require.Equal(t, http.StatusBadRequest, rec.Code)
+	require.JSONEq(t, `{"error":{"message":"does not support reasoning effort \"none\"; use low, medium, high, xhigh or max","type":"invalid_request_error"}}`, rec.Body.String())
+	require.Empty(t, upstream.requests)
+	t.Logf("HTTP %d\n%s", rec.Code, rec.Body.String())
 }
 
 func TestResponsesTerraToolsCapabilityFailover(t *testing.T) {

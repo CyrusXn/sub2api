@@ -97,6 +97,7 @@ func TestGPT62CompatHTTPRejectsDisabledReasoning(t *testing.T) {
 					}
 					require.ErrorContains(t, err, "does not support reasoning effort")
 					require.Equal(t, http.StatusBadRequest, recorder.Code)
+					require.NotContains(t, recorder.Body.String(), model)
 				})
 			}
 		}

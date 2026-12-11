@@ -257,7 +257,7 @@ func testCompatResponsesRecoveryOverHTTP(t *testing.T, wave *recoveryReplayWave)
 					call = 2 // 重回首个账号，它这轮已恢复，按成功候选返回。
 				}
 				if call == 1 && tc.candidateFault == "slow_header" {
-					timer := time.NewTimer(service.TextStreamPlaceholderDelay + 300*time.Millisecond)
+					timer := time.NewTimer(service.TextStreamPlaceholderMaxDelay + 300*time.Millisecond)
 					defer timer.Stop()
 					select {
 					case <-timer.C:

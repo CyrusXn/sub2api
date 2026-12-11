@@ -72,10 +72,10 @@ WITH anchor AS (
     FROM alert_email_outbox AS queued
     JOIN anchor ON anchor.recipient_email = queued.recipient_email
     WHERE queued.status = 'pending'
-      -- 欢迎、充值成功及账号停调邮件独立投递，保留原始主题。
+      -- 欢迎、充值成功、余额不足请求及账号停调邮件独立投递，保留原始主题。
       AND (queued.id = anchor.id OR (
-          anchor.source_type NOT IN ('user_welcome', 'balance_center_recharge', 'account_scheduling_error')
-          AND queued.source_type NOT IN ('user_welcome', 'balance_center_recharge', 'account_scheduling_error')
+          anchor.source_type NOT IN ('user_welcome', 'balance_center_recharge', 'account_scheduling_error', 'user_insufficient_balance')
+          AND queued.source_type NOT IN ('user_welcome', 'balance_center_recharge', 'account_scheduling_error', 'user_insufficient_balance')
       ))
       -- 同批候选也必须到达重试时间，避免反复认领未到期或暂停的旧邮件。
       AND queued.available_at <= $1

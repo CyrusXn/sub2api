@@ -803,9 +803,6 @@ func shouldFailoverOpenAIPassthroughResponse(account *Account, statusCode int, r
 	if !allowsOpenAINextAccount(statusCode, "", responseBody) {
 		return false
 	}
-	if account != nil && isUpstreamModelNotFoundError(statusCode, responseBody) {
-		return true
-	}
 	if hit, _, _ := detectOpenAICyberPolicy(responseBody); hit {
 		return false
 	}
@@ -1107,7 +1104,7 @@ func (s *OpenAIGatewayService) handleFailoverErrorResponsePassthrough(
 			ProxyID: opsUpstreamProxyID(account), ProxyName: opsUpstreamProxyName(account),
 			Platform: account.Platform, AccountID: account.ID, AccountName: account.Name,
 			UpstreamStatusCode: resp.StatusCode, UpstreamRequestID: resp.Header.Get("x-request-id"),
-			Passthrough: true, Kind: "http_error", Message: upstreamMsg, Detail: upstreamDetail,
+			Passthrough: true, Kind: "http_error", Scope: string(GatewayFailureScopeRequest), Message: upstreamMsg, Detail: upstreamDetail,
 		})
 		MarkResponseCommitted(c)
 		writeOpenAIUpstreamClientErrorForAccount(c, openAIRequestErrorClientStatus(resp.StatusCode), body, upstreamMsg, account)
@@ -1127,6 +1124,8 @@ func (s *OpenAIGatewayService) handleFailoverErrorResponsePassthrough(
 		UpstreamRequestID:    resp.Header.Get("x-request-id"),
 		Passthrough:          true,
 		Kind:                 "failover",
+		Stage:                string(GatewayFailureStageInference),
+		Scope:                upstreamInferenceErrorScope(resp.StatusCode, upstreamMsg, body),
 		Message:              upstreamMsg,
 		Detail:               upstreamDetail,
 		UpstreamResponseBody: upstreamDetail,
@@ -1190,6 +1189,10 @@ func (s *OpenAIGatewayService) handleErrorResponsePassthrough(
 		canonicalModel := canonicalOpenAIAccountSchedulingModel(account, reqModel)
 		_ = s.handleOpenAIAccountUpstreamError(ctx, account, resp.StatusCode, resp.Header, body, canonicalModel)
 	}
+	scope := upstreamInferenceErrorScope(resp.StatusCode, upstreamMsg, body)
+	if cyberHit {
+		scope = string(GatewayFailureScopeRequest)
+	}
 	appendOpsUpstreamError(c, OpsUpstreamErrorEvent{
 		ProxyID:              opsUpstreamProxyID(account),
 		ProxyName:            opsUpstreamProxyName(account),
@@ -1200,6 +1203,8 @@ func (s *OpenAIGatewayService) handleErrorResponsePassthrough(
 		UpstreamRequestID:    resp.Header.Get("x-request-id"),
 		Passthrough:          true,
 		Kind:                 "http_error",
+		Scope:                scope,
+		Stage:                string(GatewayFailureStageInference),
 		Message:              upstreamMsg,
 		Detail:               upstreamDetail,
 		UpstreamResponseBody: upstreamDetail,
@@ -1245,7 +1250,13 @@ func (s *OpenAIGatewayService) handleErrorResponsePassthrough(
 	// 密文校验只在 400 时保留结构化字段，避免把非 400 鉴权失败误报成密文过期。
 	requestForbidden := resp.StatusCode == http.StatusForbidden && requestError &&
 		!isOpenAIInvalidEncryptedContentError(extractUpstreamErrorCode(body), upstreamMsg)
-	if resp.StatusCode == http.StatusUnauthorized || (resp.StatusCode == http.StatusForbidden && !requestForbidden) {
+	if resp.StatusCode == http.StatusNotFound {
+		if isUpstreamModelNotFoundError(resp.StatusCode, body) {
+			writeOpenAIPassthroughStructuredErrorEnvelope(c, resp.StatusCode, resp.Header, body, account, "not_found_error", upstreamMsg, "Requested model not found")
+		} else {
+			writeOpenAIPassthroughErrorEnvelope(c, http.StatusBadGateway, resp.Header, "Upstream request failed")
+		}
+	} else if resp.StatusCode == http.StatusUnauthorized || (resp.StatusCode == http.StatusForbidden && !requestForbidden) {
 		writeSanitizedOpenAIPassthroughError(c, resp.StatusCode, resp.Header)
 	} else if isOpenAIPassthroughEncryptedContentBadRequest(resp.StatusCode, upstreamMsg, body) {
 		writeOpenAIPassthroughStructuredErrorEnvelope(
@@ -2034,9 +2045,6 @@ func openAIStreamFailedEventShouldFailover(payload []byte, message string) bool 
 	if isUpstreamInsufficientBalanceError(http.StatusBadGateway, payload) {
 		return true
 	}
-	if isUpstreamModelNotFoundError(http.StatusNotFound, payload) {
-		return true
-	}
 	if hit, _, _ := detectOpenAICyberPolicy(payload); hit {
 		return false
 	}
@@ -2101,9 +2109,6 @@ func openAIStreamErrorEventShouldFailover(payload []byte, message string) bool {
 	if isUpstreamInsufficientBalanceError(http.StatusBadGateway, payload) {
 		return true
 	}
-	if isUpstreamModelNotFoundError(http.StatusNotFound, payload) {
-		return true
-	}
 	if hit, _, _ := detectOpenAICyberPolicy(payload); hit {
 		return false
 	}
@@ -2151,7 +2156,8 @@ func (s *OpenAIGatewayService) handleOpenAIStreamTerminalAccountSideEffects(
 	if statusCode == http.StatusServiceUnavailable && (account == nil || account.Platform != PlatformOpenAI) {
 		return statusCode, false, false
 	}
-	if isOpenAIRequestError(statusCode, message, payload) {
+	if (statusCode == http.StatusNotFound && !isUpstreamInsufficientBalanceError(statusCode, payload)) ||
+		isOpenAIRequestError(statusCode, message, payload) {
 		return statusCode, false, false
 	}
 	// 流内 5xx 在已输出后也要记录模型冷却，并沿用错误级标记避免回报时重复累计。
@@ -2170,7 +2176,7 @@ func (s *OpenAIGatewayService) handleOpenAIStreamTerminalAccountSideEffects(
 			return statusCode, false, false
 		}
 		fallthrough
-	case http.StatusUnauthorized, http.StatusNotFound, http.StatusTooManyRequests, http.StatusServiceUnavailable, 529:
+	case http.StatusUnauthorized, http.StatusTooManyRequests, http.StatusServiceUnavailable, 529:
 		ctx := context.Background()
 		if c != nil && c.Request != nil {
 			ctx = c.Request.Context()
@@ -2235,6 +2241,18 @@ func (s *OpenAIGatewayService) recordOpenAIStreamUpstreamError(
 		message = "OpenAI upstream response failed"
 	}
 	statusCode := openAIStreamFailureStatus(payload, message)
+	// 只有上游帧明确给出且语义分类一致的状态码，才能用于自动停调。
+	explicitStatus := false
+	eventStatus := statusCode
+	for _, path := range openAIStreamErrorStatusPaths {
+		if status := int(gjson.GetBytes(payload, path).Int()); status >= 400 && status <= 599 {
+			explicitStatus = status == openAIStreamFailedEventSemanticStatus(payload, message)
+			if explicitStatus {
+				eventStatus = status
+			}
+			break
+		}
+	}
 	detail := ""
 	if len(payload) > 0 && s != nil && s.cfg != nil && s.cfg.Gateway.LogUpstreamErrorBody {
 		maxBytes := s.cfg.Gateway.LogUpstreamErrorBodyMaxBytes
@@ -2249,10 +2267,13 @@ func (s *OpenAIGatewayService) recordOpenAIStreamUpstreamError(
 			ProxyID:            opsUpstreamProxyID(account),
 			ProxyName:          opsUpstreamProxyName(account),
 			Platform:           PlatformOpenAI,
-			UpstreamStatusCode: statusCode,
+			UpstreamStatusCode: eventStatus,
 			UpstreamRequestID:  strings.TrimSpace(upstreamRequestID),
 			Passthrough:        passthrough,
 			Kind:               kind,
+			Stage:              string(GatewayFailureStageInference),
+			Scope:              upstreamInferenceErrorScope(eventStatus, message, payload),
+			inferredStatus:     !explicitStatus,
 			Message:            message,
 			Detail:             detail,
 		}

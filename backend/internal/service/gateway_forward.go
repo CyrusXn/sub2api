@@ -34,6 +34,9 @@ const (
 )
 
 func (s *GatewayService) shouldRetryUpstreamError(account *Account, statusCode int) bool {
+	if statusCode == http.StatusNotFound {
+		return false
+	}
 	// OAuth/Setup Token 账号：仅 403 重试
 	if account.IsOAuth() {
 		return statusCode == 403
@@ -765,6 +768,8 @@ func (s *GatewayService) Forward(ctx context.Context, c *gin.Context, account *A
 				UpstreamStatusCode: resp.StatusCode,
 				UpstreamRequestID:  resp.Header.Get("x-request-id"),
 				Kind:               "retry_exhausted_failover",
+				Stage:              string(GatewayFailureStageInference),
+				Scope:              upstreamInferenceErrorScope(resp.StatusCode, extractUpstreamErrorMessage(respBody), respBody),
 				Message:            extractUpstreamErrorMessage(respBody),
 				Detail: func() string {
 					if s.cfg != nil && s.cfg.Gateway.LogUpstreamErrorBody {
@@ -801,6 +806,8 @@ func (s *GatewayService) Forward(ctx context.Context, c *gin.Context, account *A
 			UpstreamStatusCode: resp.StatusCode,
 			UpstreamRequestID:  resp.Header.Get("x-request-id"),
 			Kind:               "failover",
+			Stage:              string(GatewayFailureStageInference),
+			Scope:              upstreamInferenceErrorScope(resp.StatusCode, extractUpstreamErrorMessage(respBody), respBody),
 			Message:            extractUpstreamErrorMessage(respBody),
 			Detail: func() string {
 				if s.cfg != nil && s.cfg.Gateway.LogUpstreamErrorBody {

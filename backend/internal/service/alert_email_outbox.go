@@ -19,8 +19,9 @@ const (
 	alertEmailOutboxDefaultPollInterval = time.Second
 	alertEmailOutboxDefaultBatchSize    = 100
 
-	AlertEmailSourceBalanceCenter = "balance_center"
-	AlertEmailSourceOpsAlert      = "ops_alert"
+	AlertEmailSourceBalanceCenter           = "balance_center"
+	AlertEmailSourceOpsAlert                = "ops_alert"
+	AlertEmailSourceUserInsufficientBalance = "user_insufficient_balance"
 )
 
 type AlertEmailOutboxInput struct {
@@ -116,7 +117,7 @@ func (s *AlertEmailOutboxService) Enqueue(ctx context.Context, input *AlertEmail
 	return s.repository.EnqueueAlertEmail(ctx, &queued)
 }
 
-// RunOnce 认领一个收件人的到期窗口，并在同一封邮件中发送该窗口的全部告警。
+// RunOnce 认领到期告警；余额不足请求逐条投递，不合并到同一收件人的汇总邮件。
 func (s *AlertEmailOutboxService) RunOnce(ctx context.Context, now time.Time) (int, error) {
 	if s == nil || s.repository == nil || s.sender == nil {
 		return 0, errors.New("告警邮件队列服务不可用")
@@ -135,8 +136,13 @@ func (s *AlertEmailOutboxService) RunOnce(ctx context.Context, now time.Time) (i
 	}
 
 	byRecipient := make(map[string][]*AlertEmailOutboxItem)
+	var batches [][]*AlertEmailOutboxItem
 	for _, item := range items {
 		if item == nil || strings.TrimSpace(item.Recipient) == "" {
+			continue
+		}
+		if item.SourceType == AlertEmailSourceUserInsufficientBalance {
+			batches = append(batches, []*AlertEmailOutboxItem{item})
 			continue
 		}
 		recipient := strings.ToLower(strings.TrimSpace(item.Recipient))
@@ -147,11 +153,14 @@ func (s *AlertEmailOutboxService) RunOnce(ctx context.Context, now time.Time) (i
 		recipients = append(recipients, recipient)
 	}
 	sort.Strings(recipients)
+	for _, recipient := range recipients {
+		batches = append(batches, byRecipient[recipient])
+	}
 
 	processed := 0
 	var runErrors []error
-	for _, recipient := range recipients {
-		batch := byRecipient[recipient]
+	for _, batch := range batches {
+		recipient := strings.ToLower(strings.TrimSpace(batch[0].Recipient))
 		processed += len(batch)
 		ids := alertEmailOutboxIDs(batch)
 		subject, body := buildAlertEmailOutboxMessage(batch)

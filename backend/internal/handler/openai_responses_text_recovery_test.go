@@ -258,7 +258,7 @@ func (u *responsesRecoveryUpstream) Do(req *http.Request, _ string, id int64, _ 
 		}
 		if id != u.finalID && !(id == 9913 && u.echoPrompt) {
 			if u.slowBackup {
-				timer := time.NewTimer(service.TextStreamPlaceholderDelay + 300*time.Millisecond)
+				timer := time.NewTimer(service.TextStreamPlaceholderMaxDelay + 300*time.Millisecond)
 				defer timer.Stop()
 				select {
 				case <-timer.C:

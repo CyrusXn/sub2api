@@ -1516,16 +1516,17 @@ func TestAPIKeyAuthRejectsExhaustedBalance(t *testing.T) {
 	notifier := &recordingInsufficientBalanceNotifier{}
 	router := gin.New()
 	router.Use(gin.HandlerFunc(NewAPIKeyAuthMiddleware(apiKeyService, nil, cfg, notifier)))
-	router.GET("/t", func(c *gin.Context) { c.Status(http.StatusOK) })
+	router.GET("/v1/models", func(c *gin.Context) { t.Error("余额不足请求不应到达模型列表 handler") })
 
-	w := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodGet, "/t", nil)
-	req.Header.Set("x-api-key", apiKey.Key)
-	router.ServeHTTP(w, req)
-
-	require.Equal(t, http.StatusForbidden, w.Code)
-	requireAPIKeyAuthError(t, w, "INSUFFICIENT_BALANCE", "Insufficient account balance")
-	require.Equal(t, int32(1), notifier.calls.Load())
+	for range 3 {
+		w := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodGet, "/v1/models", nil)
+		req.Header.Set("x-api-key", apiKey.Key)
+		router.ServeHTTP(w, req)
+		require.Equal(t, http.StatusForbidden, w.Code)
+		requireAPIKeyAuthError(t, w, "INSUFFICIENT_BALANCE", "Insufficient account balance")
+	}
+	require.Equal(t, int32(3), notifier.calls.Load())
 	require.Equal(t, user.ID, notifier.userID.Load())
 	require.Equal(t, user.Balance, math.Float64frombits(notifier.balance.Load()))
 }

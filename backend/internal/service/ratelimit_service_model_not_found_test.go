@@ -4,7 +4,6 @@ package service
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"net/http"
 	"testing"
@@ -46,7 +45,7 @@ func (r *modelNotFoundAccountRepoStub) SetModelRateLimit(ctx context.Context, id
 	return r.modelRateLimitErr
 }
 
-func TestRateLimitService_HandleUpstreamError_ModelNotFoundUsesModelRateLimit(t *testing.T) {
+func TestRateLimitService_HandleUpstreamError_ModelNotFoundDoesNotChangeScheduling(t *testing.T) {
 	repo := &modelNotFoundAccountRepoStub{}
 	svc := &RateLimitService{accountRepo: repo}
 	account := openAIModelNotFoundTempAccount()
@@ -60,14 +59,9 @@ func TestRateLimitService_HandleUpstreamError_ModelNotFoundUsesModelRateLimit(t 
 		"gpt-5.4",
 	)
 
-	require.True(t, handled)
+	require.False(t, handled)
 	require.Zero(t, repo.tempCalls)
-	require.Len(t, repo.modelRateLimitCalls, 1)
-	call := repo.modelRateLimitCalls[0]
-	require.Equal(t, account.ID, call.accountID)
-	require.Equal(t, "gpt-5.4", call.scope)
-	require.Equal(t, upstreamModelNotFoundReason, call.reason)
-	require.WithinDuration(t, time.Now().Add(upstreamModelNotFoundCooldown), call.resetAt, 5*time.Second)
+	require.Empty(t, repo.modelRateLimitCalls)
 }
 
 func TestRateLimitService_HandleUpstreamError_APIKeyModel401UsesModelRateLimit(t *testing.T) {
@@ -93,7 +87,7 @@ func TestRateLimitService_HandleUpstreamError_APIKeyModel401UsesModelRateLimit(t
 	require.Equal(t, upstreamModelNotFound401Reason, call.reason)
 }
 
-func TestRateLimitService_HandleUpstreamError_ModelNotFoundWriteFailureDoesNotTempUnschedule(t *testing.T) {
+func TestRateLimitService_HandleUpstreamError_ModelNotFoundWriteFailureDoesNotChangeScheduling(t *testing.T) {
 	repo := &modelNotFoundAccountRepoStub{modelRateLimitErr: errors.New("write failed")}
 	svc := &RateLimitService{accountRepo: repo}
 	account := openAIModelNotFoundTempAccount()
@@ -107,12 +101,12 @@ func TestRateLimitService_HandleUpstreamError_ModelNotFoundWriteFailureDoesNotTe
 		"gpt-5.4",
 	)
 
-	require.True(t, handled)
+	require.False(t, handled)
 	require.Zero(t, repo.tempCalls)
-	require.Len(t, repo.modelRateLimitCalls, 1)
+	require.Empty(t, repo.modelRateLimitCalls)
 }
 
-func TestRateLimitService_HandleUpstreamError_Bare404UsesModelScopedTempUnschedulableWhenModelKnown(t *testing.T) {
+func TestRateLimitService_HandleUpstreamError_Bare404DoesNotUseTempUnschedulableRule(t *testing.T) {
 	repo := &modelNotFoundAccountRepoStub{}
 	svc := &RateLimitService{accountRepo: repo}
 	account := openAIModelNotFoundTempAccount()
@@ -126,18 +120,9 @@ func TestRateLimitService_HandleUpstreamError_Bare404UsesModelScopedTempUnschedu
 		"gpt-5.4",
 	)
 
-	require.True(t, handled)
+	require.False(t, handled)
 	require.Zero(t, repo.tempCalls)
-	require.Len(t, repo.modelRateLimitCalls, 1)
-	call := repo.modelRateLimitCalls[0]
-	require.Equal(t, account.ID, call.accountID)
-	require.Equal(t, "gpt-5.4", call.scope)
-	require.WithinDuration(t, time.Now().Add(10*time.Minute), call.resetAt, 5*time.Second)
-
-	var state TempUnschedState
-	require.NoError(t, json.Unmarshal([]byte(call.reason), &state))
-	require.Equal(t, http.StatusNotFound, state.StatusCode)
-	require.Equal(t, "not found", state.MatchedKeyword)
+	require.Empty(t, repo.modelRateLimitCalls)
 }
 
 func TestRateLimitService_HandleUpstreamError_Bare404WithoutModelKeepsAccountAvailable(t *testing.T) {
@@ -172,9 +157,9 @@ func TestRateLimitService_HandleUpstreamError_ModelTempWriteFailureNeverWidensTo
 		"gpt-5.4",
 	)
 
-	require.True(t, handled)
+	require.False(t, handled)
 	require.Zero(t, repo.tempCalls)
-	require.Len(t, repo.modelRateLimitCalls, 1)
+	require.Empty(t, repo.modelRateLimitCalls)
 }
 
 func TestRateLimitService_HandleTempUnschedulable_PoolModeWithoutCustomPolicySkipsState(t *testing.T) {
@@ -288,7 +273,7 @@ func TestRateLimitService_HandleTempUnschedulable_AuthenticationFailureStaysAcco
 	require.Empty(t, repo.modelRateLimitCalls)
 }
 
-func TestRateLimitService_ModelTempUnschedulableIsolatesSchedulerByModel(t *testing.T) {
+func TestRateLimitService_Upstream404DoesNotChangeModelScheduling(t *testing.T) {
 	repo := &modelNotFoundAccountRepoStub{}
 	svc := &RateLimitService{accountRepo: repo}
 	account := openAIModelNotFoundTempAccount()
@@ -306,20 +291,9 @@ func TestRateLimitService_ModelTempUnschedulableIsolatesSchedulerByModel(t *test
 		"upstream-a",
 	)
 
-	require.True(t, handled)
-	require.Len(t, repo.modelRateLimitCalls, 1)
-	call := repo.modelRateLimitCalls[0]
-	require.Equal(t, "upstream-a", call.scope, "canonical upstream model must not be mapped a second time")
-
-	account.Extra = map[string]any{
-		modelRateLimitsKey: map[string]any{
-			call.scope: map[string]any{
-				"rate_limit_reset_at": call.resetAt.UTC().Format(time.RFC3339),
-			},
-		},
-	}
-
-	require.False(t, account.IsSchedulableForModelWithContext(context.Background(), "public-a"))
+	require.False(t, handled, "404 is terminal and must not trigger another account attempt")
+	require.Empty(t, repo.modelRateLimitCalls, "404 must not create a model cooldown")
+	require.True(t, account.IsSchedulableForModelWithContext(context.Background(), "public-a"))
 	require.True(t, account.IsSchedulableForModelWithContext(context.Background(), "gpt-5.6-sol"))
 }
 
@@ -428,7 +402,7 @@ func TestHandleOpenAITransientError_PersistFailureKeepsLocalCooldown(t *testing.
 }
 
 func TestHandleOpenAIModelNotFound_CanonicalModelIsNotMappedTwice(t *testing.T) {
-	for _, status := range []int{http.StatusBadRequest, http.StatusNotFound} {
+	for _, status := range []int{http.StatusBadRequest, http.StatusUnauthorized} {
 		repo := &modelNotFoundAccountRepoStub{}
 		svc := &OpenAIGatewayService{accountRepo: repo, rateLimitService: &RateLimitService{accountRepo: repo}}
 		account := &Account{ID: 5195, Platform: PlatformOpenAI, Type: AccountTypeAPIKey,
@@ -593,8 +567,8 @@ func TestRateLimitService_HandleUpstreamError_CodexPlanGatedImageModelSkipsCoold
 		"映射后的上游模型是图片模型，冷却键会写到 gpt-image-2 上，守卫必须一并识别")
 }
 
-// 404 model-not-found 分支不受守卫影响：即使是图片模型也照常冷却。
-func TestRateLimitService_HandleUpstreamError_ModelNotFoundImageModelStillCoolsDown(t *testing.T) {
+// 404 model-not-found 不应为图片模型写账号/模型冷却。
+func TestRateLimitService_HandleUpstreamError_ModelNotFoundImageModelDoesNotCoolDown(t *testing.T) {
 	repo := &modelNotFoundAccountRepoStub{}
 	svc := &RateLimitService{accountRepo: repo}
 	account := openAICodexPlanGatedOAuthAccount()
@@ -608,12 +582,11 @@ func TestRateLimitService_HandleUpstreamError_ModelNotFoundImageModelStillCoolsD
 		"gpt-image-2",
 	)
 
-	require.True(t, handled)
-	require.Len(t, repo.modelRateLimitCalls, 1, "守卫只作用于 codex plan-gated 分支")
-	require.Equal(t, upstreamModelNotFoundReason, repo.modelRateLimitCalls[0].reason)
+	require.False(t, handled)
+	require.Empty(t, repo.modelRateLimitCalls)
 }
 
-func TestRateLimitService_HandleUpstreamModelNotFound_PoolModeFailsOverWithoutModelRateLimit(t *testing.T) {
+func TestRateLimitService_HandleUpstreamModelNotFound_PoolMode404DoesNotFailover(t *testing.T) {
 	repo := &modelNotFoundAccountRepoStub{}
 	svc := &RateLimitService{accountRepo: repo}
 	account := openAIModelNotFoundTempAccount()
@@ -627,12 +600,12 @@ func TestRateLimitService_HandleUpstreamModelNotFound_PoolModeFailsOverWithoutMo
 		[]byte(`{"error":{"code":"model_not_found","message":"model not found"}}`),
 	)
 
-	require.True(t, handled, "a pool-mode model-not-found must still fail the attempt over")
+	require.False(t, handled, "404 is terminal and must not rotate accounts")
 	require.Zero(t, repo.tempCalls)
 	require.Empty(t, repo.modelRateLimitCalls)
 }
 
-func TestRateLimitService_HandleUpstreamModelNotFound_PoolModeHonorsExplicitTempUnschedRule(t *testing.T) {
+func TestRateLimitService_HandleUpstreamModelNotFound_PoolMode404IgnoresTempUnschedRule(t *testing.T) {
 	repo := &modelNotFoundAccountRepoStub{}
 	svc := &RateLimitService{accountRepo: repo}
 	account := openAIModelNotFoundTempAccount()
@@ -646,9 +619,8 @@ func TestRateLimitService_HandleUpstreamModelNotFound_PoolModeHonorsExplicitTemp
 		[]byte(`{"error":{"code":"model_not_found","message":"model not found"}}`),
 	)
 
-	require.True(t, handled)
-	require.Len(t, repo.modelRateLimitCalls, 1, "an admin-configured rule still applies in pool mode")
-	require.NotEqual(t, upstreamModelNotFoundReason, repo.modelRateLimitCalls[0].reason, "the default 30-minute cooldown must not be written")
+	require.False(t, handled)
+	require.Empty(t, repo.modelRateLimitCalls, "404 must not trigger admin cooldown rules")
 }
 
 func TestRateLimitService_HandleUpstreamModelNotFound_PoolMode401FailsOverWithoutModelRateLimit(t *testing.T) {
@@ -670,7 +642,7 @@ func TestRateLimitService_HandleUpstreamModelNotFound_PoolMode401FailsOverWithou
 	require.Empty(t, repo.modelRateLimitCalls)
 }
 
-func TestOpenAIAccountUpstreamError_PoolModeModelNotFoundStillFailsOver(t *testing.T) {
+func TestOpenAIAccountUpstreamError_PoolModeModelNotFoundDoesNotFailover(t *testing.T) {
 	repo := &oauth429RateLimitRepo{}
 	rateLimits := NewRateLimitService(repo, nil, &config.Config{}, nil, nil)
 	svc := &OpenAIGatewayService{rateLimitService: rateLimits}
@@ -690,13 +662,13 @@ func TestOpenAIAccountUpstreamError_PoolModeModelNotFoundStillFailsOver(t *testi
 		"gpt-5.4",
 	)
 
-	require.True(t, shouldFailover, "the pool account cannot serve this model now; the request must move to another account")
+	require.False(t, shouldFailover, "the request-side model availability check owns 404; do not rotate after an upstream 404")
 	require.Zero(t, repo.setModelRateLimitCalls)
 	require.Zero(t, repo.setRateLimitedCalls)
 	require.False(t, svc.isOpenAIAccountRuntimeBlocked(account))
 }
 
-func TestRateLimitService_HandleUpstreamModelNotFound_PoolModeCustomCodesUseModelRateLimit(t *testing.T) {
+func TestRateLimitService_HandleUpstreamModelNotFound_PoolModeCustom404DoesNotChangeScheduling(t *testing.T) {
 	repo := &modelNotFoundAccountRepoStub{}
 	svc := &RateLimitService{accountRepo: repo}
 	account := openAIModelNotFoundTempAccount()
@@ -712,7 +684,6 @@ func TestRateLimitService_HandleUpstreamModelNotFound_PoolModeCustomCodesUseMode
 		[]byte(`{"error":{"code":"model_not_found","message":"model not found"}}`),
 	)
 
-	require.True(t, handled)
-	require.Len(t, repo.modelRateLimitCalls, 1)
-	require.Equal(t, upstreamModelNotFoundReason, repo.modelRateLimitCalls[0].reason)
+	require.False(t, handled)
+	require.Empty(t, repo.modelRateLimitCalls)
 }

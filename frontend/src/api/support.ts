@@ -7,6 +7,7 @@ export interface SupportMessage {
   body: string
   created_at: string
   has_image?: boolean
+  recalled?: boolean
 }
 export interface SupportConversation {
   id: number
@@ -20,7 +21,7 @@ export interface SupportConversation {
   latest_visitor_id: number
   updated_at: string
 }
-export interface SupportDetail extends SupportConversation { messages: SupportMessage[]; sent_image_id?: number }
+export interface SupportDetail extends SupportConversation { messages: SupportMessage[]; sent_image_id?: number; visitor_read_staff_id?: number }
 interface SupportStatus { human_open: boolean; ai_enabled: boolean }
 export type TrialEligibility = 'eligible' | 'already_applied' | 'recharged'
 export class SupportError extends Error {
@@ -30,8 +31,11 @@ export class SupportError extends Error {
 }
 
 // 游客会话凭证不使用登录拦截器，不触发登录刷新，也不会被登录令牌覆盖。
-async function publicRequest<T>(path: string, token?: string, body?: object, binary = false): Promise<T> {
+async function publicRequest<T>(path: string, token?: string, body?: object, binary = false, signal?: AbortSignal): Promise<T> {
+  signal?.throwIfAborted()
   const controller = new AbortController()
+  const abort = () => controller.abort(signal?.reason)
+  signal?.addEventListener('abort', abort, { once: true })
   const timeout = setTimeout(() => controller.abort(), 45000)
   const multipart = body instanceof FormData
   try {
@@ -48,26 +52,31 @@ async function publicRequest<T>(path: string, token?: string, body?: object, bin
       body: multipart ? body : body ? JSON.stringify(body) : undefined,
     })
     if (!res.ok) {
-      const payload = res.status === 404 ? await res.json().catch(() => null) : null
+      const payload = [400, 404].includes(res.status) ? await res.json().catch(() => null) : null
       throw new SupportError(res.status, payload?.reason)
     }
     if (binary) return await res.blob() as T
     const payload = await res.json()
     if (payload?.code !== 0 || !payload.data) throw new SupportError(502)
     return payload.data as T
-  } finally { clearTimeout(timeout) }
+  } finally {
+    clearTimeout(timeout)
+    signal?.removeEventListener('abort', abort)
+  }
 }
 
 export const visitorSupport = {
   status: () => publicRequest<SupportStatus>('/status'),
-  create: () => publicRequest<{ token: string }>('/conversations', undefined, {}),
-  createAuthenticated: async () => (await apiClient.post<{ token: string }>('/support/conversations/authenticated')).data,
+  create: (signal?: AbortSignal) => publicRequest<{ token: string }>('/conversations', undefined, {}, false, signal),
+  createAuthenticated: async (signal?: AbortSignal) => (await apiClient.post<{ token: string }>('/support/conversations/authenticated', undefined, { signal })).data,
   trialEligibility: async () => (await apiClient.get<{ eligibility: TrialEligibility }>('/support/trial/eligibility')).data,
   submitTrial: async (contact_type: 'qq' | 'wechat', contact: string) => {
     await apiClient.post('/support/trial', { contact_type, contact })
   },
   detail: (token: string) => publicRequest<SupportDetail>('/conversation', token),
-  send: (token: string, body: string, allow_ai: boolean) => publicRequest<SupportDetail>('/conversation/messages', token, { body, allow_ai }),
+  markRead: (token: string, latest_staff_id: number) => publicRequest<{ acknowledged: true }>('/conversation/read', token, { latest_staff_id }),
+  recall: (token: string, id: number) => publicRequest<{ recalled: true }>(`/conversation/messages/${id}/recall`, token, {}),
+  send: (token: string, body: string, allow_ai: boolean, signal?: AbortSignal) => publicRequest<SupportDetail>('/conversation/messages', token, { body, allow_ai }, false, signal),
   sendImage: async (token: string, image: File, body: string) => publicRequest<SupportDetail>('/conversation/images', token, await imageForm(image, body)),
   image: (token: string, id: number) => publicRequest<Blob>(`/conversation/images/${id}`, token, undefined, true),
   handoff: (token: string, kind: SupportConversation['kind'], contact = '') =>
@@ -130,6 +139,9 @@ export const adminSupport = {
   unread: async () => (await apiClient.get<{ items: SupportConversation[] }>(`${adminPath}/unread`)).data,
   markRead: async (id: number, latest_visitor_id: number) => {
     await apiClient.post(`${adminPath}/${id}/read`, { latest_visitor_id })
+  },
+  recall: async (id: number, message: number) => {
+    await apiClient.post(`${adminPath}/${id}/messages/${message}/recall`)
   },
   reply: async (id: number, body: string, latest_visitor_id: number) =>
     (await apiClient.post<SupportDetail>(`${adminPath}/${id}/reply`, { body, latest_visitor_id })).data,

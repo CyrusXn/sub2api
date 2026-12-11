@@ -31,7 +31,9 @@ func TestPublicSupportRoutesAllowAnonymousStatusButRequireConversationCredential
 	}{
 		{http.MethodGet, "/status", http.StatusOK},
 		{http.MethodGet, "/conversation", http.StatusNotFound},
+		{http.MethodPost, "/conversation/read", http.StatusNotFound},
 		{http.MethodPost, "/conversation/messages", http.StatusNotFound},
+		{http.MethodPost, "/conversation/messages/1/recall", http.StatusNotFound},
 		{http.MethodPost, "/conversation/handoff", http.StatusNotFound},
 	} {
 		res := httptest.NewRecorder()

@@ -25,11 +25,17 @@ async function save() {
       <p class="text-sm text-slate-600 dark:text-dark-200">{{ t('support.quickRepliesHint') }}</p>
       <fieldset :disabled="saving" class="space-y-3">
         <div v-for="(row, idx) in rows" :key="idx" class="space-y-2 rounded-xl border border-slate-200 p-3 dark:border-dark-700">
-          <div class="flex items-center gap-2">
-            <input v-model="row.label" class="input min-w-0" maxlength="24" :aria-label="t('support.quickReplyLabel')" :placeholder="t('support.quickReplyLabel')" required />
-            <button type="button" class="btn btn-secondary shrink-0" @click="rows.splice(idx, 1)">{{ t('support.removeQuickReply') }}</button>
+          <div class="flex items-end gap-2">
+            <label class="min-w-0 flex-1 space-y-1">
+              <span class="block text-xs font-semibold text-indigo-800 dark:text-indigo-200">{{ t('support.quickReplyLabel') }}</span>
+              <input v-model="row.label" class="input !bg-indigo-50 font-semibold !text-indigo-950 dark:!bg-indigo-950/50 dark:!text-indigo-100" maxlength="24" required />
+            </label>
+            <button type="button" class="btn btn-danger shrink-0" @click="rows.splice(idx, 1)">{{ t('support.removeQuickReply') }}</button>
           </div>
-          <textarea v-model="row.body" class="input" rows="2" maxlength="800" :aria-label="t('support.quickReplyBody')" :placeholder="t('support.quickReplyBody')" required />
+          <label class="block space-y-1">
+            <span class="block text-xs font-medium text-slate-600 dark:text-dark-200">{{ t('support.quickReplyBody') }}</span>
+            <textarea v-model="row.body" class="input" rows="2" maxlength="800" required />
+          </label>
         </div>
         <button type="button" class="btn btn-secondary" :disabled="rows.length >= 20" @click="rows.push({ label: '', body: '' })">{{ t('support.addQuickReply') }}</button>
       </fieldset>

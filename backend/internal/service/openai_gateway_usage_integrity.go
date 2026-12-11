@@ -62,6 +62,7 @@ func newGrokMissingUsageFailoverError(c *gin.Context, account *Account, upstream
 		UpstreamRequestID:  strings.TrimSpace(upstreamRequestID),
 		Kind:               "failover",
 		Message:            grokMissingUsageMessage,
+		inferredStatus:     true,
 	})
 
 	body, _ := json.Marshal(gin.H{

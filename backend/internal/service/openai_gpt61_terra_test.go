@@ -153,13 +153,13 @@ func TestGPT61TerraRejectsMinimalEffort(t *testing.T) {
 		`{"output_config":{"effort":"minimal"}}`,
 		`{"model":"gpt-6.1-terra-minimal"}`,
 	} {
-		require.ErrorContains(t, validateGPT61CompatRequest([]byte(body), "gpt-6.1-terra"), "gpt-6.1-terra does not support reasoning effort", body)
+		require.ErrorContains(t, validateGPT61CompatRequest([]byte(body), "gpt-6.1-terra"), "does not support reasoning effort", body)
 	}
 	for _, body := range []string{`{"model":"gpt-6.1-terra-none"}`, `{"thinking":{"type":"disabled"}}`, `{"reasoning":{"effort":"none"}}`} {
 		require.NoError(t, validateGPT61CompatRequest([]byte(body), "gpt-6.1-terra"), body)
 	}
 	_, err := apicompat.ChatCompletionsToResponses(&apicompat.ChatCompletionsRequest{Model: "gpt-6.1-terra", ReasoningEffort: "minimal"})
-	require.ErrorContains(t, err, "gpt-6.1-terra does not support reasoning effort")
+	require.ErrorContains(t, err, "does not support reasoning effort")
 	// Sol keeps its stricter scale.
 	require.Error(t, validateGPT61CompatRequest([]byte(`{"reasoning":{"effort":"none"}}`), "gpt-6.1-sol"))
 }

@@ -299,7 +299,7 @@ func TestOpenAIResponsesPlaceholderKeepalivePreservesFailover(t *testing.T) {
 			require.NoError(t, err)
 			select {
 			case <-rec.flushEvents:
-			case <-time.After(TextStreamPlaceholderDelay + time.Second):
+			case <-time.After(TextStreamPlaceholderMaxDelay + time.Second):
 				writer.Close()
 				<-done
 				t.Fatal("占位等待结束后应先发送保活，不改变后续切号资格")

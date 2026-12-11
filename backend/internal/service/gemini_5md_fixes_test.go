@@ -763,6 +763,21 @@ func (w *geminiTerminalWriteObserverRecorder) Write(p []byte) (int, error) {
 }
 
 func TestGeminiForwardAsResponses_StreamPersistsStateBeforeTerminalWriteAndDetachesCancel(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		disconnect bool
+	}{
+		{name: "连接正常时先存状态再写终态"},
+		{name: "收到上游终态后断连仍保存状态但不写终态", disconnect: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			assertGeminiResponsesTerminalStatePersistence(t, tc.disconnect)
+		})
+	}
+}
+
+func assertGeminiResponsesTerminalStatePersistence(t *testing.T, disconnect bool) {
+	t.Helper()
 	gin.SetMode(gin.TestMode)
 
 	cache := &geminiResponsesStateMemoryCache{}
@@ -780,7 +795,9 @@ func TestGeminiForwardAsResponses_StreamPersistsStateBeforeTerminalWriteAndDetac
 					onEOF: func() {
 						// Simulate the client canceling the request context right as the
 						// stream reaches completion.
-						cancel()
+						if disconnect {
+							cancel()
+						}
 					},
 				}),
 			}
@@ -815,15 +832,21 @@ func TestGeminiForwardAsResponses_StreamPersistsStateBeforeTerminalWriteAndDetac
 	c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader(body)).WithContext(reqCtx)
 	SetOpenAIHTTPResponseOwner(c, 501, 601)
 
-	_, err := svc.ForwardAsResponses(reqCtx, c, account, []byte(body))
+	result, err := svc.ForwardAsResponses(reqCtx, c, account, []byte(body))
 	require.NoError(t, err)
 	require.Equal(t, http.StatusOK, baseRec.Code)
-	require.NotEmpty(t, capturedRespID)
-	require.True(t, statePresentBeforeTerminalWrite, "previous_response_id state must be persisted before response.completed is written to client")
+	require.Equal(t, disconnect, result.ClientDisconnect)
+	if disconnect {
+		require.Empty(t, capturedRespID)
+	} else {
+		require.NotEmpty(t, capturedRespID)
+		require.True(t, statePresentBeforeTerminalWrite, "previous_response_id state must be persisted before response.completed is written to client")
+	}
 
 	cache.mu.Lock()
 	defer cache.mu.Unlock()
 	require.Equal(t, 1, cache.setCalls, "state must be persisted exactly once")
+	require.Len(t, cache.entries, 1)
 	require.Len(t, cache.setCtxErrs, 1)
 	require.NoError(t, cache.setCtxErrs[0], "cache write context must detach from canceled request context")
 }

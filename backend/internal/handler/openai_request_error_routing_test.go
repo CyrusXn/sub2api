@@ -276,8 +276,8 @@ func TestOpenAIRequestErrorRoutingSiteHTTP(t *testing.T) {
 				case "all_404", "sse_all_404":
 					rec := request("gpt-6-luna")
 					require.Equal(t, 404, rec.Code, rec.Body.String())
-					require.Equal(t, "model_not_found", gjson.GetBytes(rec.Body.Bytes(), "error.code").String())
-					require.Equal(t, []int64{9910, 9911}, upstream.calls, "每个账号只尝试一次，不能循环")
+					require.Equal(t, []int64{9910}, upstream.calls, "404 不切号")
+					require.Empty(t, repo.modelCooldowns, "404 不冷却")
 				case "all_403", "all_502", "all_503":
 					rec := request("gpt-5.2")
 					require.GreaterOrEqual(t, rec.Code, 500, rec.Body.String())
@@ -300,8 +300,9 @@ func TestOpenAIRequestErrorRoutingSiteHTTP(t *testing.T) {
 					require.ElementsMatch(t, []int64{9910, 9911}, repo.modelCooldowns)
 				case "404_then_valid", "sse_404_then_valid":
 					rec := request("gpt-6-luna")
-					require.Equal(t, 200, rec.Code, rec.Body.String())
-					require.Equal(t, []int64{9910, 9911}, upstream.calls)
+					require.Equal(t, 404, rec.Code, rec.Body.String())
+					require.Equal(t, []int64{9910}, upstream.calls)
+					require.Empty(t, repo.modelCooldowns)
 					upstream.status, upstream.sse = 0, false
 					upstream.calls = nil
 					rec = request("gpt-5.2")

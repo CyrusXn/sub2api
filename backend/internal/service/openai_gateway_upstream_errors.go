@@ -188,6 +188,17 @@ func isOpenAIRequestScopedCapacityShed(upstreamMsg string, upstreamBody []byte) 
 		(!gjson.ValidBytes(upstreamBody) && isOpenAICapacityShedMessage(string(upstreamBody)))
 }
 
+// 请求级失败仍记录运维事件，但不能让模型健康探针接管这个账号。
+func upstreamInferenceErrorScope(status int, message string, body []byte) string {
+	if isOpenAIRequestError(status, message, body) || isOpenAIRequestScopedCapacityShed(message, body) {
+		return string(GatewayFailureScopeRequest)
+	}
+	if isUpstreamModelServerFault(status) && !isUpstreamInsufficientBalanceError(status, body) && !isOpenAIExplicitCredentialFailure(body) && !isOpenAICompatibleModelNotFoundBody(body) {
+		return string(GatewayFailureScopeAccount)
+	}
+	return ""
+}
+
 const openAIRequestScopedRetryMaxDelay = 8 * time.Second
 
 func openAICapacityShedAllowsSameAccountRetry(upstreamRetryAfter time.Duration) bool {
@@ -297,7 +308,7 @@ func (s *OpenAIGatewayService) shouldFailoverOpenAIUpstreamResponse(account *Acc
 	// retry signal. Managed gateway instances always have an account repository;
 	// their handler can exclude this account and actually select another one.
 	if s != nil && s.accountRepo != nil && account != nil && account.IsOpenAICompatible() &&
-		((statusCode == http.StatusBadRequest && isOpenAICompatibleModelNotFound400(upstreamBody)) || isUpstreamModelNotFoundError(statusCode, upstreamBody)) {
+		statusCode == http.StatusBadRequest && isOpenAICompatibleModelNotFound400(upstreamBody) {
 		return true
 	}
 	if s.shouldFailoverUpstreamError(statusCode) {
@@ -699,14 +710,19 @@ func (s *OpenAIGatewayService) handleErrorResponse(
 
 	// Check custom error codes
 	// 请求错误仍沿用管理员文案规则和运维记录，只跳过账号状态处罚。
-	if isOpenAIRequestError(resp.StatusCode, upstreamMsg, body) {
+	if isOpenAIRequestError(resp.StatusCode, upstreamMsg, body) ||
+		(resp.StatusCode == http.StatusNotFound && !isUpstreamInsufficientBalanceError(resp.StatusCode, body)) {
 		appendOpsUpstreamError(c, OpsUpstreamErrorEvent{
 			ProxyID: opsUpstreamProxyID(account), ProxyName: opsUpstreamProxyName(account),
 			Platform: account.Platform, AccountID: account.ID, AccountName: account.Name,
 			UpstreamStatusCode: resp.StatusCode, UpstreamRequestID: resp.Header.Get("x-request-id"),
-			Kind: "http_error", Message: upstreamMsg, Detail: upstreamDetail,
+			Kind: "http_error", Scope: string(GatewayFailureScopeRequest), Message: upstreamMsg, Detail: upstreamDetail,
 		})
 		MarkResponseCommitted(c)
+		if resp.StatusCode == http.StatusNotFound && !isUpstreamModelNotFoundError(resp.StatusCode, body) {
+			writeOpenAIErrorJSON(c, http.StatusBadGateway, gin.H{"error": gin.H{"type": "upstream_error", "message": "Upstream request failed"}})
+			return nil, fmt.Errorf("upstream endpoint rejected request: %d", resp.StatusCode)
+		}
 		writeOpenAIUpstreamClientError(c, openAIRequestErrorClientStatus(resp.StatusCode), body, upstreamMsg)
 		return nil, fmt.Errorf("upstream error: %d message=%s", resp.StatusCode, upstreamMsg)
 	}
@@ -756,6 +772,8 @@ func (s *OpenAIGatewayService) handleErrorResponse(
 		UpstreamStatusCode: resp.StatusCode,
 		UpstreamRequestID:  resp.Header.Get("x-request-id"),
 		Kind:               kind,
+		Stage:              string(GatewayFailureStageInference),
+		Scope:              upstreamInferenceErrorScope(resp.StatusCode, upstreamMsg, body),
 		Message:            upstreamMsg,
 		Detail:             upstreamDetail,
 	})
@@ -926,15 +944,24 @@ func (s *OpenAIGatewayService) handleCompatErrorResponse(
 
 	// Check custom error codes — if the account does not handle this status,
 	// return a generic error without exposing upstream details.
-	if isOpenAIRequestError(resp.StatusCode, upstreamMsg, body) {
+	if isOpenAIRequestError(resp.StatusCode, upstreamMsg, body) ||
+		(resp.StatusCode == http.StatusNotFound && !isUpstreamInsufficientBalanceError(resp.StatusCode, body)) {
 		appendOpsUpstreamError(c, OpsUpstreamErrorEvent{
 			ProxyID: opsUpstreamProxyID(account), ProxyName: opsUpstreamProxyName(account),
 			Platform: account.Platform, AccountID: account.ID, AccountName: account.Name,
 			UpstreamStatusCode: resp.StatusCode, UpstreamRequestID: resp.Header.Get("x-request-id"),
-			Kind: "http_error", Message: upstreamMsg, Detail: upstreamDetail,
+			Kind: "http_error", Scope: string(GatewayFailureScopeRequest), Message: upstreamMsg, Detail: upstreamDetail,
 		})
 		MarkResponseCommitted(c)
-		writeError(c, openAIRequestErrorClientStatus(resp.StatusCode), "invalid_request_error", upstreamMsg)
+		errType := "invalid_request_error"
+		if resp.StatusCode == http.StatusNotFound {
+			if !isUpstreamModelNotFoundError(resp.StatusCode, body) {
+				writeError(c, http.StatusBadGateway, "api_error", "Upstream request failed")
+				return nil, fmt.Errorf("upstream endpoint rejected request: %d", resp.StatusCode)
+			}
+			errType = "not_found_error"
+		}
+		writeError(c, openAIRequestErrorClientStatus(resp.StatusCode), errType, upstreamMsg)
 		return nil, fmt.Errorf("upstream rejected client request: %s", upstreamMsg)
 	}
 	if !account.ShouldHandleErrorCode(resp.StatusCode) {
@@ -979,6 +1006,8 @@ func (s *OpenAIGatewayService) handleCompatErrorResponse(
 		UpstreamStatusCode: resp.StatusCode,
 		UpstreamRequestID:  resp.Header.Get("x-request-id"),
 		Kind:               kind,
+		Stage:              string(GatewayFailureStageInference),
+		Scope:              upstreamInferenceErrorScope(resp.StatusCode, upstreamMsg, body),
 		Message:            upstreamMsg,
 		Detail:             upstreamDetail,
 	})
@@ -993,8 +1022,6 @@ func (s *OpenAIGatewayService) handleCompatErrorResponse(
 	switch {
 	case resp.StatusCode == 400:
 		errType = "invalid_request_error"
-	case resp.StatusCode == 404:
-		errType = "not_found_error"
 	case resp.StatusCode == 429:
 		errType = "rate_limit_error"
 	case resp.StatusCode >= 500:

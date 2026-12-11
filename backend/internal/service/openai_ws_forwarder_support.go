@@ -348,7 +348,8 @@ func (s *OpenAIGatewayService) handleOpenAIWSErrorEventTransientFailure(ctx cont
 func (s *OpenAIGatewayService) handleOpenAIWSFailureAccountSideEffects(ctx context.Context, account *Account, canonicalModel string, headers http.Header, payload []byte) bool {
 	message := extractOpenAISSEErrorMessage(payload)
 	status := openAIStreamFailureStatus(payload, message)
-	if isOpenAIRequestError(status, message, payload) {
+	if (status == http.StatusNotFound && !isUpstreamInsufficientBalanceError(status, payload)) ||
+		isOpenAIRequestError(status, message, payload) {
 		return false
 	}
 	if isUpstreamInsufficientBalanceError(status, payload) {
@@ -356,7 +357,7 @@ func (s *OpenAIGatewayService) handleOpenAIWSFailureAccountSideEffects(ctx conte
 		return true
 	}
 	switch status {
-	case http.StatusUnauthorized, http.StatusNotFound, http.StatusTooManyRequests, 529:
+	case http.StatusUnauthorized, http.StatusTooManyRequests, 529:
 		s.handleOpenAIStreamTerminalAccountSideEffects(nil, account, payload, message, headers, canonicalModel)
 		return true
 	case http.StatusForbidden:

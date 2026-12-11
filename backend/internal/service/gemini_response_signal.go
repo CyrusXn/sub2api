@@ -2,6 +2,7 @@ package service
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -9,6 +10,67 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/tidwall/gjson"
 )
+
+// 同一套有界行泵用于 Gemini 的原生和转换流。超时/取消后立即关闭本次请求，
+// 不能把旧账号迟到的帧写进下一次尝试。
+func (s *GeminiMessagesCompatService) geminiStreamLineReader(c *gin.Context, resp *http.Response) (func() (string, error), func()) {
+	reader := newBoundedSSELineReader(resp.Body, s.cfg)
+	pump := newSSELinePump(reader.ReadLineString, anthropicNativeStreamInterval(s.cfg), s.cfg)
+	timer, placeholder := textStreamPlaceholderTimer(c)
+	var clientGone <-chan struct{}
+	if c.Request != nil {
+		clientGone = c.Request.Context().Done()
+	}
+	return func() (string, error) {
+			for {
+				line, err := pump.nextOrPlaceholder(clientGone, placeholder)
+				if errors.Is(err, errAnthropicNativeClientGone) {
+					// 尾帧可能已被读到；先交给调用方完成用量和正常终态。
+					select {
+					case event, ok := <-pump.events:
+						return pump.deliver(event, ok)
+					default:
+						_ = resp.Body.Close()
+						return "", c.Request.Context().Err()
+					}
+				}
+				switch {
+				case errors.Is(err, errAnthropicNativePlaceholderTick):
+					if c.Request == nil || c.Request.Context().Err() == nil {
+						writeTextStreamPlaceholder(c, c.Writer)
+					}
+					placeholder = nil
+				default:
+					if errors.Is(err, errAnthropicNativeStreamIdle) {
+						_ = resp.Body.Close()
+						if c.Request != nil && c.Request.Context().Err() != nil {
+							return "", c.Request.Context().Err()
+						}
+					}
+					return line, err
+				}
+			}
+		}, func() {
+			if timer != nil {
+				timer.Stop()
+			}
+			pump.stop()
+		}
+}
+
+const geminiStreamIdleMessage = "Upstream stream idle timeout"
+
+func geminiStreamFaultFailover(resp *http.Response, sig geminiResponseSignal, payload []byte) *UpstreamFailoverError {
+	_ = resp.Body.Close()
+	return &UpstreamFailoverError{StatusCode: sig.Status, ResponseHeaders: resp.Header.Clone(), ResponseBody: bytes.Clone(payload), SafeToFailoverAfterWrite: true}
+}
+
+func geminiCompatStreamAccount(accounts []*Account) *Account {
+	if len(accounts) != 0 {
+		return accounts[0]
+	}
+	return nil
+}
 
 // geminiResponseSignalKind 区分 Gemini 2xx 响应事件里携带的带内信号。
 // 这些信号都承载在 HTTP 2xx 之上，客户端字节原样透传，只影响 ops 记录。
@@ -36,6 +98,8 @@ type geminiResponseSignal struct {
 	Message string
 	// Status 是该信号的语义 HTTP 状态：内容策略类固定 400，错误信封取 error.code，空响应 502。
 	Status int
+	// inferredStatus 表示未知错误信封被兼容层兜成 502，不能作为停调证据。
+	inferredStatus bool
 	// Detail 是错误信封原文（已截断），仅 geminiSignalError 填写。
 	Detail string
 }
@@ -101,8 +165,10 @@ func detectGeminiResponseSignal(payload []byte) (geminiResponseSignal, bool) {
 	if errObj := gjson.GetBytes(payload, "error"); errObj.Exists() && errObj.IsObject() {
 		googleStatus := strings.ToUpper(strings.TrimSpace(errObj.Get("status").String()))
 		status := int(errObj.Get("code").Int())
+		inferred := false
 		if status < 400 || status > 599 {
 			status = geminiGoogleStatusToHTTPStatus(googleStatus)
+			inferred = status == http.StatusBadGateway
 		}
 		message := strings.TrimSpace(errObj.Get("message").String())
 		if message == "" {
@@ -117,7 +183,7 @@ func detectGeminiResponseSignal(payload []byte) (geminiResponseSignal, bool) {
 			Reason:  reason,
 			Message: message,
 			Status:  status,
-			Detail:  truncateString(string(payload), 2048),
+			Detail:  truncateString(string(payload), 2048), inferredStatus: inferred,
 		}, true
 	}
 
@@ -383,9 +449,13 @@ func (s *GeminiMessagesCompatService) markGeminiResponseSignal(c *gin.Context, a
 		Platform:           PlatformGemini,
 		UpstreamStatusCode: sig.Status,
 		UpstreamRequestID:  strings.TrimSpace(upstreamRequestID),
-		Kind:               kind,
-		Message:            message,
-		Detail:             detail,
+		Kind:               kind, Stage: string(GatewayFailureStageInference),
+		Message:        message,
+		Detail:         detail,
+		inferredStatus: sig.inferredStatus || sig.Kind == geminiSignalAbnormalStop,
+	}
+	if sig.Kind == geminiSignalError && !sig.inferredStatus {
+		event.Scope = upstreamInferenceErrorScope(sig.Status, sig.Message, nil)
 	}
 	if account != nil {
 		event.Platform = account.Platform

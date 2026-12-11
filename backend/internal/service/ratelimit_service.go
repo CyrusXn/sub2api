@@ -306,6 +306,9 @@ func (s *RateLimitService) CheckErrorPolicy(ctx context.Context, account *Accoun
 	if account.Platform == PlatformOpenAI && isUpstreamInsufficientBalanceError(statusCode, responseBody) {
 		return ErrorPolicyMatched
 	}
+	if account.Platform == PlatformOpenAI && statusCode == http.StatusNotFound {
+		return ErrorPolicyNone
+	}
 	if account.Platform == PlatformOpenAI && isOpenAITransient4xx(statusCode, responseBody) {
 		return ErrorPolicyNone
 	}
@@ -347,6 +350,9 @@ func (s *RateLimitService) HandleUpstreamError(ctx context.Context, account *Acc
 		// 上游账号余额是本站的供应侧故障，不能让用户换号重放后继续撞同一欠费账号。
 		s.handleAuthError(ctx, account, openAIUpstreamInsufficientBalanceMessage)
 		return true
+	}
+	if account.Platform == PlatformOpenAI && statusCode == http.StatusNotFound {
+		return false
 	}
 	if account.Platform == PlatformOpenAI && isOpenAITransient4xx(statusCode, responseBody) {
 		return false
@@ -416,11 +422,6 @@ func (s *RateLimitService) HandleUpstreamError(ctx context.Context, account *Acc
 			return true
 		}
 	}
-	// 404 无论是否命中自定义规则，都不能升级为整号错误；已知模型由上面的模型级处理隔离。
-	if account.Platform == PlatformOpenAI && statusCode == http.StatusNotFound {
-		return false
-	}
-
 	upstreamMsg := strings.TrimSpace(extractUpstreamErrorMessage(responseBody))
 	upstreamMsg = sanitizeUpstreamErrorMessage(upstreamMsg)
 	if upstreamMsg != "" {
@@ -2664,8 +2665,8 @@ const tempUnschedMessageMaxBytes = 2048
 
 // HandleUpstreamModelNotFound marks the requested model as temporarily
 // unavailable on the account when the upstream deterministically reports it
-// cannot serve that model: a 404 model-not-found, or the Codex 400 rejecting a
-// plan-gated model on a ChatGPT OAuth account. Returning true tells the caller
+// rejects the model with a supported 400/401 response. A 404 is terminal for
+// the request and must not change scheduling. Returning true tells the caller
 // to fail the current attempt over to another account; the scheduler skips the
 // (account, model) pair via IsSchedulableForModelWithContext until the
 // cooldown expires, instead of re-selecting an account that can never serve
@@ -2682,8 +2683,6 @@ func (s *RateLimitService) HandleUpstreamModelNotFound(ctx context.Context, acco
 	var cooldown time.Duration
 	var reason string
 	switch {
-	case isUpstreamModelNotFoundError(statusCode, responseBody):
-		cooldown, reason = upstreamModelNotFoundCooldown, upstreamModelNotFoundReason
 	case statusCode == http.StatusUnauthorized && account.Type == AccountTypeAPIKey && account.IsOpenAICompatible() && isOpenAICompatibleModelNotFoundBody(responseBody):
 		cooldown, reason = upstreamModelNotFoundCooldown, upstreamModelNotFound401Reason
 	case account.Platform == PlatformOpenAI && isOpenAICodexPlanGatedModelError(statusCode, responseBody):

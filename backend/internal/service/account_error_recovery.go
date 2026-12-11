@@ -52,19 +52,21 @@ func NewAccountSchedulingErrorNotifier(settings SettingRepository, outbox *Alert
 	return &AccountSchedulingErrorNotifier{settings: NewBalanceCenterService(nil, settings), outbox: outbox}
 }
 
-func (n *AccountSchedulingErrorNotifier) Notify(ctx context.Context, id int64, name, message string, occurredAt time.Time) error {
+func (n *AccountSchedulingErrorNotifier) schedulingAlertRecipients(ctx context.Context) ([]string, error) {
 	settings, err := n.settings.GetSettings(ctx)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	var recipients []string
 	if settings.EmailRecipient != nil {
-		recipients = []string{*settings.EmailRecipient}
-	} else {
-		recipients, err = n.settings.balanceCenterAlertRecipients(ctx)
-		if err != nil {
-			return err
-		}
+		return []string{*settings.EmailRecipient}, nil
+	}
+	return n.settings.balanceCenterAlertRecipients(ctx)
+}
+
+func (n *AccountSchedulingErrorNotifier) Notify(ctx context.Context, id int64, name, message string, occurredAt time.Time) error {
+	recipients, err := n.schedulingAlertRecipients(ctx)
+	if err != nil {
+		return err
 	}
 	subject, body := buildAccountSchedulingErrorEmail(id, name, message, occurredAt)
 	sourceID := strconv.FormatInt(id, 10)

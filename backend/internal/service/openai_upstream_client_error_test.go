@@ -259,6 +259,8 @@ func TestHandleErrorResponse_NonDeterministicStatusesKeepGeneric502(t *testing.T
 		// 404/405 可能是上游 base_url 配错（运营方问题），不当成客户端错误暴露。
 		{"not_found", http.StatusNotFound, `{"error":{"message":"Unknown request URL"}}`,
 			http.StatusBadGateway, "upstream_error", "Upstream request failed"},
+		{"model_not_found", http.StatusNotFound, `{"error":{"type":"not_found_error","code":"model_not_found","message":"Requested model not found"}}`,
+			http.StatusNotFound, "not_found_error", "Requested model not found"},
 		{"unprocessable", http.StatusUnprocessableEntity, `{"error":{"message":"Invalid schema for field messages"}}`,
 			http.StatusBadGateway, "upstream_error", "Upstream request failed"},
 		// 401/402/403 是网关运营方的凭据/账单问题，必须继续对客户端屏蔽上游账号状态。
@@ -290,6 +292,31 @@ func TestHandleErrorResponse_NonDeterministicStatusesKeepGeneric502(t *testing.T
 			require.Equal(t, tc.wantStatus, rec.Code)
 			require.Equal(t, tc.wantType, gjson.Get(rec.Body.String(), "error.type").String())
 			require.Equal(t, tc.wantMsg, gjson.Get(rec.Body.String(), "error.message").String())
+		})
+	}
+}
+
+func TestHandleCompatErrorResponse_DistinguishesModelFromEndpoint404(t *testing.T) {
+	for _, tc := range []struct {
+		name, body, errType string
+		status              int
+	}{
+		{"endpoint", `{"error":{"message":"Unknown request URL"}}`, "api_error", http.StatusBadGateway},
+		{"model", `{"error":{"code":"model_not_found","message":"Requested model not found"}}`, "not_found_error", http.StatusNotFound},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, rec := newOpenAIUpstreamErrorTestContext(t)
+			svc := &OpenAIGatewayService{cfg: &config.Config{}}
+			_, err := svc.handleCompatErrorResponse(newOpenAIUpstreamErrorResponse(http.StatusNotFound, tc.body), c,
+				newOpenAIUpstreamErrorTestAccount(), func(c *gin.Context, status int, errType, message string) {
+					c.JSON(status, gin.H{"error": gin.H{"type": errType, "message": message}})
+				})
+			require.Error(t, err)
+			var failover *UpstreamFailoverError
+			require.False(t, errors.As(err, &failover))
+			require.Equal(t, tc.status, rec.Code)
+			require.Equal(t, tc.errType, gjson.Get(rec.Body.String(), "error.type").String())
+			require.NotContains(t, rec.Body.String(), "Unknown request URL")
 		})
 	}
 }

@@ -85,9 +85,8 @@ export async function requestSupportNotificationPermission(): Promise<Notificati
   }
 }
 
-export async function notifySupport(key: string, title: string, body: string): Promise<boolean> {
-  if (typeof Notification === 'undefined' || Notification.permission !== 'granted') return false
-  const show: ShowNotification = async (name, options) => {
+export async function showBrowserNotification(name: string, options: NotificationOptions, onClick?: () => void) {
+  if (!onClick) {
     let registration: ServiceWorkerRegistration | undefined
     try {
       registration = await navigator.serviceWorker?.getRegistration?.()
@@ -102,10 +101,19 @@ export async function notifySupport(key: string, title: string, body: string): P
         debugNotificationError('Service worker display failed', error)
       }
     }
-    new Notification(name, options)
   }
+  const notification = new Notification(name, options)
+  if (onClick) notification.onclick = () => {
+    notification.close()
+    window.focus()
+    onClick()
+  }
+}
+
+export async function notifySupport(key: string, title: string, body: string): Promise<boolean> {
+  if (typeof Notification === 'undefined' || Notification.permission !== 'granted') return false
   try {
-    return await deliverSupportNotice(key, title, body, show)
+    return await deliverSupportNotice(key, title, body, showBrowserNotification)
   } catch (error) {
     debugNotificationError('Notification delivery failed', error)
     return false

@@ -196,6 +196,7 @@ func provideCleanup(
 			{"OpsRuntimeSettingsRefresh", func() error {
 				if opsService != nil {
 					opsService.StopRuntimeSettingsRefresh()
+					opsService.StopUpstreamModelCooldown()
 				}
 				return nil
 			}},

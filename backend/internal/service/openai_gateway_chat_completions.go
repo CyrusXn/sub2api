@@ -1420,6 +1420,14 @@ func (s *OpenAIGatewayService) handleChatStreamingResponse(
 			if clientDisconnected {
 				return resultWithUsage(), fmt.Errorf("stream usage incomplete after timeout")
 			}
+			if c.Request.Context().Err() != nil {
+				return resultWithUsage(), c.Request.Context().Err()
+			}
+			recordUpstreamStreamIdleTimeout(c, account)
+			_ = resp.Body.Close()
+			if !clientOutputStarted {
+				return resultWithUsage(), newUpstreamStreamIdleFailover(resp.Header)
+			}
 			logger.L().Warn("openai chat_completions stream: data interval timeout",
 				zap.String("request_id", requestID),
 				zap.String("model", originalModel),

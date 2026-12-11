@@ -12,7 +12,7 @@
     <!-- Main Content Area -->
     <div
       class="app-content-layer relative min-h-screen transition-all duration-300"
-      :class="[sidebarCollapsed ? 'lg:ml-[72px]' : 'lg:ml-64']"
+      :class="[sidebarCollapsed ? 'lg:ml-[72px]' : 'lg:ml-64', viewportFit && 'app-content-fit']"
     >
       <!-- Header -->
       <AppHeader :menu-title="menuTitle" @refresh-admin-metrics="emit('refresh-admin-metrics')" />
@@ -40,6 +40,8 @@ import AppHeader from './AppHeader.vue'
 import AdminQuickActions from './AdminQuickActions.vue'
 import UpstreamBalanceReminder from '@/components/admin/balance/UpstreamBalanceReminder.vue'
 import { readSidebarMenus, resolvePersonalVisibility, saveSidebarMenu, sidebarTitleOverride, type SidebarMenuCatalog, type SidebarMenuPreference, type SidebarMenuScope, type SidebarVisibilityRules } from '@/utils/sidebarMenu'
+
+defineProps<{ viewportFit?: boolean }>()
 
 const appStore = useAppStore()
 const authStore = useAuthStore()
@@ -91,3 +93,11 @@ onMounted(() => {
 
 defineExpose({ replayTour })
 </script>
+
+<style scoped>
+/* 用实际页头高度分配空间，管理指标换行时也不用估算视口偏移。 */
+@media (min-width: 768px) and (min-height: 560px) {
+  .app-content-fit { @apply flex h-dvh min-h-0 flex-col; }
+  .app-content-fit > main { @apply flex min-h-0 flex-1 flex-col !py-4; }
+}
+</style>

@@ -120,12 +120,12 @@ func (s sqlStore) detail(ctx context.Context, key lookup) (snapshot, error) {
 	out := snapshot{conversation: conv, Messages: []message{}}
 	if key.id != 0 {
 		out.staffFields = &staffFields{}
-		if err := tx.QueryRowContext(ctx, `SELECT `+staffFieldsSQL+` FROM support_conversations c
-  LEFT JOIN users u ON u.id=c.user_id WHERE c.id=$1`, conv.ID).Scan(&out.Account, &out.Username, &out.UnreadCount); err != nil {
+		if err := tx.QueryRowContext(ctx, `SELECT `+staffFieldsSQL+`, c.visitor_read_staff_id FROM support_conversations c
+  LEFT JOIN users u ON u.id=c.user_id WHERE c.id=$1`, conv.ID).Scan(&out.Account, &out.Username, &out.UnreadCount, &out.VisitorReadStaffID); err != nil {
 			return snapshot{}, err
 		}
 	}
-	rows, err := tx.QueryContext(ctx, `SELECT m.id, m.role, m.body, m.created_at, m.ai_allowed,
+	rows, err := tx.QueryContext(ctx, `SELECT m.id, m.role, m.body, m.created_at, m.ai_allowed, m.recalled,
  EXISTS(SELECT 1 FROM support_message_images i WHERE i.message_id=m.id)
  FROM support_messages m JOIN support_conversations c ON c.id=m.conversation_id
  WHERE c.id=$1 AND m.id>=c.human_start_id ORDER BY m.id`, conv.ID)
@@ -135,7 +135,7 @@ func (s sqlStore) detail(ctx context.Context, key lookup) (snapshot, error) {
 	defer rows.Close()
 	for rows.Next() {
 		var item message
-		if err := rows.Scan(&item.ID, &item.Role, &item.Body, &item.CreatedAt, &item.AIAllowed, &item.HasImage); err != nil {
+		if err := rows.Scan(&item.ID, &item.Role, &item.Body, &item.CreatedAt, &item.AIAllowed, &item.Recalled, &item.HasImage); err != nil {
 			return snapshot{}, err
 		}
 		out.Messages = append(out.Messages, item)
@@ -147,8 +147,8 @@ func (s sqlStore) inbox(ctx context.Context, offset int) ([]inboxItem, error) {
 	// 收件箱不主动下发所有访客的联系方式。
 	rows, err := s.db.QueryContext(ctx, `SELECT c.id, c.mode, c.kind, '', c.needs_reply, c.latest_visitor_id, c.updated_at, `+staffFieldsSQL+`
   FROM (SELECT * FROM support_conversations WHERE mode='human' AND `+liveConversation+`
-    ORDER BY needs_reply DESC, updated_at DESC, id DESC LIMIT 51 OFFSET $1) c
-  LEFT JOIN users u ON u.id=c.user_id ORDER BY c.needs_reply DESC, c.updated_at DESC, c.id DESC`, offset)
+    ORDER BY updated_at DESC, id DESC LIMIT 51 OFFSET $1) c
+  LEFT JOIN users u ON u.id=c.user_id ORDER BY c.updated_at DESC, c.id DESC`, offset)
 	if err != nil {
 		return nil, err
 	}
@@ -184,6 +184,40 @@ func (s sqlStore) unread(ctx context.Context) ([]unreadItem, error) {
 		}
 	}
 	return out, rows.Err()
+}
+
+func (s sqlStore) recall(ctx context.Context, key lookup, id int64) (bool, error) {
+	where, arg, role := `c.credential_hash=$1`, any(key.hash), "visitor"
+	if key.id > 0 {
+		where, arg, role = `c.id=$1 AND c.mode='human'`, key.id, "staff"
+	}
+	// 不改变原消息、活动时间或未读游标。保留原文供发送方重新编辑。
+	result, err := s.db.ExecContext(ctx, `UPDATE support_messages m SET recalled=true
+ FROM support_conversations c WHERE c.id=m.conversation_id AND `+where+`
+ AND c.`+liveConversation+` AND m.id=$2 AND m.id>=c.human_start_id AND m.role=$3`, arg, id, role)
+	if err != nil {
+		return false, err
+	}
+	count, err := result.RowsAffected()
+	return count != 0, err
+}
+
+func (s sqlStore) markVisitorRead(ctx context.Context, hash string, cursor int64) error {
+	// 仅确认当前凭证所属的人工回复，不刷新会话时间或更改客服待回复状态。
+	result, err := s.db.ExecContext(ctx, `UPDATE support_conversations c
+  SET visitor_read_staff_id=GREATEST(c.visitor_read_staff_id, $2)
+  WHERE c.credential_hash=$1 AND c.mode='human' AND `+liveConversation+`
+  AND EXISTS (SELECT 1 FROM support_messages m WHERE m.conversation_id=c.id
+    AND m.id=$2 AND m.id>=c.human_start_id AND m.role='staff')`, hash, cursor)
+	if err != nil {
+		return err
+	}
+	if count, err := result.RowsAffected(); err != nil {
+		return err
+	} else if count == 0 {
+		return errInvalidReadCursor
+	}
+	return nil
 }
 
 func (s sqlStore) markRead(ctx context.Context, id, cursor int64) error {
@@ -263,6 +297,8 @@ func (s sqlStore) write(ctx context.Context, key lookup, op change) (conversatio
 	case "visitor":
 		if conv.Mode == modeHuman {
 			conv.NeedsReply = true
+		} else if conv.Mode == modeAssistant && disallowedAssistantQuestion(op.body) {
+			return conv, 0, errAssistantContentRestricted
 		}
 	}
 	var count int

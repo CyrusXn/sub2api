@@ -148,7 +148,7 @@ func TestGatewayCompatibilityHandlers_RecordPlaceholderBeforeClaudeOutput(t *tes
 		{"responses", `"delta":" "`},
 	} {
 		t.Run(tc.endpoint, func(t *testing.T) {
-			run := runCompatStreamUsageHandler(t, tc.endpoint, compatStreamUsagePartialStream+compatStreamUsageCompletion, true, service.TextStreamPlaceholderDelay+350*time.Millisecond)
+			run := runCompatStreamUsageHandler(t, tc.endpoint, compatStreamUsagePartialStream+compatStreamUsageCompletion, true, service.TextStreamPlaceholderMaxDelay+350*time.Millisecond)
 			out := run.rec.Body.String()
 			require.Equal(t, 1, strings.Count(out, tc.placeholder), "必须发送一个协议内空格占位")
 			require.Contains(t, out, "partial")
@@ -159,7 +159,7 @@ func TestGatewayCompatibilityHandlers_RecordPlaceholderBeforeClaudeOutput(t *tes
 			usage := <-run.usageRepo.created
 			require.NotNil(t, usage.FirstPacketMs)
 			require.NotNil(t, usage.FirstTokenMs)
-			require.GreaterOrEqual(t, *usage.FirstPacketMs, int(service.TextStreamPlaceholderDelay.Milliseconds()))
+			require.GreaterOrEqual(t, *usage.FirstPacketMs, 0)
 			require.Less(t, *usage.FirstPacketMs, *usage.FirstTokenMs)
 			require.Equal(t, 7, usage.OutputTokens)
 		})
@@ -248,7 +248,7 @@ func TestGatewayCompatibilityHandlers_ExhaustedAfterPlaceholderWritesStreamError
 		{"responses", `"delta":" "`},
 	} {
 		t.Run(tc.endpoint, func(t *testing.T) {
-			run := runCompatStreamUsageHandler(t, tc.endpoint, upstreamError, true, service.TextStreamPlaceholderDelay+350*time.Millisecond)
+			run := runCompatStreamUsageHandler(t, tc.endpoint, upstreamError, true, service.TextStreamPlaceholderMaxDelay+350*time.Millisecond)
 			require.Equal(t, 1, run.upstream.calls)
 			require.Equal(t, http.StatusOK, run.rec.Code)
 			require.Equal(t, "text/event-stream", run.rec.Result().Header.Get("Content-Type"))

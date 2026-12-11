@@ -8,62 +8,13 @@ import (
 	"mime/quotedprintable"
 	"net/mail"
 	"strings"
-	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/require"
 )
 
-type insufficientBalanceCooldownLock struct {
-	mu      sync.Mutex
-	owners  map[string]string
-	lastTTL time.Duration
-}
-
-func (l *insufficientBalanceCooldownLock) TryAcquireLeaderLock(_ context.Context, key, owner string, ttl time.Duration) (bool, error) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	if l.owners == nil {
-		l.owners = make(map[string]string)
-	}
-	l.lastTTL = ttl
-	if _, exists := l.owners[key]; exists {
-		return false, nil
-	}
-	l.owners[key] = owner
-	return true, nil
-}
-
-func (l *insufficientBalanceCooldownLock) ReleaseLeaderLock(_ context.Context, key, owner string) error {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	if l.owners[key] == owner {
-		delete(l.owners, key)
-	}
-	return nil
-}
-
-func TestInsufficientBalanceCooldownIsSharedAcrossInstances(t *testing.T) {
-	lock := &insufficientBalanceCooldownLock{}
-	first := NewBalanceNotifyService(nil, nil, nil)
-	second := NewBalanceNotifyService(nil, nil, nil)
-	first.leaderLockCache = lock
-	second.leaderLockCache = lock
-
-	releaseFirst, acquired := first.acquireInsufficientBalanceNotifyCooldown(42)
-	require.True(t, acquired)
-	_, acquired = second.acquireInsufficientBalanceNotifyCooldown(42)
-	require.False(t, acquired)
-	require.Equal(t, 3*time.Minute, lock.lastTTL)
-
-	releaseFirst()
-	_, acquired = second.acquireInsufficientBalanceNotifyCooldown(42)
-	require.True(t, acquired)
-}
-
-func TestNotifyUserInsufficientBalanceUsesThreeMinuteCooldown(t *testing.T) {
+func TestNotifyUserInsufficientBalanceSendsOneEmailPerRequest(t *testing.T) {
 	ctx := context.Background()
 	repo := newNotificationEmailMemorySettingRepo()
 	smtpServer := startNotificationEmailTestSMTPServer(t)
@@ -73,15 +24,15 @@ func TestNotifyUserInsufficientBalanceUsesThreeMinuteCooldown(t *testing.T) {
 		SettingKeyBalanceLowNotifyThreshold:   "2",
 		SettingKeyBalanceLowNotifyRechargeURL: "https://api.xnkaixin.eu.cc/redeem",
 		SettingKeySiteName:                    "xn API中转站",
+		SettingKeyFrontendURL:                 "https://portal.example.com/",
 	}))
 
 	emailService := NewEmailService(repo, nil)
 	service := NewBalanceNotifyService(emailService, repo, nil)
-	service.SetNotificationEmailService(NewNotificationEmailService(repo, emailService))
-	initialNow := time.Date(2026, 7, 27, 10, 0, 0, 0, time.FixedZone("Asia/Shanghai", 8*60*60))
-	var nowUnixNano atomic.Int64
-	nowUnixNano.Store(initialNow.UnixNano())
-	service.now = func() time.Time { return time.Unix(0, nowUnixNano.Load()) }
+	outboxRepo := &alertEmailOutboxRepositoryStub{}
+	outbox := NewAlertEmailOutboxService(outboxRepo, emailService, AlertEmailOutboxOptions{})
+	service.insufficientBalanceOutbox = outbox
+	t.Cleanup(service.Stop)
 	user := &User{
 		ID:                   42,
 		Username:             "测试用户",
@@ -90,16 +41,31 @@ func TestNotifyUserInsufficientBalanceUsesThreeMinuteCooldown(t *testing.T) {
 		BalanceNotifyEnabled: true,
 	}
 
-	service.NotifyUserInsufficientBalance(ctx, user, user.Balance)
-	require.Eventually(t, func() bool { return smtpServer.messageCount() == 1 }, time.Second, 10*time.Millisecond)
-
-	nowUnixNano.Add(int64(2*time.Minute + 59*time.Second))
-	service.NotifyUserInsufficientBalance(ctx, user, user.Balance)
-	require.Never(t, func() bool { return smtpServer.messageCount() > 1 }, 150*time.Millisecond, 10*time.Millisecond)
-
-	nowUnixNano.Add(int64(2 * time.Second))
-	service.NotifyUserInsufficientBalance(ctx, user, user.Balance)
-	require.Eventually(t, func() bool { return smtpServer.messageCount() == 2 }, time.Second, 10*time.Millisecond)
+	// 下游已经断开也应保留已确认的拒绝事件，不等待 SMTP。
+	requestCtx, cancel := context.WithCancel(ctx)
+	cancel()
+	service.NotifyUserInsufficientBalance(requestCtx, user, user.Balance)
+	require.Len(t, outboxRepo.enqueued, 1)
+	for range 3 {
+		service.NotifyUserInsufficientBalance(ctx, user, user.Balance)
+	}
+	require.Len(t, outboxRepo.enqueued, 4)
+	require.Zero(t, smtpServer.messageCount())
+	keys := make(map[string]struct{})
+	for i, input := range outboxRepo.enqueued {
+		require.Equal(t, AlertEmailSourceUserInsufficientBalance, input.SourceType)
+		require.Equal(t, input.CreatedAt, input.AvailableAt)
+		require.NotContains(t, keys, input.SourceKey)
+		keys[input.SourceKey] = struct{}{}
+		outboxRepo.claimed = append(outboxRepo.claimed, &AlertEmailOutboxItem{
+			ID: int64(i + 1), SourceType: input.SourceType, Recipient: input.Recipient,
+			Subject: input.Subject, BodyHTML: input.BodyHTML,
+		})
+	}
+	processed, err := outbox.RunOnce(ctx, time.Now())
+	require.NoError(t, err)
+	require.Equal(t, 4, processed)
+	require.EqualValues(t, 4, smtpServer.messageCount())
 
 	// 检查解码后的正文，不能把 MIME 传输编码当作中文明文。
 	parsed, err := mail.ReadMessage(strings.NewReader(smtpServer.lastMessage()))
@@ -109,6 +75,11 @@ func TestNotifyUserInsufficientBalanceUsesThreeMinuteCooldown(t *testing.T) {
 	body := strings.ToLower(string(decoded))
 	require.Contains(t, body, "余额不足")
 	require.Contains(t, body, "立即充值")
+	require.Contains(t, body, `href="https://api.xnkaixin.eu.cc/redeem"`)
+	require.Contains(t, body, "https://portal.example.com/")
+	recipient, err := mail.ParseAddress(parsed.Header.Get("To"))
+	require.NoError(t, err)
+	require.Equal(t, "user@example.com", recipient.Address)
 	require.NotContains(t, body, "<img")
 	require.NotContains(t, body, "二维码")
 }

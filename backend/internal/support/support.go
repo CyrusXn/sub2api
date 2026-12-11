@@ -8,6 +8,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"errors"
+	"slices"
 	"strings"
 	"time"
 )
@@ -117,6 +118,7 @@ type message struct {
 	CreatedAt time.Time `json:"created_at"`
 	AIAllowed bool      `json:"-"`
 	HasImage  bool      `json:"has_image,omitempty"`
+	Recalled  bool      `json:"recalled,omitempty"`
 }
 
 func (s *conversation) handoff() bool {
@@ -136,9 +138,10 @@ type snapshot struct {
 }
 
 type staffFields struct {
-	Account     string `json:"account"`
-	Username    string `json:"username"`
-	UnreadCount int    `json:"unread_count"`
+	Account            string `json:"account"`
+	Username           string `json:"username"`
+	UnreadCount        int    `json:"unread_count"`
+	VisitorReadStaffID *int64 `json:"visitor_read_staff_id,omitempty"`
 }
 
 type inboxItem struct {
@@ -161,6 +164,16 @@ func (s *snapshot) visitor() snapshot {
 	out := *s
 	out.Contact = ""
 	out.staffFields = nil
+	// 客服撤回的内容不再发送给访客；保留员工快照和原发送者的重新编辑能力。
+	cloned := false
+	for i, item := range s.Messages {
+		if item.Role == "staff" && item.Recalled {
+			if !cloned {
+				out.Messages, cloned = slices.Clone(s.Messages), true
+			}
+			out.Messages[i].Body, out.Messages[i].HasImage = "", false
+		}
+	}
 	return out
 }
 

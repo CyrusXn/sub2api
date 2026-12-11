@@ -270,7 +270,7 @@ func writeAnthropicCompatCCStreamError(c *gin.Context, status int, errType, mess
 // writeAnthropicCompatResponsesStreamFailure 向 Responses 流写出 response.failed
 // 终止事件，沿用流内的 response id；sequence_number 经 restorer 与已写出的事件
 // 保持连续。写出后标记响应已提交。
-func writeAnthropicCompatResponsesStreamFailure(c *gin.Context, state *apicompat.AnthropicEventToResponsesState, restorer *apicompat.ResponsesClientToolStreamRestorer, failure *anthropicCompatStreamFailure) {
+func writeAnthropicCompatResponsesStreamFailure(c *gin.Context, state *apicompat.AnthropicEventToResponsesState, restorer *apicompat.ResponsesClientToolStreamRestorer, failure *anthropicCompatStreamFailure, status int) {
 	responseID := state.ResponseID
 	if responseID == "" {
 		responseID = "resp_" + strings.ReplaceAll(uuid.NewString(), "-", "")
@@ -301,7 +301,7 @@ func writeAnthropicCompatResponsesStreamFailure(c *gin.Context, state *apicompat
 	for _, restored := range payloads {
 		fmt.Fprintf(&frames, "event: %s\ndata: %s\n\n", gjson.GetBytes(restored, "type").String(), restored)
 	}
-	commitAnthropicCompatStreamError(c, http.StatusBadGateway, failure.errType, failure.message, frames.String())
+	commitAnthropicCompatStreamError(c, status, failure.errType, failure.message, frames.String())
 }
 
 func commitAnthropicCompatStreamError(c *gin.Context, status int, errType, message, frame string) {

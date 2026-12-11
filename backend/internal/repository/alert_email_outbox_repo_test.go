@@ -45,7 +45,7 @@ func TestAlertEmailOutboxRepositoryClaimsOneRecipientWindowWithSkipLocked(t *tes
 		"recipient_email", "subject", "body_html", "attempt_count", "created_at",
 	}).AddRow(1, "balance_center", "15", "snapshot:15:low_balance", "low_balance", "ops@example.com", "余额不足", "<p>余额不足</p>", 0, createdAt).
 		AddRow(2, "ops_alert", "27", "event:27", "account_request_failure", "ops@example.com", "上游异常", "<p>上游异常</p>", 0, createdAt.Add(30*time.Second))
-	mock.ExpectQuery("(?s)WITH anchor AS .*FOR UPDATE SKIP LOCKED.*UPDATE alert_email_outbox.*RETURNING").
+	mock.ExpectQuery(`(?s)WITH anchor AS .*FOR UPDATE SKIP LOCKED.*anchor\.source_type NOT IN \([^)]*'user_insufficient_balance'\).*queued\.source_type NOT IN \([^)]*'user_insufficient_balance'\).*UPDATE alert_email_outbox.*RETURNING`).
 		WithArgs(now, int64(120), 100).
 		WillReturnRows(rows)
 

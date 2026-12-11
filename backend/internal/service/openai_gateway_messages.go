@@ -760,6 +760,7 @@ func (s *OpenAIGatewayService) recordOpenAIMessagesStreamUpstreamError(c *gin.Co
 		UpstreamRequestID:  strings.TrimSpace(upstreamRequestID),
 		Kind:               kind,
 		Message:            message,
+		inferredStatus:     true,
 	}
 	if account != nil {
 		event.Platform = account.Platform

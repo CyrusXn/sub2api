@@ -12,7 +12,7 @@ import { SupportError, visitorSupport, type SupportDetail } from '@/api/support'
 
 vi.mock('@/api/support', async importOriginal => ({
   ...await importOriginal<typeof import('@/api/support')>(),
-  visitorSupport: { status: vi.fn(), create: vi.fn(), detail: vi.fn(), send: vi.fn(), sendImage: vi.fn(), image: vi.fn(), handoff: vi.fn(), trialEligibility: vi.fn(), submitTrial: vi.fn(), createAuthenticated: vi.fn() },
+  visitorSupport: { status: vi.fn(), create: vi.fn(), detail: vi.fn(), markRead: vi.fn(), recall: vi.fn(), send: vi.fn(), sendImage: vi.fn(), image: vi.fn(), handoff: vi.fn(), trialEligibility: vi.fn(), submitTrial: vi.fn(), createAuthenticated: vi.fn() },
 }))
 
 vi.mock('../notifications', async importOriginal => ({
@@ -33,10 +33,12 @@ function mountSupport(userId?: number, router = testRouter()) {
   return mount(VisitorSupport, {
     props: { showLauncher: true, userId },
     global: {
-      plugins: [createPinia(), router, createI18n({ legacy: false, missingWarn: false, fallbackWarn: false })],
+      plugins: [createPinia(), router, createI18n({ legacy: false, locale: 'zh', messages: { zh: { support: {
+        aiReplyNotice: zh.aiReplyNotice, aiReplyHandoff: zh.aiReplyHandoff, imageNeedsHandoff: zh.imageNeedsHandoff,
+      } } }, missingWarn: false, fallbackWarn: false })],
       stubs: {
         Teleport: true,
-        BaseDialog: { props: ['show'], template: '<div v-if="show"><slot /></div>' },
+        BaseDialog: { props: ['show'], template: '<div v-if="show"><slot /><slot name="footer" /></div>' },
         RouterLink: RouterLinkStub,
       },
     },
@@ -50,6 +52,8 @@ describe('游客客服', () => {
     vi.resetAllMocks()
     vi.mocked(visitorSupport.status).mockResolvedValue({ ai_enabled: true, human_open: false })
     vi.mocked(visitorSupport.create).mockResolvedValue({ token: 'visitor-test-session' })
+    vi.mocked(visitorSupport.markRead).mockResolvedValue({ acknowledged: true })
+    vi.mocked(visitorSupport.recall).mockResolvedValue({ recalled: true })
     vi.mocked(visitorSupport.detail).mockResolvedValue(baseDetail)
     vi.mocked(visitorSupport.send).mockResolvedValue(baseDetail)
     vi.mocked(visitorSupport.trialEligibility).mockResolvedValue({ eligibility: 'eligible' })
@@ -70,6 +74,81 @@ describe('游客客服', () => {
     } finally { wrapper.unmount() }
   })
 
+  it('只统计未读的人工消息，不把消息 ID 的间隔算作未读；打开会话后清零', async () => {
+    localStorage.setItem('support:token', 'visitor-test-session')
+    localStorage.setItem('support:visitor-seen:1', '3')
+    const focus = vi.spyOn(document, 'hasFocus').mockReturnValue(true)
+    const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible')
+    vi.mocked(visitorSupport.detail).mockResolvedValue({ ...baseDetail, mode: 'human', needs_reply: true, messages: [
+      { id: 3, role: 'staff', body: '已读', created_at: baseDetail.updated_at },
+      { id: 12, role: 'staff', body: '未读一', created_at: baseDetail.updated_at },
+      { id: 40, role: 'staff', body: '未读二', created_at: baseDetail.updated_at },
+      { id: 41, role: 'visitor', body: '访客消息不计入未读', created_at: baseDetail.updated_at },
+    ] })
+    const wrapper = mountSupport()
+    try {
+      await flushPromises()
+      const launcher = wrapper.get('button[aria-haspopup="dialog"]')
+      expect(launcher.get('.support-unread-badge').text()).toBe('2')
+      await launcher.trigger('click')
+      await flushPromises()
+      expect(localStorage.getItem('support:visitor-seen:1')).toBe('40')
+      expect(wrapper.find('.support-unread-badge').exists()).toBe(false)
+      expect(wrapper.find('[data-support-responding]').exists()).toBe(false)
+    } finally { wrapper.unmount(); focus.mockRestore(); visibility.mockRestore() }
+  })
+
+  it('AI 会话开在前台时，点击未读角标恢复已有人工会话，不发起新的转接', async () => {
+    localStorage.setItem('support:token', 'assistant-session')
+    localStorage.setItem('support:token:human', 'staff-session')
+    vi.mocked(visitorSupport.detail).mockImplementation(async token => token === 'staff-session' ? {
+      ...baseDetail, id: 2, mode: 'human', messages: [
+        { id: 18, role: 'staff', body: '人工已回复', created_at: baseDetail.updated_at },
+      ],
+    } : baseDetail)
+    const wrapper = mountSupport()
+    try {
+      await flushPromises()
+      const launcher = wrapper.get('button[aria-haspopup="dialog"]')
+      expect(launcher.get('.support-unread-badge').text()).toBe('1')
+      await launcher.trigger('click')
+      await flushPromises()
+      expect(wrapper.get('[role="log"]').text()).toContain('人工已回复')
+      expect(visitorSupport.handoff).not.toHaveBeenCalled()
+      expect(localStorage.getItem('support:token:ai')).toBe('assistant-session')
+    } finally { wrapper.unmount() }
+  })
+
+  it('多图只发送一次文字，中途失败时只保留未发送的图片', async () => {
+    localStorage.setItem('support:token', 'staff-session')
+    const detail: SupportDetail = { ...baseDetail, mode: 'human' }
+    vi.mocked(visitorSupport.detail).mockResolvedValue(detail)
+    vi.mocked(visitorSupport.sendImage).mockResolvedValueOnce(detail).mockRejectedValueOnce(new SupportError(413))
+    const wrapper = mountSupport()
+    try {
+      await flushPromises()
+      await wrapper.get('button[aria-haspopup="dialog"]').trigger('click')
+      await flushPromises()
+      expect(wrapper.find('input[type="file"]').exists()).toBe(false)
+      const a = new File(['a'], 'a.png', { type: 'image/png' })
+      const b = new File(['b'], 'b.png', { type: 'image/png' })
+      const c = new File(['c'], 'c.png', { type: 'image/png' })
+      const event = new Event('paste', { bubbles: true, cancelable: true })
+      Object.defineProperty(event, 'clipboardData', { value: {
+        items: [a, b, c].map(file => ({ kind: 'file', type: file.type, getAsFile: () => file })), getData: () => '',
+      } })
+      wrapper.get('textarea').element.dispatchEvent(event)
+      await wrapper.get('textarea').setValue('图片说明')
+      await wrapper.get('form').trigger('submit')
+      await flushPromises()
+      expect(vi.mocked(visitorSupport.sendImage).mock.calls).toEqual([['staff-session', a, '图片说明'], ['staff-session', b, '']])
+      expect(wrapper.get('textarea').element.value).toBe('')
+      expect(wrapper.findAll('[aria-label="support.removeImage"]')).toHaveLength(2)
+      await wrapper.get('[aria-label="support.removeImage"]').trigger('click')
+      expect(wrapper.findAll('[aria-label="support.removeImage"]')).toHaveLength(1)
+    } finally { wrapper.unmount() }
+  })
+
   it('点击快捷问题立即发送，不覆盖草稿', async () => {
     const wrapper = mountSupport()
     try {
@@ -79,7 +158,158 @@ describe('游客客服', () => {
       await wrapper.get('[data-quick-question="gpt"]').trigger('click')
       await flushPromises()
       expect(wrapper.get('textarea').element.value).toBe('保留草稿')
-      expect(visitorSupport.send).toHaveBeenCalledWith('visitor-test-session', 'support.quickQuestions.gpt', true)
+      expect(visitorSupport.send).toHaveBeenCalledWith('visitor-test-session', 'support.quickQuestions.gpt', true, expect.any(AbortSignal))
+    } finally { wrapper.unmount() }
+  })
+
+  it.each(['assistant', 'human'] as const)('只有空的 %s 会话显示推荐，系统提示不算消息', async mode => {
+    const system = { id: 7, role: 'system' as const, body: '系统会话提示', created_at: baseDetail.updated_at }
+    const visitor = { ...system, id: 8, role: 'visitor' as const, body: '实际问题' }
+    const session = { ...baseDetail, mode, messages: [system] }
+    localStorage.setItem('support:token', 'visitor-test-session')
+    vi.mocked(visitorSupport.detail).mockResolvedValue(session)
+    vi.mocked(visitorSupport.send).mockResolvedValue({ ...session, messages: [system, visitor] })
+    const wrapper = mountSupport()
+    try {
+      await wrapper.get('button[aria-haspopup="dialog"]').trigger('click')
+      await flushPromises()
+      expect(wrapper.get('[role="log"]').text()).not.toContain(system.body)
+      await wrapper.get('[data-quick-question="gpt"]').trigger('click')
+      await flushPromises()
+      expect(visitorSupport.send).toHaveBeenCalledWith('visitor-test-session', 'support.quickQuestions.gpt', ...(mode === 'assistant' ? [true, expect.any(AbortSignal)] : [false]))
+      expect(wrapper.find('[data-quick-question]').exists()).toBe(false)
+      expect(wrapper.get('[role="log"]').text()).toContain(visitor.body)
+    } finally { wrapper.unmount() }
+  })
+
+  it('清空仅隐藏当前会话的旧消息，取消不生效，刷新后仍可接收新回复', async () => {
+    const staff = { id: 25, role: 'staff' as const, body: '人工旧回复', created_at: baseDetail.updated_at }
+    const answer = { ...staff, id: 12, role: 'assistant' as const, body: 'AI 答复' }
+    const human = { ...baseDetail, id: 2, mode: 'human' as const, messages: [staff] }
+    localStorage.setItem('support:token', 'staff-session')
+    localStorage.setItem('support:token:ai', 'assistant-session')
+    vi.mocked(visitorSupport.detail).mockImplementation(async token => token === 'staff-session' ? { ...human, messages: [...human.messages] } : { ...baseDetail, messages: [answer] })
+    const wrapper = mountSupport()
+    try {
+      await wrapper.get('button[aria-haspopup="dialog"]').trigger('click')
+      await flushPromises()
+      const click = async (label: string) => wrapper.findAll('button').find(button => button.text() === label)!.trigger('click')
+      await click('support.clearHistory')
+      await click('common.cancel')
+      expect(wrapper.get('[role="log"]').text()).toContain(staff.body)
+      await click('support.clearHistory')
+      await click('support.confirmClearHistory')
+      expect(wrapper.get('[role="log"]').text()).not.toContain(staff.body)
+      expect(wrapper.find('[data-quick-question]').exists()).toBe(true)
+      expect(human.messages).toEqual([staff])
+      expect(visitorSupport.send).not.toHaveBeenCalled()
+      expect(localStorage.getItem('support:token')).toBe('staff-session')
+      await click('support.backToAI')
+      await flushPromises()
+      expect(wrapper.get('[role="log"]').text()).toContain(answer.body)
+      expect(wrapper.find('.support-unread-badge').exists()).toBe(false)
+      await click('support.handoff')
+      await flushPromises()
+    } finally { wrapper.unmount() }
+    const reopened = mountSupport()
+    const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible')
+    try {
+      await reopened.get('button[aria-haspopup="dialog"]').trigger('click')
+      await flushPromises()
+      expect(reopened.find('[data-quick-question]').exists()).toBe(true)
+      const reply = { ...staff, id: 28, body: '人工新回复' }
+      human.messages.push(reply)
+      window.dispatchEvent(new Event('focus'))
+      await flushPromises()
+      expect(reopened.get('[role="log"]').text()).toContain(reply.body)
+      expect(reopened.get('[role="log"]').text()).not.toContain(staff.body)
+    } finally { reopened.unmount(); visibility.mockRestore() }
+  })
+
+  it('停止 AI 请求会中止信号并恢复编辑，迟到的回复不会覆盖会话', async () => {
+    let finish!: (value: SupportDetail) => void
+    vi.mocked(visitorSupport.send).mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+    const wrapper = mountSupport()
+    try {
+      await wrapper.get('button[aria-haspopup="dialog"]').trigger('click')
+      await flushPromises()
+      await wrapper.get('textarea').setValue('需要停止的问题')
+      await wrapper.get('form').trigger('submit')
+      await flushPromises()
+      const signal = vi.mocked(visitorSupport.send).mock.calls[0][3]!
+      expect(signal.aborted).toBe(false)
+      const stop = wrapper.get('[data-support-stop]')
+      expect(stop.text()).toBe('support.stop')
+      await stop.trigger('click')
+      expect(signal.aborted).toBe(true)
+      expect(wrapper.find('[data-support-responding]').exists()).toBe(false)
+      expect(wrapper.get('textarea').attributes('readonly')).toBeUndefined()
+      finish({ ...baseDetail, messages: [{ id: 3, role: 'assistant', body: '迟到的回复', created_at: baseDetail.updated_at }] })
+      await flushPromises()
+      expect(wrapper.get('[role="log"]').text()).not.toContain('迟到的回复')
+    } finally { wrapper.unmount() }
+  })
+
+  it('首次建会话时停止不会保留迟到的凭证或发送问题', async () => {
+    let finish!: (value: { token: string }) => void
+    vi.mocked(visitorSupport.create).mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+    const wrapper = mountSupport()
+    try {
+      await wrapper.get('button[aria-haspopup="dialog"]').trigger('click')
+      await flushPromises()
+      await wrapper.get('textarea').setValue('等待创建会话')
+      await wrapper.get('form').trigger('submit')
+      await wrapper.get('[data-support-stop]').trigger('click')
+      expect(vi.mocked(visitorSupport.create).mock.calls[0][0]?.aborted).toBe(true)
+      finish({ token: 'aborted-session' })
+      await flushPromises()
+      expect(localStorage.getItem('support:token')).toBeNull()
+      expect(visitorSupport.send).not.toHaveBeenCalled()
+      expect(wrapper.get('textarea').element.value).toBe('等待创建会话')
+    } finally { wrapper.unmount() }
+  })
+
+  it.each(['[data-support-ai-note] button', '[data-support-message-handoff]'])('最新 AI 警示和正文内的链接都能直接转人工：%s', async (selector) => {
+    localStorage.setItem('support:token', 'visitor-test-session')
+    vi.mocked(visitorSupport.detail).mockResolvedValue({ ...baseDetail, messages: [
+      { id: 3, role: 'assistant', body: '请查看 /model-factory', created_at: baseDetail.updated_at },
+      { id: 4, role: 'assistant', body: '请查阅模型广场，或点击“转人工”。', created_at: baseDetail.updated_at },
+    ] })
+    vi.mocked(visitorSupport.handoff).mockResolvedValue({ ...baseDetail, mode: 'human' })
+    const wrapper = mountSupport()
+    try {
+      await wrapper.get('button[aria-haspopup="dialog"]').trigger('click')
+      await flushPromises()
+      const log = wrapper.get('[role="log"]')
+      expect(log.text()).not.toContain('/model-factory')
+      expect(log.findAllComponents(RouterLinkStub).map(link => link.props('to'))).toEqual(['/model-factory', '/model-factory'])
+      const notices = log.findAll('[data-support-ai-note]')
+      expect(notices).toHaveLength(1)
+      expect(notices[0].element.parentElement?.textContent).toContain('请查阅')
+      expect(notices[0].findAll('button').map(button => button.text())).toEqual(['请转人工'])
+      expect(log.get('[data-support-message-handoff]').classes()).toContain('support-chat-link')
+      await log.get(selector).trigger('click')
+      await flushPromises()
+      expect(visitorSupport.handoff).toHaveBeenCalledTimes(1)
+      expect(visitorSupport.send).not.toHaveBeenCalled()
+    } finally { wrapper.unmount() }
+  })
+
+  it('用户撤回唯一一条消息后仍能看到为你推荐', async () => {
+    localStorage.setItem('support:token', 'visitor-test-session')
+    vi.mocked(visitorSupport.detail).mockResolvedValue({ ...baseDetail, messages: [
+      { id: 2, role: 'visitor', body: '唯一的消息', created_at: baseDetail.updated_at },
+    ] })
+    const wrapper = mountSupport()
+    try {
+      await wrapper.get('button[aria-haspopup="dialog"]').trigger('click')
+      await flushPromises()
+      const log = wrapper.get('[role="log"]')
+      expect(log.find('[data-quick-question]').exists()).toBe(false)
+      await log.get('[tabindex="0"]').trigger('contextmenu')
+      await log.get('[data-support-message-actions]').findAll('button')[1].trigger('click')
+      expect(log.text()).toContain('support.messageRecalled')
+      expect(log.get('[data-quick-question]').isVisible()).toBe(true)
     } finally { wrapper.unmount() }
   })
 
@@ -97,6 +327,7 @@ describe('游客客服', () => {
       await flushPromises()
       expect(wrapper.get('[data-support-pending]').classes()).toContain('items-end')
       expect(wrapper.get('[data-support-pending]').text()).toContain(sent.body)
+      expect(wrapper.get('[data-support-pending]').text()).not.toContain('support.sendingMessage')
       expect(wrapper.get('[data-support-responding]').text()).toContain('support.thinking')
       finish({ ...baseDetail, messages: [sent, answer] })
       await flushPromises()
@@ -104,6 +335,37 @@ describe('游客客服', () => {
       expect(wrapper.find('[data-support-responding]').exists()).toBe(false)
       expect(wrapper.get('[role="log"]').text().split(sent.body)).toHaveLength(2)
       expect(wrapper.get('[role="log"]').text()).toContain(answer.body)
+    } finally { wrapper.unmount() }
+  })
+
+  it('接待时不显示微信号，AI 里的图片草稿转人工后才发送', async () => {
+    vi.mocked(visitorSupport.status).mockResolvedValue({ ai_enabled: true, human_open: true })
+    const human = { ...baseDetail, mode: 'human' as const }
+    vi.mocked(visitorSupport.handoff).mockResolvedValue(human)
+    vi.mocked(visitorSupport.sendImage).mockResolvedValue(human)
+    const wrapper = mountSupport()
+    try {
+      await wrapper.get('button[aria-haspopup="dialog"]').trigger('click')
+      await flushPromises()
+      expect(wrapper.text()).not.toContain('auth.wechatGroupContactId')
+      const file = new File(['fixture'], 'capture.png', { type: 'image/png' })
+      const event = new Event('paste', { bubbles: true, cancelable: true })
+      Object.defineProperty(event, 'clipboardData', { value: { items: [], files: [file], getData: () => '' } })
+      wrapper.get('textarea').element.dispatchEvent(event)
+      await wrapper.get('textarea').setValue('排查截图')
+      expect(wrapper.get('[aria-label="support.removeImage"]').exists()).toBe(true)
+      await wrapper.get('form').trigger('submit')
+      expect(visitorSupport.send).not.toHaveBeenCalled()
+      expect(visitorSupport.sendImage).not.toHaveBeenCalled()
+      expect(wrapper.text()).toContain('support.imageHandoffMessage')
+      expect(visitorSupport.handoff).not.toHaveBeenCalled()
+      await wrapper.findAll('button').filter(button => button.text() === 'support.handoff').at(-1)!.trigger('click')
+      await flushPromises()
+      expect(wrapper.get('textarea').element.value).toBe('排查截图')
+      expect(visitorSupport.sendImage).not.toHaveBeenCalled()
+      await wrapper.get('form').trigger('submit')
+      await flushPromises()
+      expect(visitorSupport.sendImage).toHaveBeenCalledWith('visitor-test-session', file, '排查截图')
     } finally { wrapper.unmount() }
   })
 
@@ -252,7 +514,7 @@ describe('游客客服', () => {
       await flushPromises()
       expect(visitorSupport.create).toHaveBeenCalledTimes(1)
       expect(visitorSupport.send).toHaveBeenCalledTimes(1)
-      expect(visitorSupport.send).toHaveBeenCalledWith('visitor-test-session', '如何接入？', true)
+      expect(visitorSupport.send).toHaveBeenCalledWith('visitor-test-session', '如何接入？', true, expect.any(AbortSignal))
       expect(input.element.value).toBe('')
     } finally { wrapper.unmount() }
   })
@@ -308,7 +570,7 @@ describe('游客客服', () => {
       await wrapper.get('textarea').setValue('普通咨询')
       await wrapper.get('form').trigger('submit')
       await flushPromises()
-      expect(visitorSupport.send).toHaveBeenCalledWith('visitor-test-session', '普通咨询', true)
+      expect(visitorSupport.send).toHaveBeenCalledWith('visitor-test-session', '普通咨询', true, expect.any(AbortSignal))
       await choose('support.handoff')
       expect(localStorage.getItem('support:token')).toBe('human-session')
       expect(visitorSupport.handoff).not.toHaveBeenCalled()
@@ -326,9 +588,9 @@ describe('游客客服', () => {
       await wrapper.get('textarea').setValue('继续咨询')
       await wrapper.get('form').trigger('submit')
       await flushPromises()
-      expect(visitorSupport.send).toHaveBeenNthCalledWith(1, 'old-credential', '继续咨询', true)
+      expect(visitorSupport.send).toHaveBeenNthCalledWith(1, 'old-credential', '继续咨询', true, expect.any(AbortSignal))
       expect(visitorSupport.create).toHaveBeenCalledTimes(1)
-      expect(visitorSupport.send).toHaveBeenNthCalledWith(2, 'visitor-test-session', '继续咨询', true)
+      expect(visitorSupport.send).toHaveBeenNthCalledWith(2, 'visitor-test-session', '继续咨询', true, expect.any(AbortSignal))
       expect(wrapper.get('textarea').element.value).toBe('')
     } finally { wrapper.unmount() }
   })

@@ -1485,20 +1485,27 @@ func TestGatewayService_AnthropicAPIKeyPassthrough_StreamingDataIntervalTimeout(
 	}
 
 	pr, pw := io.Pipe()
+	t.Cleanup(func() { _ = pw.Close(); _ = pr.Close() })
+	body := &firstOutputCloseTrackingBody{ReadCloser: pr, closed: make(chan struct{})}
 	resp := &http.Response{
 		StatusCode: http.StatusOK,
 		Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
-		Body:       pr,
+		Body:       body,
 	}
 
 	result, err := svc.handleStreamingResponseAnthropicAPIKeyPassthrough(context.Background(), resp, c, &Account{ID: 5}, time.Now(), "claude-3-7-sonnet-20250219")
-	_ = pw.Close()
-	_ = pr.Close()
-
-	require.Error(t, err)
-	require.Contains(t, err.Error(), "stream data interval timeout")
-	require.NotNil(t, result)
-	require.False(t, result.clientDisconnect)
+	var failover *UpstreamFailoverError
+	require.ErrorAs(t, err, &failover)
+	require.Equal(t, http.StatusGatewayTimeout, failover.StatusCode)
+	require.True(t, failover.ShouldRetryNextAccount())
+	require.False(t, failover.RetryableOnSameAccount)
+	require.Nil(t, result)
+	require.False(t, c.Writer.Written(), "首字前超时不能向客户端写入错误终态")
+	select {
+	case <-body.closed:
+	default:
+		t.Fatal("切号前必须关闭旧的上游流")
+	}
 }
 
 func TestGatewayService_AnthropicAPIKeyPassthrough_StreamingSendsKeepaliveDuringIdle(t *testing.T) {

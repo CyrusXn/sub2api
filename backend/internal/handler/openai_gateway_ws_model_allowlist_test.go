@@ -24,6 +24,7 @@ func TestOpenAIResponsesWebSocket_FirstFrameModelNotAllowedCloses_Passthrough(t 
 		group:                   wsAllowlistGroup(true, "gpt-5.4"),
 		ingressMode:             service.OpenAIWSIngressModePassthrough,
 		firstFrameCloseExpected: true,
+		closeReason:             "Model is not available for this group",
 	})
 }
 
@@ -34,6 +35,7 @@ func TestOpenAIResponsesWebSocket_FirstFrameModelNotAllowedCloses_NativeIngress(
 		group:                   wsAllowlistGroup(true, "gpt-5.4"),
 		ingressMode:             service.OpenAIWSIngressModeDedicated,
 		firstFrameCloseExpected: true,
+		closeReason:             "Model is not available for this group",
 	})
 }
 
@@ -56,6 +58,7 @@ func TestOpenAIResponsesWebSocket_SubsequentTurnModelNotAllowedCloses_Passthroug
 		group:                   wsAllowlistGroup(true, "gpt-5.4"),
 		ingressMode:             service.OpenAIWSIngressModePassthrough,
 		secondTurnCloseExpected: true,
+		closeReason:             "Model is not available for this group",
 	})
 }
 
@@ -67,6 +70,7 @@ func TestOpenAIResponsesWebSocket_SubsequentTurnModelNotAllowedCloses_NativeIngr
 		group:                   wsAllowlistGroup(true, "gpt-5.4"),
 		ingressMode:             service.OpenAIWSIngressModeDedicated,
 		secondTurnCloseExpected: true,
+		closeReason:             "Model is not available for this group",
 	})
 }
 

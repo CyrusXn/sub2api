@@ -41,6 +41,7 @@ export const useAnnouncementStore = defineStore('announcements', () => {
         Date.parse(b.created_at) - Date.parse(a.created_at) || b.id - a.id
       )
       enqueueNewPopups()
+      return true
     } catch (err: any) {
       if (generation !== fetchGeneration) return
       // Revert throttle timestamp on failure so retry is allowed

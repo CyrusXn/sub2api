@@ -946,6 +946,7 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 		sessionHash = ensureOpenAIPoolModeSessionHash(sessionHash, account)
 		reqLog.Debug("openai.account_selected", zap.Int64("account_id", account.ID), zap.String("account_name", account.Name))
 		setOpsSelectedAccount(c, account.ID, account.Platform)
+		service.SetUpstreamModelCooldownAttempt(c, apiKey.GroupID, account.ID, forwardModel)
 
 		// composite 账号池请求的组 effort 策略在账号选定后按账号平台补齐；
 		// 放在槽位获取前，deny/over-limit 可直接终止而不占槽。canonical
@@ -1708,6 +1709,7 @@ func (h *OpenAIGatewayHandler) Messages(c *gin.Context) {
 		reqLog.Debug("openai_messages.account_selected", zap.Int64("account_id", account.ID), zap.String("account_name", account.Name))
 		_ = scheduleDecision
 		setOpsSelectedAccount(c, account.ID, account.Platform)
+		service.SetUpstreamModelCooldownAttempt(c, apiKey.GroupID, account.ID, currentRoutingModel)
 
 		// composite 账号池 per-attempt 平台策略：对实际选中平台补做 user×platform
 		// 配额预检与渠道映射/限制（准入 CheckBillingEligibility 时池没有 resolved
@@ -3182,7 +3184,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 	if blocked := blockedModelAllowlistCandidate(apiKey.Group, firstModelCandidates); blocked != "" {
 		service.MarkOpsClientBusinessLimited(c, service.OpsClientBusinessLimitedReasonLocalModelConfiguration)
 		middleware2.MarkIngressRejected(c, middleware2.IngressRejectModelNotAllowed)
-		closeOpenAIClientWS(wsConn, coderws.StatusPolicyViolation, fmt.Sprintf("Model %q is not available for this group", blocked))
+		closeOpenAIClientWS(wsConn, coderws.StatusPolicyViolation, "Model is not available for this group")
 		return
 	}
 	// 帧内重复字段（model、service_tier、reasoning.effort 等，含大小写变体与
@@ -3755,7 +3757,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 				if blocked := blockedModelAllowlistCandidate(apiKey.Group, candidates); blocked != "" {
 					service.MarkOpsClientBusinessLimited(c, service.OpsClientBusinessLimitedReasonLocalModelConfiguration)
 					middleware2.MarkIngressRejected(c, middleware2.IngressRejectModelNotAllowed)
-					return service.NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, fmt.Sprintf("Model %q is not available for this group", blocked), nil)
+					return service.NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, "Model is not available for this group", nil)
 				}
 				// 后续 turn 同首帧：帧内有重复字段即关闭连接，避免计费/策略读到的
 				// 值与上游实际绑定的值分叉。
@@ -4864,7 +4866,7 @@ func closeOpenAIClientWS(conn *coderws.Conn, status coderws.StatusCode, reason s
 	if conn == nil {
 		return
 	}
-	reason = strings.TrimSpace(reason)
+	reason = service.SanitizeGatewayErrorMessage(strings.TrimSpace(reason))
 	if len(reason) > 120 {
 		reason = reason[:120]
 	}

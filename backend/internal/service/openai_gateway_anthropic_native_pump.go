@@ -56,6 +56,19 @@ func newAnthropicNativeLinePump(scanner *bufio.Scanner, interval time.Duration, 
 	if len(configs) > 0 {
 		cfg = configs[0]
 	}
+	return newSSELinePump(func() (string, error) {
+		if scanner.Scan() {
+			return scanner.Text(), nil
+		}
+		if err := scanner.Err(); err != nil {
+			return "", err
+		}
+		return "", io.EOF
+	}, interval, cfg)
+}
+
+// 行读取方式可以不同，但超时、排队上限和到期优先消费已读数据的语义相同。
+func newSSELinePump(readLine func() (string, error), interval time.Duration, cfg *config.Config) *anthropicNativeLinePump {
 	p := &anthropicNativeLinePump{
 		events:      make(chan anthropicNativeLineEvent, 16),
 		done:        make(chan struct{}),
@@ -67,21 +80,22 @@ func newAnthropicNativeLinePump(scanner *bufio.Scanner, interval time.Duration, 
 	}
 	go func() {
 		defer close(p.events)
-		for scanner.Scan() {
-			if !p.queueBudget.acquire(len(scanner.Bytes()), p.done) {
+		for {
+			line, err := readLine()
+			if line == "" && err == io.EOF {
+				return
+			}
+			if !p.queueBudget.acquire(len(line), p.done) {
 				return
 			}
 			select {
-			case p.events <- anthropicNativeLineEvent{line: scanner.Text()}:
+			case p.events <- anthropicNativeLineEvent{line: line, err: err}:
 			case <-p.done:
-				p.queueBudget.release(len(scanner.Bytes()))
+				p.queueBudget.release(len(line))
 				return
 			}
-		}
-		if err := scanner.Err(); err != nil {
-			select {
-			case p.events <- anthropicNativeLineEvent{err: err}:
-			case <-p.done:
+			if err != nil {
+				return
 			}
 		}
 	}()

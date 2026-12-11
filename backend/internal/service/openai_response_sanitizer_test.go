@@ -62,7 +62,8 @@ func TestSanitizeOpenAIErrorBodyDoesNotExposeUpstreamModel(t *testing.T) {
 
 	require.Equal(t, "invalid_request_error", gjson.GetBytes(got, "error.type").String())
 	require.Equal(t, "model_not_found", gjson.GetBytes(got, "error.code").String())
-	require.NotContains(t, string(got), "gpt-5.5-2026-04-23")
+	require.Equal(t, "model is unavailable", gjson.GetBytes(got, "error.message").String())
+	require.NotContains(t, string(got), "gpt-5.5")
 	require.NotContains(t, string(got), "upstream")
 }
 

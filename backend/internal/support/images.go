@@ -42,7 +42,7 @@ func sanitizeImage(r io.Reader) ([]byte, error) {
 }
 
 func (s sqlStore) image(ctx context.Context, key lookup, id int64) ([]byte, error) {
-	where, arg := "c.credential_hash=$1", any(key.hash)
+	where, arg := "c.credential_hash=$1 AND NOT (m.recalled AND m.role='staff')", any(key.hash)
 	if key.id > 0 {
 		where, arg = "c.id=$1", key.id
 	}

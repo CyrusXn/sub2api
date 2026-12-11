@@ -20,7 +20,7 @@ import (
 )
 
 func TestOpenAIUpstreamBalanceStopsAccountAndAllowsFailover(t *testing.T) {
-	for _, status := range []int{400, 402, 403, 429, 502} {
+	for _, status := range []int{400, 402, 403, 404, 429, 502} {
 		t.Run(fmt.Sprint(status), func(t *testing.T) {
 			repo := &errorPolicyRepoStub{}
 			rl := NewRateLimitService(repo, nil, &config.Config{}, nil, nil)
@@ -44,6 +44,43 @@ func TestOpenAIUpstreamBalanceStopsAccountAndAllowsFailover(t *testing.T) {
 	}
 }
 
+func TestOpenAIEndpoint404DoesNotChangeScheduling(t *testing.T) {
+	for _, path := range []string{"native", "compat", "passthrough"} {
+		t.Run(path, func(t *testing.T) {
+			for _, codes := range [][]any{{float64(404)}, {float64(503)}} {
+				c, rec := newOpenAIUpstreamErrorTestContext(t)
+				repo := &errorPolicyRepoStub{}
+				cfg := &config.Config{}
+				svc := &OpenAIGatewayService{cfg: cfg, accountRepo: repo, rateLimitService: NewRateLimitService(repo, nil, cfg, nil, nil)}
+				account := newOpenAIUpstreamErrorTestAccount()
+				account.Type = AccountTypeAPIKey
+				account.Credentials = map[string]any{"custom_error_codes_enabled": true, "custom_error_codes": codes}
+				body := `{"error":{"type":"upstream_error","message":"Unknown request URL"}}`
+				resp := newOpenAIUpstreamErrorResponse(http.StatusNotFound, body)
+				require.False(t, svc.shouldFailoverOpenAIUpstreamResponse(account, resp.StatusCode, "Unknown request URL", []byte(body)))
+				require.False(t, shouldFailoverOpenAIPassthroughResponse(account, resp.StatusCode, []byte(body)))
+				var err error
+				switch path {
+				case "compat":
+					_, err = svc.handleCompatErrorResponse(resp, c, account, func(c *gin.Context, status int, errType, message string) {
+						c.JSON(status, gin.H{"error": gin.H{"type": errType, "message": message}})
+					})
+				case "passthrough":
+					err = svc.handleErrorResponsePassthrough(c.Request.Context(), resp, c, account, nil, []byte(body))
+				default:
+					_, err = svc.handleErrorResponse(c.Request.Context(), resp, c, account, nil)
+				}
+				require.Error(t, err)
+				require.NotErrorAs(t, err, new(*UpstreamFailoverError))
+				require.Equal(t, http.StatusBadGateway, rec.Code, "上游端点404不能伪装成本组无此模型")
+				require.NotContains(t, rec.Body.String(), "Unknown request URL")
+				require.Zero(t, repo.setErrCalls)
+				require.Zero(t, repo.tempCalls)
+			}
+		})
+	}
+}
+
 func TestOpenAIModelUnsupported404NeverDisablesWholeAccount(t *testing.T) {
 	repo := &modelNotFoundAccountRepoStub{}
 	rl := NewRateLimitService(repo, nil, &config.Config{}, nil, nil)
@@ -54,11 +91,10 @@ func TestOpenAIModelUnsupported404NeverDisablesWholeAccount(t *testing.T) {
 		"error_code": float64(404), "keywords": []any{"not supported"}, "duration_minutes": float64(10), "scope": "account",
 	}}
 	body := []byte(`{"error":{"message":"Model 'gpt-6-luna' is not supported"}}`)
-	require.True(t, svc.shouldFailoverOpenAIUpstreamResponse(account, 404, "", body))
-	require.True(t, svc.handleOpenAIAccountUpstreamError(context.Background(), account, 404, nil, body, "gpt-6-luna"))
+	require.False(t, svc.shouldFailoverOpenAIUpstreamResponse(account, 404, "", body))
+	require.False(t, svc.handleOpenAIAccountUpstreamError(context.Background(), account, 404, nil, body, "gpt-6-luna"))
 	require.Zero(t, repo.tempCalls)
-	require.Len(t, repo.modelRateLimitCalls, 1)
-	require.Equal(t, "gpt-6-luna", repo.modelRateLimitCalls[0].scope)
+	require.Empty(t, repo.modelRateLimitCalls)
 	require.False(t, svc.isOpenAIAccountRuntimeBlocked(account))
 	require.True(t, account.IsSchedulableForModelWithContext(context.Background(), "gpt-6-sol"))
 }
@@ -91,7 +127,8 @@ func TestOpenAIStreamBalanceAndModelErrorRouting(t *testing.T) {
 	}
 	payload := []byte(`{"type":"response.failed","response":{"error":{"code":"model_not_found","message":"Model gpt-6-luna is not supported"}}}`)
 	require.Equal(t, 404, openAIStreamFailureStatus(payload, "Model gpt-6-luna is not supported"))
-	require.True(t, openAIStreamFailedEventShouldFailover(payload, "Model gpt-6-luna is not supported"))
+	require.False(t, openAIStreamFailedEventShouldFailover(payload, "Model gpt-6-luna is not supported"))
+	require.False(t, openAIStreamErrorEventShouldFailover(payload, "Model gpt-6-luna is not supported"))
 }
 
 func TestOpenAIStreamExplicitRequestErrorsDoNotSwitchAccounts(t *testing.T) {
@@ -147,7 +184,7 @@ func TestOpenAIStream503KeepsExplicitRequestErrorNonRetryable(t *testing.T) {
 	require.False(t, openAIStreamErrorEventShouldFailover(payload, "invalid prompt"))
 }
 
-func TestOpenAIStreamModel404CoolsOnlyRequestedModel(t *testing.T) {
+func TestOpenAIStreamModel404DoesNotSwitchOrCoolAccount(t *testing.T) {
 	for _, transport := range []string{"sse", "ws"} {
 		t.Run(transport, func(t *testing.T) {
 			repo := &modelNotFoundAccountRepoStub{}
@@ -157,14 +194,13 @@ func TestOpenAIStreamModel404CoolsOnlyRequestedModel(t *testing.T) {
 			account := openAIModelNotFoundTempAccount()
 			payload := []byte(`{"type":"response.failed","response":{"error":{"code":"model_not_found","message":"Model gpt-6-luna is not supported"}}}`)
 			if transport == "ws" {
-				require.True(t, svc.handleOpenAIWSFailureAccountSideEffects(context.Background(), account, "gpt-6-luna", nil, payload))
+				require.False(t, svc.handleOpenAIWSFailureAccountSideEffects(context.Background(), account, "gpt-6-luna", nil, payload))
 			} else {
 				err := svc.newOpenAIStreamFailoverErrorWithModel(nil, account, false, "", payload, "Model gpt-6-luna is not supported", "gpt-6-luna")
 				require.Equal(t, 404, err.StatusCode)
 				require.True(t, isUpstreamModelNotFoundError(err.StatusCode, err.ResponseBody))
 			}
-			require.Len(t, repo.modelRateLimitCalls, 1)
-			require.Equal(t, "gpt-6-luna", repo.modelRateLimitCalls[0].scope)
+			require.Empty(t, repo.modelRateLimitCalls)
 			require.Zero(t, repo.tempCalls)
 			require.False(t, svc.isOpenAIAccountRuntimeBlocked(account))
 			require.True(t, account.IsSchedulableForModelWithContext(context.Background(), "gpt-6-sol"))
@@ -715,8 +751,8 @@ func TestOpenAIWSIngressHandshakeErrorsReturnRoutingDecision(t *testing.T) {
 				require.Error(t, err)
 				require.Equal(t, 1, dialer.calls, "明确握手错误不能重试当前账号")
 				var failover *UpstreamFailoverError
-				if strings.HasPrefix(kind, "request_") {
-					require.False(t, errors.As(err, &failover), "请求类型优先于 429/502 包装状态")
+				if strings.HasPrefix(kind, "request_") || kind == "model" {
+					require.False(t, errors.As(err, &failover), "请求错误和普通模型缺失都不切换账号")
 					require.Zero(t, repo.setErrCalls)
 					require.Empty(t, repo.modelRateLimitCalls)
 				} else {

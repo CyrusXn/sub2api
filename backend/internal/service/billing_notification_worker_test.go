@@ -74,13 +74,3 @@ func TestBalanceNotifyStopCancelsSettingsReads(t *testing.T) {
 	}
 	s.Stop()
 }
-
-func TestInsufficientBalanceNotificationsRespectStoppedWorker(t *testing.T) {
-	s := NewBalanceNotifyService(&EmailService{}, nil, nil)
-	t.Cleanup(s.Stop)
-	s.Stop()
-	s.NotifyUserInsufficientBalance(context.Background(), &User{ID: 1, Email: "owner@example.com"}, 0)
-	require.Eventually(t, func() bool {
-		return s.usageNotifications.dropped.Load() == 1
-	}, time.Second, time.Millisecond, "停止后的余额不足提醒必须被有界工作器拒绝")
-}

@@ -210,6 +210,8 @@ func (s *GatewayService) ForwardAsResponses(
 				UpstreamStatusCode: resp.StatusCode,
 				UpstreamRequestID:  resp.Header.Get("x-request-id"),
 				Kind:               "failover",
+				Stage:              string(GatewayFailureStageInference),
+				Scope:              upstreamInferenceErrorScope(resp.StatusCode, upstreamMsg, respBody),
 				Message:            upstreamMsg,
 			})
 			return nil, &UpstreamFailoverError{
@@ -802,7 +804,7 @@ func (s *GatewayService) handleResponsesStreamingResponse(
 				}
 			}
 			return finishAnthropicCompatStreamFailure(c, writerSizeBeforeStream, failure, resultWithUsage(), func() {
-				writeAnthropicCompatResponsesStreamFailure(c, state, clientToolRestorer, failure)
+				writeAnthropicCompatResponsesStreamFailure(c, state, clientToolRestorer, failure, http.StatusBadGateway)
 			})
 		}
 		if stream.clientDisconnected {

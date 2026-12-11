@@ -14,13 +14,13 @@ import (
 func TestProvideBalanceNotifyServiceDisablesDeliveryOnAPIOnly(t *testing.T) {
 	apiOnly := ProvideBalanceNotifyService(nil, nil, nil, nil, nil, nil, nil, nil, nil, &config.Config{
 		DeploymentRole: config.DeploymentRoleAPIOnly,
-	})
+	}, nil)
 	require.NotNil(t, apiOnly)
 	require.False(t, apiOnly.deliveryEnabled)
 
 	primary := ProvideBalanceNotifyService(nil, nil, nil, nil, nil, nil, nil, nil, nil, &config.Config{
 		DeploymentRole: config.DeploymentRolePrimary,
-	})
+	}, nil)
 	require.NotNil(t, primary)
 	require.True(t, primary.deliveryEnabled)
 }
@@ -87,26 +87,22 @@ func TestOpsAlertEvaluatorRequeuesPayloadWhenConsumerStopsBeforeDispatch(t *test
 	require.Equal(t, []string{payload}, rdb.LRange(ctx, opsAccountRequestAlertRelayKey, 0, -1).Val())
 }
 
-func TestProvideBalanceNotifyServiceRelaysAPIOnlyNotifications(t *testing.T) {
-	mr := miniredis.RunT(t)
-	rdb := redis.NewClient(&redis.Options{Addr: mr.Addr()})
-	t.Cleanup(func() { _ = rdb.Close() })
-
-	svc := ProvideBalanceNotifyService(nil, nil, nil, nil, nil, nil, nil, nil, rdb, &config.Config{
+func TestProvideBalanceNotifyServicePersistsEveryAPIOnlyRejection(t *testing.T) {
+	repo := &alertEmailOutboxRepositoryStub{}
+	outbox := NewAlertEmailOutboxService(repo, nil, AlertEmailOutboxOptions{})
+	svc := ProvideBalanceNotifyService(nil, nil, nil, nil, nil, nil, nil, nil, nil, &config.Config{
 		DeploymentRole: config.DeploymentRoleAPIOnly,
-	})
-	require.NotNil(t, svc)
+	}, outbox)
 	t.Cleanup(svc.Stop)
-
-	svc.NotifyUserInsufficientBalance(context.Background(), &User{
-		ID:       211,
-		Username: "relay-user",
-		Email:    "relay@example.com",
-	}, 0.25)
-
-	require.Eventually(t, func() bool {
-		return rdb.LLen(context.Background(), balanceNotifyRelayKey).Val() == 1
-	}, time.Second, 10*time.Millisecond)
+	user := &User{ID: 211, Username: "relay-user", Email: "relay@example.com"}
+	svc.NotifyUserInsufficientBalance(context.Background(), user, 0.25)
+	require.Len(t, repo.enqueued, 1)
+	svc.NotifyUserInsufficientBalance(context.Background(), user, 0.25)
+	require.Len(t, repo.enqueued, 2)
+	first, second := repo.enqueued[0], repo.enqueued[1]
+	require.NotEmpty(t, first.SourceKey)
+	require.NotEmpty(t, second.SourceKey)
+	require.NotEqual(t, first.SourceKey, second.SourceKey)
 }
 
 func TestBalanceNotifyRelayPrimaryAcknowledgesBusinessNoop(t *testing.T) {
@@ -117,7 +113,7 @@ func TestBalanceNotifyRelayPrimaryAcknowledgesBusinessNoop(t *testing.T) {
 
 	producer := ProvideBalanceNotifyService(nil, nil, nil, nil, nil, nil, nil, nil, rdb, &config.Config{
 		DeploymentRole: config.DeploymentRoleAPIOnly,
-	})
+	}, nil)
 	producer.CheckBalanceAfterDeduction(ctx, &User{
 		ID: 211, Email: "relay@example.com", BalanceNotifyEnabled: false,
 	}, 1, 1)
@@ -128,7 +124,7 @@ func TestBalanceNotifyRelayPrimaryAcknowledgesBusinessNoop(t *testing.T) {
 
 	consumer := ProvideBalanceNotifyService(nil, nil, nil, nil, nil, nil, nil, nil, rdb, &config.Config{
 		DeploymentRole: config.DeploymentRolePrimary,
-	})
+	}, nil)
 	t.Cleanup(consumer.Stop)
 
 	require.Eventually(t, func() bool {
@@ -137,7 +133,7 @@ func TestBalanceNotifyRelayPrimaryAcknowledgesBusinessNoop(t *testing.T) {
 	}, 2*time.Second, 10*time.Millisecond)
 }
 
-func TestBalanceNotifyRelayPrimaryRequeuesDeliveryFailure(t *testing.T) {
+func TestBalanceNotifyRelayPrimaryDoesNotResendLegacyRejections(t *testing.T) {
 	mr := miniredis.RunT(t)
 	rdb := redis.NewClient(&redis.Options{Addr: mr.Addr()})
 	t.Cleanup(func() { _ = rdb.Close() })
@@ -146,15 +142,18 @@ func TestBalanceNotifyRelayPrimaryRequeuesDeliveryFailure(t *testing.T) {
 	payload := `{"id":"test","type":"insufficient_balance","user":{"id":211,"email":"relay@example.com"},"current_balance":0.25}`
 	require.NoError(t, rdb.RPush(ctx, balanceNotifyRelayKey, payload).Err())
 
+	repo := &alertEmailOutboxRepositoryStub{}
+	outbox := NewAlertEmailOutboxService(repo, nil, AlertEmailOutboxOptions{})
 	consumer := ProvideBalanceNotifyService(nil, nil, nil, nil, nil, nil, nil, nil, rdb, &config.Config{
 		DeploymentRole: config.DeploymentRolePrimary,
-	})
+	}, outbox)
 	t.Cleanup(consumer.Stop)
 
 	require.Eventually(t, func() bool {
 		return rdb.LLen(ctx, balanceNotifyRelayProcessingKey).Val() == 0 &&
-			rdb.LLen(ctx, balanceNotifyRelayKey).Val() == 1
+			rdb.LLen(ctx, balanceNotifyRelayKey).Val() == 0
 	}, 2*time.Second, 10*time.Millisecond)
+	require.Empty(t, repo.enqueued)
 }
 
 func TestProvideUserPlatformQuotaUsageFlusherDoesNotStartOnAPIOnly(t *testing.T) {

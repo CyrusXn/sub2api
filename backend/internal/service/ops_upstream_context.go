@@ -533,6 +533,8 @@ type OpsUpstreamErrorEvent struct {
 	// the final client-visible failure; recovered attempts remain provider-health
 	// telemetry and do not count as failed requests.
 	SkipMonitoring bool `json:"-"`
+	// 流内兼容映射状态不等于上游实际 HTTP 状态。
+	inferredStatus bool
 }
 
 const (
@@ -543,9 +545,9 @@ const (
 	opsProxyNameUnnamed = "proxy"
 )
 
-func appendOpsUpstreamError(c *gin.Context, ev OpsUpstreamErrorEvent) {
+func appendOpsUpstreamError(c *gin.Context, ev OpsUpstreamErrorEvent) bool {
 	if c == nil {
-		return
+		return false
 	}
 	if ev.AtUnixMs <= 0 {
 		ev.AtUnixMs = time.Now().UnixMilli()
@@ -580,6 +582,7 @@ func appendOpsUpstreamError(c *gin.Context, ev OpsUpstreamErrorEvent) {
 	c.Set(OpsUpstreamErrorsKey, existing)
 
 	checkSkipMonitoringForUpstreamEvent(c, &evCopy)
+	return recordUpstreamModelFault(c, evCopy)
 }
 
 // opsUpstreamProxyAttribution derives both attribution fields from one

@@ -138,7 +138,10 @@ func (s *OpenAIGatewayService) ProxyGrokRealtime(ctx context.Context, c *gin.Con
 	return s.ProxyGrokRealtimeConn(ctx, c, client, upstream)
 }
 
-type GrokRealtimeUpstream struct{ conn openAIWSClientConn }
+type GrokRealtimeUpstream struct {
+	conn  openAIWSClientConn
+	model string
+}
 
 // GrokRealtimeDialError preserves an HTTP status returned before WebSocket
 // upgrade so handlers can apply the normal Grok account policy.
@@ -171,7 +174,8 @@ func (s *OpenAIGatewayService) OpenGrokRealtime(ctx context.Context, account *Ac
 	}
 	u.Scheme = "wss"
 	q := u.Query()
-	q.Set("model", firstNonEmpty(model, "grok-voice-latest"))
+	model = firstNonEmpty(model, "grok-voice-latest")
+	q.Set("model", model)
 	u.RawQuery = q.Encode()
 	headers := http.Header{"Authorization": []string{"Bearer " + token}}
 	if account.IsGrokOAuth() && isGrokCLIProxyTarget(u.String()) {
@@ -186,7 +190,7 @@ func (s *OpenAIGatewayService) OpenGrokRealtime(ctx context.Context, account *Ac
 	if err != nil {
 		return nil, &GrokRealtimeDialError{StatusCode: status, Err: err}
 	}
-	return &GrokRealtimeUpstream{conn: conn}, nil
+	return &GrokRealtimeUpstream{conn: conn, model: model}, nil
 }
 
 // HandleGrokRealtimeUpstreamError applies the shared Grok account policy to a
@@ -220,7 +224,8 @@ func (s *OpenAIGatewayService) ProxyGrokRealtimeConn(ctx context.Context, c *gin
 			if grokRealtimeEventHasAudio(msg) {
 				audioObserved.Store(true)
 			}
-			if writeErr := client.Write(ctx, coderws.MessageText, msg); writeErr != nil {
+			clientMsg := SanitizeGatewayErrorJSON(msg, false, upstream.model)
+			if writeErr := client.Write(ctx, coderws.MessageText, clientMsg); writeErr != nil {
 				errCh <- writeErr
 				return
 			}

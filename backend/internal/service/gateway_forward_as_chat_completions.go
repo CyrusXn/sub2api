@@ -204,6 +204,8 @@ func (s *GatewayService) ForwardAsChatCompletions(
 				UpstreamRequestID:  resp.Header.Get("x-request-id"),
 				UpstreamURL:        safeUpstreamURL(upstreamReq.URL.String()),
 				Kind:               "failover",
+				Stage:              string(GatewayFailureStageInference),
+				Scope:              upstreamInferenceErrorScope(resp.StatusCode, upstreamMsg, respBody),
 				Message:            upstreamMsg,
 			})
 			return nil, &UpstreamFailoverError{

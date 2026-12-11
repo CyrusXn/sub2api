@@ -550,6 +550,9 @@ func (s *OpenAIGatewayService) ProxyLiveSideband(
 				errCh <- liveSidebandReadError(readErr)
 				return
 			}
+			if messageType == coderws.MessageText {
+				payload = SanitizeGatewayErrorJSON(payload, false, record.Model)
+			}
 			if writeErr := downstream.Write(proxyCtx, messageType, payload); writeErr != nil {
 				errCh <- writeErr
 				return

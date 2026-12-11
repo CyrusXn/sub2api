@@ -3,14 +3,11 @@ package service
 import (
 	"encoding/json"
 	"net/http"
-	"regexp"
 	"strings"
 
 	"github.com/Wei-Shaw/sub2api/internal/util/responseheaders"
 	"github.com/tidwall/gjson"
 )
-
-var openAIErrorModelPattern = regexp.MustCompile(`(?i)\b(?:gpt|o[1-9]|claude|gemini|grok|deepseek|qwen|kimi|glm|ernie|llama|mistral)[a-z0-9._:-]*\b`)
 
 var openAISensitiveJSONKeys = map[string]struct{}{
 	"provider":               {},
@@ -52,23 +49,24 @@ func sanitizeOpenAIResponseJSON(body []byte, requestedModel, upstreamModel strin
 	if len(body) == 0 || !gjson.ValidBytes(body) {
 		return body
 	}
+	clientBody := SanitizeGatewayErrorJSON(body, false, requestedModel, upstreamModel)
 	if strings.TrimSpace(requestedModel) == "" {
 		requestedModel = "unknown"
 	}
 
 	var payload any
-	if err := json.Unmarshal(body, &payload); err != nil {
-		return body
+	if err := json.Unmarshal(clientBody, &payload); err != nil {
+		return clientBody
 	}
 	if !sanitizeOpenAIJSONValue(payload, requestedModel, upstreamModel, nil) {
 		// 没有需要净化的字段时保留原始字节，避免破坏透传 JSON 的键顺序和格式。
-		return body
+		return clientBody
 	}
 	updated, err := json.Marshal(payload)
 	if err != nil {
-		return body
+		return clientBody
 	}
-	return updated
+	return SanitizeGatewayErrorJSON(updated, false, requestedModel, upstreamModel)
 }
 
 func sanitizeOpenAIJSONValue(value any, requestedModel, upstreamModel string, path []string) bool {
@@ -111,16 +109,6 @@ func sanitizeOpenAIJSONValue(value any, requestedModel, upstreamModel string, pa
 				if message, ok := child.(string); ok {
 					sanitized := sanitizeOpenAIErrorMessage(message, requestedModel, upstreamModel)
 					if sanitized != message {
-						current[key] = sanitized
-						changed = true
-					}
-				}
-				continue
-			}
-			if (lowerKey == "code" || lowerKey == "param") && openAIJSONPathContains(path, "error") {
-				if text, ok := child.(string); ok {
-					sanitized := sanitizeOpenAIErrorMessage(text, requestedModel, upstreamModel)
-					if sanitized != text {
 						current[key] = sanitized
 						changed = true
 					}
@@ -227,12 +215,7 @@ func sanitizeOpenAIErrorMessage(message, requestedModel, upstreamModel string) s
 	if message == "" {
 		return "Upstream request failed"
 	}
-	for _, model := range []string{strings.TrimSpace(upstreamModel), strings.TrimSpace(requestedModel)} {
-		if model != "" {
-			message = strings.ReplaceAll(message, model, requestedModel)
-		}
-	}
-	return openAIErrorModelPattern.ReplaceAllString(message, requestedModel)
+	return SanitizeGatewayErrorMessage(message, requestedModel, upstreamModel)
 }
 
 // SanitizeOpenAIErrorMessage 为跨 handler 的 OpenAI failover 错误出口提供统一净化入口。
@@ -266,11 +249,7 @@ func sanitizeOpenAIErrorBody(body []byte, requestedModel, upstreamModel string) 
 	clean := make(map[string]any, 4)
 	for _, key := range []string{"type", "code", "param"} {
 		if value, exists := errorValue[key]; exists {
-			if text, ok := value.(string); ok {
-				clean[key] = sanitizeOpenAIErrorMessage(text, requestedModel, upstreamModel)
-			} else {
-				clean[key] = value
-			}
+			clean[key] = value
 		}
 	}
 	message, _ := errorValue["message"].(string)

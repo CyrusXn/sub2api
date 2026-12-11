@@ -1815,7 +1815,12 @@ func TestGPT61SolRejectsDisabledReasoningBeforeForwarding(t *testing.T) {
 		_, err := svc.forwardAsRawChatCompletions(context.Background(), c, account, body, "")
 		require.Error(t, err)
 		require.Equal(t, http.StatusBadRequest, rec.Code)
-		require.Contains(t, rec.Body.String(), "gpt-6.1-sol")
+		if strings.HasPrefix(field, `"reasoning_effort"`) {
+			require.Contains(t, rec.Body.String(), "does not support reasoning effort")
+			require.NotContains(t, rec.Body.String(), "gpt-6.1-sol")
+		} else {
+			require.Contains(t, rec.Body.String(), "requires Responses for tool calls")
+		}
 	}
 }
 
@@ -1872,7 +1877,12 @@ func TestGPT61SolOnlyChatFallbackRejectsToolsAndDisabledReasoning(t *testing.T) 
 			}
 			require.Error(t, err)
 			require.Equal(t, http.StatusBadRequest, rec.Code)
-			require.Contains(t, rec.Body.String(), "gpt-6.1-sol")
+			if gjson.Get(body, "tools").Exists() {
+				require.Contains(t, rec.Body.String(), "gpt-6.1-sol")
+			} else {
+				require.Contains(t, rec.Body.String(), "does not support reasoning effort")
+				require.NotContains(t, rec.Body.String(), "gpt-6.1-sol")
+			}
 		}
 	}
 }

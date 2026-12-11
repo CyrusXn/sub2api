@@ -30,7 +30,7 @@ type completionFailoverUpstream struct {
 func (u *completionFailoverUpstream) Do(_ *http.Request, _ string, id int64, _ int) (*http.Response, error) {
 	u.calls = append(u.calls, id)
 	if id == 9910 && u.delayHeaders {
-		time.Sleep(service.TextStreamPlaceholderDelay + 200*time.Millisecond)
+		time.Sleep(service.TextStreamPlaceholderMaxDelay + 200*time.Millisecond)
 	}
 	if id == 9911 && u.emptyStructure {
 		return &http.Response{StatusCode: http.StatusInternalServerError, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(`{"error":{"code":"server_error","message":"temporary upstream failure"}}`))}, nil
@@ -47,7 +47,7 @@ func (u *completionFailoverUpstream) Do(_ *http.Request, _ string, id int64, _ i
 		reader, writer := io.Pipe()
 		go func() {
 			defer writer.Close()
-			timer := time.NewTimer(service.TextStreamPlaceholderDelay + 200*time.Millisecond)
+			timer := time.NewTimer(service.TextStreamPlaceholderMaxDelay + 200*time.Millisecond)
 			defer timer.Stop()
 			<-timer.C
 			_, _ = io.WriteString(writer, "event: response.failed\ndata: {\"type\":\"response.failed\",\"response\":{\"error\":{\"type\":\"invalid_request_error\",\"status\":503,\"message\":\"All lines for this model are temporarily busy\"}}}\n\n")
@@ -69,7 +69,7 @@ func (u *completionFailoverUpstream) Do(_ *http.Request, _ string, id int64, _ i
 			if _, err := io.WriteString(writer, data); err != nil {
 				return
 			}
-			timer := time.NewTimer(service.TextStreamPlaceholderDelay + 200*time.Millisecond)
+			timer := time.NewTimer(service.TextStreamPlaceholderMaxDelay + 200*time.Millisecond)
 			defer timer.Stop()
 			<-timer.C
 		}()

@@ -148,6 +148,8 @@ func (s *OpenAIGatewayService) failoverOpenAIUpstreamHTTPError(
 		UpstreamStatusCode: resp.StatusCode,
 		UpstreamRequestID:  resp.Header.Get("x-request-id"),
 		Kind:               "failover",
+		Stage:              string(GatewayFailureStageInference),
+		Scope:              upstreamInferenceErrorScope(resp.StatusCode, upstreamMsg, respBody),
 		Message:            upstreamMsg,
 		Detail:             upstreamDetail,
 	})

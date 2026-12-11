@@ -230,7 +230,8 @@ func TestGatewayRoutesMultipartJSONPreambleDoesNotBypassChecks(t *testing.T) {
 
 	blocked := send(allowlistGroup(service.PlatformOpenAI, true, "gpt-image-1-mini"), "{}\r\n"+part("model", "gpt-image-2")+part("prompt", "cat")+"--B--\r\n")
 	require.Equal(t, http.StatusNotFound, blocked.Code, blocked.Body.String())
-	require.Contains(t, blocked.Body.String(), "gpt-image-2")
+	require.Contains(t, blocked.Body.String(), "Model is not available for this group")
+	require.NotContains(t, blocked.Body.String(), "gpt-image-2")
 
 	repeated := send(allowlistGroup(service.PlatformOpenAI, false), "{}\r\n"+part("model", "gpt-image-2")+part("n", "8")+part("n", "1")+"--B--\r\n")
 	require.Equal(t, http.StatusBadRequest, repeated.Code, repeated.Body.String())

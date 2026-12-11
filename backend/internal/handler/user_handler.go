@@ -2,6 +2,7 @@ package handler
 
 import (
 	"context"
+	"net/http"
 	"strings"
 	"time"
 
@@ -22,6 +23,35 @@ type UserHandler struct {
 	emailCache            service.EmailCache
 	affiliateService      *service.AffiliateService
 	userPlatformQuotaRepo service.UserPlatformQuotaRepository
+	desktopBalanceReader  interface {
+		GetDesktopBalanceNotice(context.Context, int64) (service.DesktopBalanceNotice, error)
+	}
+}
+
+// ProvideUserHandler 为桌面提醒复用实际计费余额，不依赖用户资料的缓存快照。
+func ProvideUserHandler(userService *service.UserService, authService *service.AuthService, emailService *service.EmailService, emailCache service.EmailCache, affiliateService *service.AffiliateService, userPlatformQuotaRepo service.UserPlatformQuotaRepository, billing *service.BillingCacheService) *UserHandler {
+	h := NewUserHandler(userService, authService, emailService, emailCache, affiliateService, userPlatformQuotaRepo)
+	h.desktopBalanceReader = billing
+	return h
+}
+
+func (h *UserHandler) GetDesktopBalanceNotice(c *gin.Context) {
+	c.Header("Cache-Control", "no-store")
+	subject, ok := middleware2.GetAuthSubjectFromContext(c)
+	if !ok {
+		response.Unauthorized(c, "User not authenticated")
+		return
+	}
+	if h.desktopBalanceReader == nil {
+		response.Error(c, http.StatusServiceUnavailable, "Balance notification unavailable")
+		return
+	}
+	notice, err := h.desktopBalanceReader.GetDesktopBalanceNotice(c.Request.Context(), subject.UserID)
+	if err != nil {
+		response.Error(c, http.StatusServiceUnavailable, "Balance notification unavailable")
+		return
+	}
+	response.Success(c, notice)
 }
 
 // NewUserHandler creates a new UserHandler

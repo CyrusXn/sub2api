@@ -197,27 +197,32 @@ func TestHTTPUpstreamCompletedBodyPreservesKeepAlive(t *testing.T) {
 func TestHTTPUpstreamCancellationReleasesAttempt(t *testing.T) {
 	for _, beforeHeaders := range []bool{false, true} {
 		t.Run(fmt.Sprintf("before_headers=%v", beforeHeaders), func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if !beforeHeaders {
-					w.WriteHeader(http.StatusOK)
-					_ = http.NewResponseController(w).Flush()
+				if beforeHeaders {
+					cancel()
+					<-r.Context().Done()
+					return
 				}
+				w.WriteHeader(http.StatusOK)
+				_ = http.NewResponseController(w).Flush()
 				<-r.Context().Done()
 			}))
 			defer srv.Close()
 			defer srv.CloseClientConnections()
 			s, do := lifecycleClient(t, srv, false)
-			ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
-			defer cancel()
 			req, err := http.NewRequestWithContext(ctx, http.MethodGet, srv.URL, nil)
 			require.NoError(t, err)
 			resp, err := do(req)
 			if beforeHeaders {
-				require.ErrorIs(t, err, context.DeadlineExceeded)
+				require.ErrorIs(t, err, context.Canceled)
 			} else {
 				require.NoError(t, err)
+				// 收到响应头后再取消，避免并行测试的调度延迟把两种场景混为一谈。
+				cancel()
 				_, err = io.ReadAll(resp.Body)
-				require.ErrorIs(t, err, context.DeadlineExceeded)
+				require.ErrorIs(t, err, context.Canceled)
 				require.NoError(t, resp.Body.Close())
 			}
 			requireNoUpstreamInFlight(t, s)

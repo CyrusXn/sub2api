@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"html"
 	"log/slog"
+	"net/url"
 	"strconv"
 	"strings"
 	"sync"
@@ -16,7 +17,6 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/redis/go-redis/v9"
-	"golang.org/x/sync/singleflight"
 )
 
 const (
@@ -33,12 +33,10 @@ const (
 
 	defaultSiteName = "Sub2API"
 
-	dailyLowBalanceReminderThreshold    = 2.0
-	dailyLowBalanceReminderHour         = 9
-	dailyLowBalanceReminderTimeout      = 2 * time.Hour
-	dailyLowBalanceReminderLockKey      = "balance:daily-low-reminder"
-	insufficientBalanceNotifyCooldown   = 3 * time.Minute
-	insufficientBalanceNotifyLockPrefix = "balance:insufficient-notify:"
+	dailyLowBalanceReminderThreshold = 2.0
+	dailyLowBalanceReminderHour      = 9
+	dailyLowBalanceReminderTimeout   = 2 * time.Hour
+	dailyLowBalanceReminderLockKey   = "balance:daily-low-reminder"
 
 	balanceNotifyRelayKey           = "balance:notify:relay"
 	balanceNotifyRelayProcessingKey = "balance:notify:processing"
@@ -65,42 +63,40 @@ type LowBalanceReminderRepository interface {
 
 // BalanceNotifyService handles balance and quota threshold notifications.
 type BalanceNotifyService struct {
-	emailService             *EmailService
-	settingRepo              SettingRepository
-	accountRepo              AccountQuotaReader
-	notificationEmailService *NotificationEmailService
-	usageNotifications       *usageNotificationWorker
-	dailyReminderRepo        LowBalanceReminderRepository
-	leaderLockCache          LeaderLockCache
-	leaderLockDB             *sql.DB
-	redisClient              *redis.Client
-	instanceID               string
-	dailyStartOnce           sync.Once
-	relayStartOnce           sync.Once
-	relayStopOnce            sync.Once
-	relayStopCh              chan struct{}
-	relayWG                  sync.WaitGroup
-	relayEventCh             chan *balanceNotifyRelayEvent
-	insufficientNotifyGroup  singleflight.Group
-	insufficientNotifyMu     sync.Mutex
-	insufficientNotifyUntil  map[int64]time.Time
-	now                      func() time.Time
-	deliveryEnabled          bool
-	relayOnly                bool
+	emailService              *EmailService
+	settingRepo               SettingRepository
+	accountRepo               AccountQuotaReader
+	notificationEmailService  *NotificationEmailService
+	insufficientBalanceOutbox AlertEmailOutboxEnqueuer
+	usageNotifications        *usageNotificationWorker
+	dailyReminderRepo         LowBalanceReminderRepository
+	leaderLockCache           LeaderLockCache
+	leaderLockDB              *sql.DB
+	redisClient               *redis.Client
+	instanceID                string
+	dailyStartOnce            sync.Once
+	relayStartOnce            sync.Once
+	relayStopOnce             sync.Once
+	relayStopCh               chan struct{}
+	relayWG                   sync.WaitGroup
+	relayEventCh              chan *balanceNotifyRelayEvent
+	frontendURL               string
+	now                       func() time.Time
+	deliveryEnabled           bool
+	relayOnly                 bool
 }
 
 type balanceNotifyRelayEvent struct {
-	ID             string                       `json:"id"`
-	Type           string                       `json:"type"`
-	User           *balanceNotifyRelayUser      `json:"user,omitempty"`
-	AccountID      int64                        `json:"account_id,omitempty"`
-	AccountName    string                       `json:"account_name,omitempty"`
-	Platform       string                       `json:"platform,omitempty"`
-	OldBalance     float64                      `json:"old_balance,omitempty"`
-	CurrentBalance float64                      `json:"current_balance,omitempty"`
-	Cost           float64                      `json:"cost,omitempty"`
-	DeductionKey   string                       `json:"deduction_key,omitempty"`
-	QuotaDims      []balanceNotifyRelayQuotaDim `json:"quota_dims,omitempty"`
+	ID           string                       `json:"id"`
+	Type         string                       `json:"type"`
+	User         *balanceNotifyRelayUser      `json:"user,omitempty"`
+	AccountID    int64                        `json:"account_id,omitempty"`
+	AccountName  string                       `json:"account_name,omitempty"`
+	Platform     string                       `json:"platform,omitempty"`
+	OldBalance   float64                      `json:"old_balance,omitempty"`
+	Cost         float64                      `json:"cost,omitempty"`
+	DeductionKey string                       `json:"deduction_key,omitempty"`
+	QuotaDims    []balanceNotifyRelayQuotaDim `json:"quota_dims,omitempty"`
 }
 
 type balanceNotifyRelayUser struct {
@@ -327,7 +323,8 @@ func (s *BalanceNotifyService) handleBalanceNotifyRelayEvent(event *balanceNotif
 	case "balance_low":
 		return s.handleRelayedBalanceLow(event)
 	case "insufficient_balance":
-		return s.handleRelayedInsufficientBalance(event)
+		// 旧版中继可能积压了已被按用户去重的请求。新版只为新请求入队，不补发旧事件。
+		return true
 	case "account_quota":
 		return s.handleRelayedAccountQuota(event)
 	default:
@@ -354,27 +351,6 @@ func (s *BalanceNotifyService) handleRelayedBalanceLow(event *balanceNotifyRelay
 		ctx, s.collectBalanceNotifyRecipients(user), user.ID, user.Username, user.Email,
 		newBalance, effectiveThreshold, s.getSiteName(ctx), rechargeURL, event.DeductionKey,
 	)
-}
-
-func (s *BalanceNotifyService) handleRelayedInsufficientBalance(event *balanceNotifyRelayEvent) bool {
-	user := event.User.toUser()
-	if user == nil || s.emailService == nil || strings.TrimSpace(user.Email) == "" {
-		return false
-	}
-	release, acquired := s.acquireInsufficientBalanceNotifyCooldown(user.ID)
-	if !acquired {
-		return true
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), emailSendTimeout)
-	defer cancel()
-	handled := s.sendInsufficientBalanceEmail(
-		ctx, user.ID, user.Username, user.Email, event.CurrentBalance,
-		s.getSiteName(ctx), s.getInsufficientBalanceRechargeURL(ctx),
-	)
-	if !handled {
-		release()
-	}
-	return handled
 }
 
 func (s *BalanceNotifyService) handleRelayedAccountQuota(event *balanceNotifyRelayEvent) bool {
@@ -525,74 +501,61 @@ func balanceLowReminderKey(deductionKey string) string {
 	return "deduction:" + hex.EncodeToString(sum[:])
 }
 
-// NotifyUserInsufficientBalance 在请求因用户自身余额不足而被拒绝时通知该用户。
-// 三分钟冷却只减少重复处理；持久发送状态保证余额未补充期间只发一次。
-func (s *BalanceNotifyService) NotifyUserInsufficientBalance(_ context.Context, user *User, currentBalance float64) {
-	if s == nil || user == nil || strings.TrimSpace(user.Email) == "" {
+// NotifyUserInsufficientBalance 只由本站明确拒绝余额不足的请求调用，每次独立写入一条可重试的投递记录。
+func (s *BalanceNotifyService) NotifyUserInsufficientBalance(ctx context.Context, user *User, currentBalance float64) {
+	if s == nil || user == nil || user.ID <= 0 {
 		return
 	}
-	if s.relayOnly {
-		s.enqueueRelayEvent(&balanceNotifyRelayEvent{
-			Type:           "insufficient_balance",
-			User:           balanceNotifyRelayUserFrom(user),
-			CurrentBalance: currentBalance,
-		})
+	s.recordDesktopBalanceRejection(ctx, user.ID)
+	if s.insufficientBalanceOutbox == nil || strings.TrimSpace(user.Email) == "" {
 		return
 	}
-	if !s.deliveryEnabled || s.emailService == nil {
-		return
+	eventID := uuid.NewString()
+	// 只等待有截止时间的数据库入队；SMTP 由主节点后台任务执行。
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
+	defer cancel()
+	siteName := s.getSiteName(ctx)
+	rechargeURL := s.getInsufficientBalanceRechargeURL(ctx)
+	displayName := strings.TrimSpace(user.Username)
+	if displayName == "" {
+		displayName = user.Email
 	}
-
-	userID := user.ID
-	userName := user.Username
-	userEmail := user.Email
-	singleflightKey := strconv.FormatInt(userID, 10)
-	// 与扣费提醒共用有界工作器，停机取消和背压也必须覆盖余额不足请求。
-	s.usageNotifications.submit(func(ctx context.Context) {
-		defer func() {
-			if recovered := recover(); recovered != nil {
-				slog.Error("发送用户余额不足提醒时发生异常", "user_id", userID, "recover", recovered)
-			}
-		}()
-		_, _, _ = s.insufficientNotifyGroup.Do(singleflightKey, func() (any, error) {
-			release, acquired := s.acquireInsufficientBalanceNotifyCooldown(userID)
-			if !acquired {
-				return nil, nil
-			}
-			backgroundCtx, cancel := context.WithTimeout(ctx, emailSendTimeout)
-			defer cancel()
-			handled := s.sendInsufficientBalanceEmail(
-				backgroundCtx, userID, userName, userEmail, currentBalance,
-				s.getSiteName(backgroundCtx), s.getInsufficientBalanceRechargeURL(backgroundCtx),
-			)
-			if !handled {
-				release()
-			}
-			return nil, nil
-		})
-	})
+	now := s.currentTime().UTC()
+	if err := s.insufficientBalanceOutbox.Enqueue(ctx, &AlertEmailOutboxInput{
+		SourceType:  AlertEmailSourceUserInsufficientBalance,
+		SourceID:    strconv.FormatInt(user.ID, 10),
+		SourceKey:   eventID,
+		AlertType:   AlertEmailSourceUserInsufficientBalance,
+		Recipient:   user.Email,
+		Subject:     fmt.Sprintf("[%s] 余额不足提醒", sanitizeEmailHeader(siteName)),
+		BodyHTML:    s.buildInsufficientBalanceEmailBody(html.EscapeString(displayName), currentBalance, html.EscapeString(siteName), rechargeURL, s.getInsufficientBalanceSiteURL(ctx, rechargeURL)),
+		CreatedAt:   now,
+		AvailableAt: now,
+	}); err != nil {
+		slog.Error("余额不足请求提醒入队失败", "user_id", user.ID, "event_id", eventID, "error", redactOpsAlertEmailText(err.Error()))
+	}
 }
 
-func (s *BalanceNotifyService) sendInsufficientBalanceEmail(ctx context.Context, userID int64, userName, userEmail string, balance float64, siteName, rechargeURL string) bool {
-	// 用户余额不足只通知本人，与每日低余额提醒共用持久记录。
-	return s.sendUserBalanceEmailOnce(ctx, userID, userEmail, userName, balance, 0, func(email, name string, current float64) bool {
-		return s.sendInsufficientBalanceEmailBody(ctx, userID, name, email, current, siteName, rechargeURL)
-	})
-}
-
-func (s *BalanceNotifyService) sendInsufficientBalanceEmailBody(ctx context.Context, userID int64, userName, userEmail string, balance float64, siteName, rechargeURL string) bool {
-	displayName := userName
-	if strings.TrimSpace(displayName) == "" {
-		displayName = userEmail
+func (s *BalanceNotifyService) getInsufficientBalanceSiteURL(ctx context.Context, rechargeURL string) string {
+	configured := ""
+	if s.settingRepo != nil {
+		configured, _ = s.settingRepo.GetValue(ctx, SettingKeyFrontendURL)
 	}
-	subject := fmt.Sprintf("[%s] 余额不足提醒", sanitizeEmailHeader(siteName))
-	body := s.buildInsufficientBalanceEmailBody(html.EscapeString(displayName), balance, html.EscapeString(siteName), rechargeURL)
-	if err := s.emailService.SendEmail(ctx, userEmail, subject, body); err != nil {
-		slog.Error("发送余额不足请求提醒失败", "user_id", userID, "error", err)
-		return false
+	for _, source := range []struct {
+		value      string
+		originOnly bool
+	}{{configured, false}, {s.frontendURL, false}, {rechargeURL, true}} {
+		u, err := url.Parse(strings.TrimSpace(source.value))
+		if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Hostname() == "" || u.User != nil {
+			continue
+		}
+		u.RawQuery, u.Fragment, u.RawFragment, u.ForceQuery = "", "", "", false
+		if source.originOnly {
+			u.Path, u.RawPath = "", ""
+		}
+		return u.String()
 	}
-	slog.Info("余额不足请求提醒发送成功", "user_id", userID)
-	return true
+	return ""
 }
 
 // getInsufficientBalanceRechargeURL 只读取充值地址，不使用余额提醒开关或阈值阻断事务邮件。
@@ -605,50 +568,6 @@ func (s *BalanceNotifyService) getInsufficientBalanceRechargeURL(ctx context.Con
 		return ""
 	}
 	return strings.TrimSpace(rechargeURL)
-}
-
-func (s *BalanceNotifyService) acquireInsufficientBalanceNotifyCooldown(userID int64) (func(), bool) {
-	now := s.currentTime()
-	reservationID := uuid.NewString()
-	lockKey := insufficientBalanceNotifyLockPrefix + strconv.FormatInt(userID, 10)
-	owner := s.instanceID + ":" + reservationID
-
-	if s.leaderLockCache != nil {
-		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-		acquired, err := s.leaderLockCache.TryAcquireLeaderLock(ctx, lockKey, owner, insufficientBalanceNotifyCooldown)
-		cancel()
-		if err == nil {
-			if !acquired {
-				return func() {}, false
-			}
-			return func() {
-				releaseCtx, releaseCancel := context.WithTimeout(context.Background(), 3*time.Second)
-				defer releaseCancel()
-				if releaseErr := s.leaderLockCache.ReleaseLeaderLock(releaseCtx, lockKey, owner); releaseErr != nil {
-					slog.Warn("释放余额不足邮件冷却锁失败", "user_id", userID, "error", releaseErr)
-				}
-			}, true
-		}
-		slog.Warn("获取余额不足邮件冷却锁失败，回退进程内冷却", "user_id", userID, "error", err)
-	}
-
-	s.insufficientNotifyMu.Lock()
-	defer s.insufficientNotifyMu.Unlock()
-	if until := s.insufficientNotifyUntil[userID]; now.Before(until) {
-		return func() {}, false
-	}
-	if s.insufficientNotifyUntil == nil {
-		s.insufficientNotifyUntil = make(map[int64]time.Time)
-	}
-	until := now.Add(insufficientBalanceNotifyCooldown)
-	s.insufficientNotifyUntil[userID] = until
-	return func() {
-		s.insufficientNotifyMu.Lock()
-		defer s.insufficientNotifyMu.Unlock()
-		if s.insufficientNotifyUntil[userID].Equal(until) {
-			delete(s.insufficientNotifyUntil, userID)
-		}
-	}, true
 }
 
 func (s *BalanceNotifyService) currentTime() time.Time {
@@ -1277,10 +1196,14 @@ func (s *BalanceNotifyService) buildBalanceLowEmailBody(userName string, balance
 	return fmt.Sprintf(balanceLowEmailTemplate, siteName, userName, balance, threshold, rechargeBlock)
 }
 
-func (s *BalanceNotifyService) buildInsufficientBalanceEmailBody(userName string, balance float64, siteName, rechargeURL string) string {
+func (s *BalanceNotifyService) buildInsufficientBalanceEmailBody(userName string, balance float64, siteName, rechargeURL, siteURL string) string {
 	rechargeBlock := ""
 	if rechargeURL != "" {
 		rechargeBlock = fmt.Sprintf(`<a href="%s" class="recharge-btn">立即充值</a>`, html.EscapeString(rechargeURL))
+	}
+	if siteURL != "" {
+		escaped := html.EscapeString(siteURL)
+		rechargeBlock += fmt.Sprintf(`<p>中转站：<a href="%s">%s</a></p>`, escaped, escaped)
 	}
 	return fmt.Sprintf(insufficientBalanceEmailTemplate, siteName, userName, balance, rechargeBlock)
 }

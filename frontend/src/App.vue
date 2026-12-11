@@ -25,6 +25,7 @@ const announcementStore = useAnnouncementStore()
 const adminComplianceStore = useAdminComplianceStore()
 const adminSettingsStore = useAdminSettingsStore()
 const AdminSupportNotifier = defineAsyncComponent(() => import('@/components/support/AdminSupportNotifier.vue'))
+const UserDesktopNotifier = defineAsyncComponent(() => import('@/components/common/UserDesktopNotifier.vue'))
 // 公共页和用户控制台共享游客客服；后台仍使用自己的客服工作台。
 const showSupportLauncher = computed(() => !authStore.isAdmin && route.path !== '/setup' && route.path !== '/admin' && !route.path.startsWith('/admin/'))
 const supportDocUrl = computed(() => sanitizeUrl(appStore.cachedPublicSettings?.doc_url || appStore.docUrl || ''))
@@ -179,6 +180,7 @@ onMounted(async () => {
   <Toast />
   <AnnouncementPopup />
   <AdminComplianceDialog />
-  <VisitorSupport :key="authStore.user?.id ?? 'visitor'" :user-id="authStore.user?.id" :show-launcher="showSupportLauncher" :doc-url="supportDocUrl" />
+  <VisitorSupport :key="authStore.user?.id ?? 'visitor'" :user-id="authStore.user?.id" :visitor-name="authStore.user?.username?.trim() || authStore.user?.email" :show-launcher="showSupportLauncher" :doc-url="supportDocUrl" />
   <AdminSupportNotifier v-if="authStore.isAdmin && authStore.user" :key="authStore.user.id" :admin-id="authStore.user.id" :show-launcher="route.path !== '/setup' && route.path !== '/admin/support'" :offset-launcher="showSupportLauncher" />
+  <UserDesktopNotifier v-if="authStore.isAuthenticated && authStore.user && route.path !== '/setup'" :key="authStore.user.id" :user-id="authStore.user.id" />
 </template>

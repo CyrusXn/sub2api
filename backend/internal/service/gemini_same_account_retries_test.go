@@ -10,7 +10,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
-	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
@@ -73,14 +72,13 @@ func TestGeminiForward_ServerErrorsFailoverWithoutSameAccountRetry(t *testing.T)
 				require.Equal(t, status, failoverErr.StatusCode)
 				require.False(t, failoverErr.RetryableOnSameAccount)
 				require.Equal(t, 1, upstream.calls, "每次上游服务端错误后应立即换号")
-				require.Equal(t, 1, repo.tempCalls, "上游服务端错误后应冷却失败账号")
-				require.WithinDuration(t, time.Now().Add(geminiUpstreamServerErrorCooldown), repo.tempUntil, time.Second)
+				require.Zero(t, repo.tempCalls, "默认策略不能把单模型服务端故障扩大成整号暂停")
 			})
 		}
 	}
 }
 
-func TestGeminiPoolModeServerErrorCoolsAccountAndFailsOverImmediately(t *testing.T) {
+func TestGeminiPoolModeServerErrorFailsOverImmediatelyWithoutPausingAccount(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	for _, fw := range geminiSingleCheckForwarders {
 		t.Run(fw.name, func(t *testing.T) {
@@ -99,7 +97,7 @@ func TestGeminiPoolModeServerErrorCoolsAccountAndFailsOverImmediately(t *testing
 			require.True(t, errors.As(err, &failoverErr), "池模式上游 503 应立即换号，got %T: %v", err, err)
 			require.False(t, failoverErr.RetryableOnSameAccount, "5xx 不因池模式重试配置而留在原账号")
 			require.Equal(t, 1, upstream.calls)
-			require.Equal(t, 1, repo.tempCalls)
+			require.Zero(t, repo.tempCalls)
 		})
 	}
 }

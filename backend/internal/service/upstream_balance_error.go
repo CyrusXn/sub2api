@@ -44,7 +44,15 @@ func allowsOpenAINextAccount(status int, message string, body []byte) bool {
 	if isOpenAIRequestError(status, message, body) {
 		return false
 	}
-	if isUpstreamInsufficientBalanceError(status, body) || isOpenAIExplicitUpstreamError(body) ||
+	// 明确的上游欠费优先于包装状态码；不是本站用户欠费。
+	if isUpstreamInsufficientBalanceError(status, body) {
+		return true
+	}
+	// 普通上游端点或模型 404 不因通用 upstream_error 标签而盲目切号。
+	if status == http.StatusNotFound {
+		return false
+	}
+	if isOpenAIExplicitUpstreamError(body) ||
 		isOpenAIHTTPUpstreamAccessStateError(status, message, body) || isOpenAIExplicitCredentialFailure(body) {
 		return true
 	}
@@ -53,7 +61,7 @@ func allowsOpenAINextAccount(status int, message string, body []byte) bool {
 		status == http.StatusTooManyRequests || status >= http.StatusInternalServerError {
 		return true
 	}
-	if isUpstreamModelNotFoundError(status, body) || (status == http.StatusBadRequest && isOpenAICompatibleModelNotFound400(body)) {
+	if status == http.StatusBadRequest && isOpenAICompatibleModelNotFound400(body) {
 		return true
 	}
 	return status == http.StatusBadRequest && isOpenAITransientProcessingError(status, message, body)

@@ -29,6 +29,7 @@ type openAIWSClientFrameConn struct {
 	// The relay observes upstream payloads, while clients must keep seeing the
 	// model identifier they supplied for the current turn.
 	restoreResponseModel func([]byte) []byte
+	sanitizeError        func([]byte) []byte
 	restoreToolNames     func([]byte) []byte
 	// Upstream reports its own catalog ETag; clients compare it with the ETag
 	// of the manifest the gateway served them.
@@ -663,6 +664,9 @@ func (c *openAIWSClientFrameConn) WriteFrame(ctx context.Context, msgType coderw
 		if rewritten, changed := sanitizeOpenAICapacityShedErrorCodeForClient(payload); changed {
 			payload = rewritten
 		}
+		if c.sanitizeError != nil {
+			payload = c.sanitizeError(payload)
+		}
 	}
 	return c.conn.Write(ctx, msgType, payload)
 }
@@ -975,6 +979,10 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 		controlCtx:           ctx,
 		interTurnIdleTimeout: s.openAIWSIngressInterTurnIdleTimeout(),
 		interTurnStarted:     make(chan struct{}, 1),
+		sanitizeError: func(payload []byte) []byte {
+			requested, upstream := usageMeta.turnModels("")
+			return SanitizeGatewayErrorJSON(payload, false, requested, upstream)
+		},
 		restoreResponseModel: func(payload []byte) []byte {
 			eventType := strings.TrimSpace(gjson.GetBytes(payload, "type").String())
 			if !openAIWSEventMayContainModel(eventType) {

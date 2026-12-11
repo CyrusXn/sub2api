@@ -256,6 +256,7 @@ func newOpenAISilentRefusalFailoverError(c *gin.Context, account *Account, upstr
 		UpstreamRequestID:  upstreamRequestID,
 		Kind:               "failover",
 		Message:            openAISilentRefusalUpstreamMessage,
+		inferredStatus:     true,
 	})
 
 	headers := http.Header{}
@@ -295,6 +296,7 @@ func newOpenAIResponsesEmptyCompletedFailoverError(c *gin.Context, account *Acco
 		UpstreamRequestID:  upstreamRequestID,
 		Kind:               "failover",
 		Message:            openAIResponsesEmptyCompletedMessage,
+		inferredStatus:     true,
 	})
 
 	headers := http.Header{}

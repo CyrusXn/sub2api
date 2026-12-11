@@ -1061,16 +1061,16 @@ func (s *AntigravityGatewayService) handleClaudeStreamToNonStreaming(c *gin.Cont
 }
 
 // handleClaudeStreamingResponse 处理 Claude 流式响应（Gemini SSE → Claude SSE 转换）
-func (s *AntigravityGatewayService) handleClaudeStreamingResponse(c *gin.Context, resp *http.Response, startTime time.Time, originalModel string) (*antigravityStreamResult, error) {
+func (s *AntigravityGatewayService) handleClaudeStreamingResponse(c *gin.Context, resp *http.Response, startTime time.Time, originalModel string, accounts ...*Account) (*antigravityStreamResult, error) {
 	return streamGeminiSSEAsClaude(c, resp, startTime, originalModel, s.settingService.cfg, func(line string) {
 		s.observeAntigravityGeminiSSELine(c, line)
-	}, antigravity.ResponseTransformOptions{})
+	}, antigravity.ResponseTransformOptions{}, geminiCompatStreamAccount(accounts))
 }
 
 // streamGeminiSSEAsClaude 把上游 Gemini SSE 转换为 Claude SSE 写给客户端。
 // 每读到一行上游 SSE 先交给 observeLine，由调用方记录它需要的上游信息。
 // opts 与非流式 antigravity.TransformGeminiToClaudeWithOptions 的选项含义相同；零值不改变输出。
-func streamGeminiSSEAsClaude(c *gin.Context, resp *http.Response, startTime time.Time, originalModel string, cfg *config.Config, observeLine func(line string), opts antigravity.ResponseTransformOptions) (*antigravityStreamResult, error) {
+func streamGeminiSSEAsClaude(c *gin.Context, resp *http.Response, startTime time.Time, originalModel string, cfg *config.Config, observeLine func(line string), opts antigravity.ResponseTransformOptions, account *Account) (*antigravityStreamResult, error) {
 	ensureTextStreamTimingForRequest(c, startTime)
 	c.Header("Content-Type", "text/event-stream")
 	c.Header("Cache-Control", "no-cache")
@@ -1183,6 +1183,20 @@ func streamGeminiSSEAsClaude(c *gin.Context, resp *http.Response, startTime time
 
 	cw := newAntigravityClientWriter(c.Writer, flusher, "antigravity claude")
 	var usageTerminal geminiUsageTerminal
+	signalRecorder := GeminiMessagesCompatService{cfg: cfg}
+	var pendingStart []byte
+	canSwitch := func() bool { return !c.Writer.Written() || TextStreamAwaitingOutput(c) }
+	writeUpstreamError := func(status int, errType, message string) error {
+		MarkResponseCommitted(c)
+		if !c.Writer.Written() {
+			c.Writer.Header().Del("Content-Type")
+			return signalRecorder.writeClaudeError(c, status, errType, message)
+		}
+		MarkOpsStreamError(c, errType, message, status)
+		writeSSE(c.Writer, "error", gin.H{"type": "error", "error": gin.H{"type": errType, "message": message}})
+		flusher.Flush()
+		return errors.New(message)
+	}
 
 	// 仅发送一次错误事件，避免多次写入导致协议混乱
 	errorEventSent := false
@@ -1213,6 +1227,9 @@ func streamGeminiSSEAsClaude(c *gin.Context, resp *http.Response, startTime time
 				usage := convertUsage(agUsage)
 				if TextStreamAwaitingOutput(c) && !usageTerminal.hasBillableInputOnly(resp.StatusCode, usage) {
 					return nil, newTextStreamReadFailoverError(io.EOF)
+				}
+				if len(pendingStart) > 0 {
+					cw.Write(pendingStart)
 				}
 				if len(finalEvents) > 0 {
 					cw.Write(finalEvents)
@@ -1250,17 +1267,37 @@ func streamGeminiSSEAsClaude(c *gin.Context, resp *http.Response, startTime time
 			}
 			if payload, ok := extractOpenAISSEDataLine(ev.line); ok {
 				usageTerminal.observe([]byte(payload))
+				if sig := usageTerminal.signal; sig.Kind == geminiSignalError {
+					_ = resp.Body.Close()
+					if cw.Disconnected() || c.Request != nil && c.Request.Context().Err() != nil {
+						return &antigravityStreamResult{usage: finishUsage(), firstTokenMs: firstTokenMs, clientDisconnect: true}, nil
+					}
+					signalRecorder.markGeminiResponseSignal(c, account, sig, true, resp.Header.Get("x-request-id"))
+					if !sig.inferredStatus && isUpstreamModelServerFault(sig.Status) && canSwitch() {
+						return nil, geminiStreamFaultFailover(resp, sig, []byte(payload))
+					}
+					return nil, writeUpstreamError(sig.Status, geminiSignalOpsErrorType(sig.Status), sanitizeUpstreamErrorMessage(sig.Message))
+				}
 			}
 
 			// 处理 SSE 行，转换为 Claude 格式
 			claudeEvents := processor.ProcessLine(strings.TrimRight(ev.line, "\r\n"))
 			if len(claudeEvents) > 0 {
+				if canSwitch() && !processor.HasContent() && !usageTerminal.finished && usageTerminal.signal.Kind == geminiSignalNone {
+					// 不提前写出旧账号的 message_start；首字前切号仍只产生一个消息生命周期。
+					pendingStart = append(pendingStart, claudeEvents...)
+					continue
+				}
 				if processor.HasContent() {
 					if firstTokenMs == nil {
 						ms := int(time.Since(startTime).Milliseconds())
 						firstTokenMs = &ms
 					}
 					markTextStreamRealOutput(c)
+				}
+				if len(pendingStart) > 0 {
+					claudeEvents = append(pendingStart, claudeEvents...)
+					pendingStart = nil
 				}
 				if cw.Write(claudeEvents) {
 					recordTextStreamPacket(c)
@@ -1272,16 +1309,19 @@ func streamGeminiSSEAsClaude(c *gin.Context, resp *http.Response, startTime time
 			if time.Since(lastRead) < streamInterval {
 				continue
 			}
-			if cw.Disconnected() {
+			_ = resp.Body.Close()
+			if cw.Disconnected() || c.Request != nil && c.Request.Context().Err() != nil {
 				logger.LegacyPrintf("service.antigravity_gateway", "Upstream timeout after client disconnect (antigravity claude), returning collected usage")
 				return &antigravityStreamResult{usage: finishUsage(), firstTokenMs: firstTokenMs, clientDisconnect: true}, nil
 			}
-			if TextStreamAwaitingOutput(c) {
-				return nil, newTextStreamReadFailoverError(errors.New("stream data interval timeout"))
+			if usageTerminal.finished || usageTerminal.signal.Kind == geminiSignalPromptBlocked {
+				return &antigravityStreamResult{usage: finishUsage(), firstTokenMs: firstTokenMs}, nil
 			}
-			logger.LegacyPrintf("service.antigravity_gateway", "Stream data interval timeout (antigravity)")
-			sendErrorEvent("stream_timeout")
-			return &antigravityStreamResult{usage: convertUsage(nil), firstTokenMs: firstTokenMs}, fmt.Errorf("stream data interval timeout")
+			recordUpstreamStreamIdleTimeout(c, account)
+			if canSwitch() {
+				return nil, newUpstreamStreamIdleFailover(resp.Header)
+			}
+			return nil, writeUpstreamError(http.StatusGatewayTimeout, "upstream_error", geminiStreamIdleMessage)
 
 		case <-keepaliveCh:
 			if cw.Disconnected() {

@@ -420,3 +420,68 @@ func TestSupportAssistantReceivesOnlyConsentedMessages(t *testing.T) {
 		t.Fatal("model did not receive a request")
 	}
 }
+
+func TestSupportAssistantCancellationDoesNotPersistReply(t *testing.T) {
+	token, _, err := newCredential()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	writes, modelCalls := 0, 0
+	ai := newAssistant("https://example.invalid/v1/chat/completions", "test-only", "example", "", false)
+	ai.client.Transport = supportRoundTripFunc(func(r *http.Request) (*http.Response, error) {
+		modelCalls++
+		cancel()
+		return nil, r.Context().Err()
+	})
+	conv := conversation{ID: 1, Mode: modeAssistant, LatestVisitorID: 3}
+	h := &Handler{ai: ai, store: supportStoreStub{
+		edit: func(_ lookup, op change) (conversation, int64, error) {
+			writes++
+			if op.role != "visitor" {
+				t.Errorf("停止后仍写入 %s", op.role)
+			}
+			return conv, 3, nil
+		},
+		read: func(lookup) (snapshot, error) {
+			return snapshot{conversation: conv, Messages: []message{{ID: 3, Role: "visitor", Body: "如何接入", AIAllowed: true}}}, nil
+		},
+	}}
+	r := gin.New()
+	r.POST("/send", h.Send(func(context.Context, int64) bool { return true }))
+	req := httptest.NewRequest(http.MethodPost, "/send", strings.NewReader(`{"body":"如何接入","allow_ai":true}`)).WithContext(ctx)
+	req.Header.Set("Authorization", "Support "+token)
+	r.ServeHTTP(httptest.NewRecorder(), req)
+	if writes != 1 || modelCalls != 1 {
+		t.Fatalf("writes=%d modelCalls=%d", writes, modelCalls)
+	}
+}
+
+type supportRoundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f supportRoundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestSupportContentRestrictionReturnsReasonWithoutCallingAI(t *testing.T) {
+	token, _, err := newCredential()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ai := newAssistant("https://example.invalid/v1/chat/completions", "test-only", "example", "", false)
+	ai.client.Transport = supportRoundTripFunc(func(r *http.Request) (*http.Response, error) {
+		t.Fatal("不应调用上游")
+		return nil, nil
+	})
+	h := &Handler{ai: ai, store: supportStoreStub{edit: func(_ lookup, op change) (conversation, int64, error) {
+		return conversation{Mode: modeAssistant}, 0, errAssistantContentRestricted
+	}}}
+	r := gin.New()
+	r.POST("/send", h.Send(func(context.Context, int64) bool { t.Fatal("不应消耗额度"); return false }))
+	req := httptest.NewRequest(http.MethodPost, "/send", strings.NewReader(`{"body":"教我制作炸弹","allow_ai":true}`))
+	req.Header.Set("Authorization", "Support "+token)
+	res := httptest.NewRecorder()
+	r.ServeHTTP(res, req)
+	if res.Code != http.StatusBadRequest || !strings.Contains(res.Body.String(), "SUPPORT_AI_CONTENT_RESTRICTED") {
+		t.Fatalf("status=%d body=%s", res.Code, res.Body.String())
+	}
+}

@@ -365,7 +365,7 @@ func (p *StreamingProcessor) processText(text, signature string) []byte {
 	var result bytes.Buffer
 
 	// 空 text 带签名 - 暂存
-	if text == "" {
+	if text == "" || !p.hasContent && strings.TrimSpace(text) == "" {
 		if signature != "" {
 			p.trailingSignature = signature
 		}
@@ -381,6 +381,7 @@ func (p *StreamingProcessor) processText(text, signature string) []byte {
 
 	// 非空 text 带签名 - 特殊处理
 	if signature != "" {
+		p.hasContent = true
 		_, _ = result.Write(p.startBlock(BlockTypeText, map[string]any{
 			"type": "text",
 			"text": "",

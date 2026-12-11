@@ -43,6 +43,18 @@
         :user-email="user.email"
       />
 
+      <div v-if="supportsDesktopNotices" class="card px-5 py-4">
+        <div class="flex flex-wrap items-center justify-between gap-3">
+          <p class="text-sm text-gray-600 dark:text-gray-300">{{ t('desktopNotices.description') }}</p>
+          <button type="button" class="btn btn-secondary btn-sm" :disabled="desktopPermission === 'granted'" @click="enableDesktopNotices">
+            {{ t(desktopPermission === 'granted' ? 'desktopNotices.enabled' : 'desktopNotices.enable') }}
+          </button>
+        </div>
+        <p v-if="desktopPermission === 'denied'" class="mt-2 text-sm text-gray-600 dark:text-gray-300" role="status">
+          {{ t('desktopNotices.unavailable') }}
+        </p>
+      </div>
+
       <ProfileTotpCard />
       <ProfilePasskeyCard :enabled="passkeyEnabled" />
     </div>
@@ -62,11 +74,19 @@ import ProfilePasskeyCard from '@/components/user/profile/ProfilePasskeyCard.vue
 import { isWeChatWebOAuthEnabled } from '@/api/auth'
 import { useAppStore } from '@/stores/app'
 import { useAuthStore } from '@/stores/auth'
+import { requestSupportNotificationPermission } from '@/components/support/notifications'
 
 const { t } = useI18n()
 const appStore = useAppStore()
 const authStore = useAuthStore()
 const user = computed(() => authStore.user)
+const supportsDesktopNotices = typeof Notification !== 'undefined' && typeof Notification.requestPermission === 'function'
+const desktopPermission = ref(supportsDesktopNotices ? Notification.permission : 'unsupported')
+
+async function enableDesktopNotices() {
+  desktopPermission.value = await requestSupportNotificationPermission()
+  if (desktopPermission.value === 'granted') window.dispatchEvent(new Event('sub2api:desktop-permission'))
+}
 
 const contactInfo = ref('')
 const balanceLowNotifyEnabled = ref(false)

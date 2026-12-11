@@ -139,6 +139,7 @@ func recordOpenAIRawStreamTruncation(
 		UpstreamRequestID:  strings.TrimSpace(upstreamRequestID),
 		Kind:               kind,
 		Message:            message,
+		inferredStatus:     true,
 	})
 }
 

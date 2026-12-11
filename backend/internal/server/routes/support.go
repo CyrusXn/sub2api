@@ -27,7 +27,9 @@ func RegisterSupportRoutes(v1 *gin.RouterGroup, h *support.Handler, redisClient 
 	api.GET("/status", rate("read", 120, time.Minute), h.Status)
 	api.POST("/conversations", rate("create", 12, time.Hour), h.Create)
 	api.GET("/conversation", rate("read", 120, time.Minute), h.VisitorDetail)
+	api.POST("/conversation/read", rate("visitor-read", 120, time.Minute), h.MarkVisitorRead)
 	api.POST("/conversation/messages", rate("message", 10, time.Minute), h.Send(supportAIBudget(limiter.Allow)))
+	api.POST("/conversation/messages/:message/recall", rate("recall", 30, time.Minute), h.Recall(false))
 	api.POST("/conversation/images", rate("image", 10, time.Hour), h.SendImage(false))
 	api.GET("/conversation/images/:message", rate("image-read", 90, time.Minute), h.Image(false))
 	api.POST("/conversation/handoff", rate("handoff", 10, time.Hour), h.Handoff)
@@ -103,6 +105,7 @@ func registerAdminSupportRoutes(admin *gin.RouterGroup, h *support.Handler) {
 	api.GET("/:id", h.AdminDetail)
 	api.POST("/:id/read", h.MarkRead)
 	api.POST("/:id/reply", h.Reply)
+	api.POST("/:id/messages/:message/recall", h.Recall(true))
 	api.POST("/:id/images", h.SendImage(true))
 	api.GET("/:id/images/:message", h.Image(true))
 }

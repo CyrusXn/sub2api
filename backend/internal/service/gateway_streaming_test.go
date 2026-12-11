@@ -217,7 +217,7 @@ func TestHandleStreamingResponse_FailsOverAfterPlaceholderBeforeSemanticOutput(t
 	c, _ := gin.CreateTestContext(rec)
 	c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
 	started := time.Now()
-	ensureTextStreamTiming(c, started.Add(-TextStreamPlaceholderDelay-time.Second))
+	ensureTextStreamTiming(c, started.Add(-TextStreamPlaceholderMaxDelay-time.Second))
 
 	pr, pw := io.Pipe()
 	go func() {

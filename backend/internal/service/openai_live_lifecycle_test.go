@@ -416,6 +416,12 @@ func TestProxyLiveSidebandForwardsTextAndBinary(t *testing.T) {
 	require.Equal(t, coderws.MessageText, messageType)
 	require.JSONEq(t, `{"type":"server.text"}`, string(payload))
 
+	upstream.reads <- liveTestFrame{messageType: coderws.MessageText, payload: []byte(`{"type":"error","error":{"code":"model_not_found","message":"Model gpt-6.1-sol is unavailable"}}`)}
+	messageType, payload, err = client.Read(ctx)
+	require.NoError(t, err)
+	require.Equal(t, coderws.MessageText, messageType)
+	require.JSONEq(t, `{"type":"error","error":{"code":"model_not_found","message":"Model is unavailable"}}`, string(payload))
+
 	upstream.reads <- liveTestFrame{messageType: coderws.MessageBinary, payload: []byte{4, 5, 6}}
 	messageType, payload, err = client.Read(ctx)
 	require.NoError(t, err)

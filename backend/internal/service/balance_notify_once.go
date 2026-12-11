@@ -11,7 +11,7 @@ import (
 	"github.com/google/uuid"
 )
 
-// 所有用户余额提醒共享一次发送状态；先读取真实余额和注册邮箱，过滤充值后的迟到中继。
+// 低余额提醒共享一次发送状态；先读取真实余额和注册邮箱，过滤充值后的迟到中继。
 func (s *BalanceNotifyService) sendUserBalanceEmailOnce(ctx context.Context, userID int64, email, name string, balance, threshold float64, send func(string, string, float64) bool) bool {
 	if s.leaderLockDB == nil {
 		return send(email, name, balance)

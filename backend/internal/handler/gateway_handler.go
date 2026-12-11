@@ -409,6 +409,7 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 				return
 			}
 			setOpsSelectedAccount(c, account.ID, account.Platform)
+			service.SetUpstreamModelCooldownAttempt(c, apiKey.GroupID, account.ID, reqModel)
 
 			// 检查请求拦截（预热请求、SUGGESTION MODE等）
 			if account.IsInterceptWarmupEnabled() {
@@ -817,6 +818,7 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 				}
 			}
 			setOpsSelectedAccount(c, account.ID, account.Platform)
+			service.SetUpstreamModelCooldownAttempt(c, schedAPIKey.GroupID, account.ID, schedReqModel)
 
 			// [DEBUG-STICKY] 打印账号选择结果
 			reqLog.Info("sticky.account_selected",

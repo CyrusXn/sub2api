@@ -1413,9 +1413,17 @@ func (s *GatewayService) handleStreamingResponse(ctx context.Context, resp *http
 			if clientDisconnected {
 				return &streamingResult{usage: usage, firstTokenMs: firstTokenMs, clientDisconnect: true}, fmt.Errorf("stream usage incomplete after timeout")
 			}
+			if c.Request != nil && c.Request.Context().Err() != nil {
+				return &streamingResult{usage: usage, firstTokenMs: firstTokenMs, clientDisconnect: true}, c.Request.Context().Err()
+			}
+			scoped := recordUpstreamStreamIdleTimeout(c, account)
+			if !c.Writer.Written() || TextStreamAwaitingOutput(c) {
+				_ = resp.Body.Close()
+				return nil, newUpstreamStreamIdleFailover(resp.Header)
+			}
 			logger.LegacyPrintf("service.gateway", "Stream data interval timeout: account=%d model=%s interval=%s", account.ID, originalModel, streamInterval)
 			// 处理流超时，可能标记账户为临时不可调度或错误状态
-			if s.rateLimitService != nil {
+			if !scoped && s.rateLimitService != nil {
 				s.rateLimitService.HandleStreamTimeout(ctx, account, originalModel)
 			}
 			flushCarry()

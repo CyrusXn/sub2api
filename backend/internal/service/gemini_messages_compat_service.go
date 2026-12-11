@@ -138,6 +138,7 @@ func (s *GeminiMessagesCompatService) SelectAccountForModelWithExclusions(ctx co
 		return nil, err
 	}
 
+	ctx = withUpstreamModelSelection(ctx, groupID)
 	cacheKey := "gemini:" + sessionHash
 
 	// 2. 尝试粘性会话命中
@@ -744,6 +745,7 @@ func (s *GeminiMessagesCompatService) Forward(ctx context.Context, c *gin.Contex
 			return nil, s.writeClaudeError(c, http.StatusBadGateway, "upstream_error", err.Error())
 		}
 		requestIDHeader = idHeader
+		SetOpsUpstreamRequestTarget(c, upstreamReq, mappedModel)
 
 		resp, err = withTextStreamHeaderKeepalive(c, func() (*http.Response, error) {
 			return s.httpUpstream.Do(upstreamReq, proxyURL, account.ID, account.Concurrency)
@@ -942,6 +944,8 @@ func (s *GeminiMessagesCompatService) Forward(ctx context.Context, c *gin.Contex
 					UpstreamStatusCode: resp.StatusCode,
 					UpstreamRequestID:  upstreamReqID,
 					Kind:               "failover",
+					Stage:              string(GatewayFailureStageInference),
+					Scope:              upstreamInferenceErrorScope(resp.StatusCode, upstreamMsg, respBody),
 					Message:            upstreamMsg,
 					Detail:             upstreamDetail,
 				})
@@ -978,6 +982,8 @@ func (s *GeminiMessagesCompatService) Forward(ctx context.Context, c *gin.Contex
 					UpstreamStatusCode: resp.StatusCode,
 					UpstreamRequestID:  upstreamReqID,
 					Kind:               "failover",
+					Stage:              string(GatewayFailureStageInference),
+					Scope:              upstreamInferenceErrorScope(resp.StatusCode, upstreamMsg, respBody),
 					Message:            upstreamMsg,
 					Detail:             upstreamDetail,
 				})
@@ -1008,6 +1014,8 @@ func (s *GeminiMessagesCompatService) Forward(ctx context.Context, c *gin.Contex
 				UpstreamStatusCode: resp.StatusCode,
 				UpstreamRequestID:  upstreamReqID,
 				Kind:               "failover",
+				Stage:              string(GatewayFailureStageInference),
+				Scope:              upstreamInferenceErrorScope(resp.StatusCode, upstreamMsg, respBody),
 				Message:            upstreamMsg,
 				Detail:             upstreamDetail,
 			})
@@ -1035,9 +1043,9 @@ func (s *GeminiMessagesCompatService) Forward(ctx context.Context, c *gin.Contex
 	if req.Stream {
 		var streamRes *geminiStreamResult
 		if renderWithAntigravity {
-			streamRes, err = s.handleStreamingResponseWithAntigravity(c, resp, startTime, originalModel)
+			streamRes, err = s.handleStreamingResponseWithAntigravity(c, resp, startTime, originalModel, account)
 		} else {
-			streamRes, err = s.handleStreamingResponse(c, resp, startTime, originalModel)
+			streamRes, err = s.handleStreamingResponse(c, resp, startTime, originalModel, account)
 		}
 		if err != nil {
 			return nil, err
@@ -1312,6 +1320,7 @@ func (s *GeminiMessagesCompatService) ForwardNative(ctx context.Context, c *gin.
 			return nil, s.writeGoogleError(c, http.StatusBadGateway, err.Error())
 		}
 		requestIDHeader = idHeader
+		SetOpsUpstreamRequestTarget(c, upstreamReq, mappedModel)
 
 		resp, err = withTextStreamHeaderKeepalive(c, func() (*http.Response, error) {
 			return s.httpUpstream.Do(upstreamReq, proxyURL, account.ID, account.Concurrency)
@@ -1503,6 +1512,8 @@ func (s *GeminiMessagesCompatService) ForwardNative(ctx context.Context, c *gin.
 					UpstreamStatusCode: resp.StatusCode,
 					UpstreamRequestID:  requestID,
 					Kind:               "failover",
+					Stage:              string(GatewayFailureStageInference),
+					Scope:              upstreamInferenceErrorScope(resp.StatusCode, upstreamMsg, respBody),
 					Message:            upstreamMsg,
 					Detail:             upstreamDetail,
 				})
@@ -1536,6 +1547,8 @@ func (s *GeminiMessagesCompatService) ForwardNative(ctx context.Context, c *gin.
 					UpstreamStatusCode: resp.StatusCode,
 					UpstreamRequestID:  requestID,
 					Kind:               "failover",
+					Stage:              string(GatewayFailureStageInference),
+					Scope:              upstreamInferenceErrorScope(resp.StatusCode, upstreamMsg, respBody),
 					Message:            upstreamMsg,
 					Detail:             upstreamDetail,
 				})
@@ -1563,6 +1576,8 @@ func (s *GeminiMessagesCompatService) ForwardNative(ctx context.Context, c *gin.
 				UpstreamStatusCode: resp.StatusCode,
 				UpstreamRequestID:  requestID,
 				Kind:               "failover",
+				Stage:              string(GatewayFailureStageInference),
+				Scope:              upstreamInferenceErrorScope(resp.StatusCode, upstreamMsg, respBody),
 				Message:            upstreamMsg,
 				Detail:             upstreamDetail,
 			})
@@ -1710,6 +1725,9 @@ func (s *GeminiMessagesCompatService) geminiMaxAttemptsPerAccount() int {
 }
 
 func (s *GeminiMessagesCompatService) shouldRetryGeminiUpstreamError(account *Account, statusCode int) bool {
+	if statusCode == http.StatusNotFound {
+		return false
+	}
 	switch statusCode {
 	case 429, 529:
 		return true
@@ -1729,28 +1747,9 @@ func (s *GeminiMessagesCompatService) shouldRetryGeminiUpstreamError(account *Ac
 	}
 }
 
-const geminiUpstreamServerErrorCooldown = time.Minute
-const geminiUpstreamServerErrorStateWriteTimeout = 5 * time.Second
-
-func (s *GeminiMessagesCompatService) cooldownGeminiUpstreamServerError(ctx context.Context, account *Account, statusCode int) {
-	if s == nil || s.accountRepo == nil || account == nil ||
-		!isGeminiUpstreamServerError(statusCode) || account.IsCustomErrorCodesEnabled() {
-		return
-	}
-	stateCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), geminiUpstreamServerErrorStateWriteTimeout)
-	defer cancel()
-	until := time.Now().Add(geminiUpstreamServerErrorCooldown)
-	reason := fmt.Sprintf("Gemini upstream server error (%d): temporary cooldown", statusCode)
-	if err := s.accountRepo.SetTempUnschedulable(stateCtx, account.ID, until, reason); err != nil {
-		logger.LegacyPrintf("service.gemini_messages_compat", "Gemini 账号 %d：上游 %d 后写入冷却失败：%v", account.ID, statusCode, err)
-		return
-	}
-	logger.LegacyPrintf("service.gemini_messages_compat", "Gemini 账号 %d：上游 %d 后冷却 %s，交由网关换号", account.ID, statusCode, geminiUpstreamServerErrorCooldown)
-}
-
 func (s *GeminiMessagesCompatService) shouldFailoverGeminiUpstreamError(statusCode int) bool {
 	switch statusCode {
-	case 401, 403, 404, 429, 529:
+	case 401, 403, 429, 529:
 		return true
 	default:
 		return statusCode >= 500
@@ -1765,10 +1764,6 @@ func (s *GeminiMessagesCompatService) skippedErrorPolicyFailoverError(c *gin.Con
 	if !s.shouldFailoverGeminiUpstreamError(statusCode) {
 		return nil
 	}
-	// 上游服务端错误首次失败即冷却换号，避免池模式重试让用户反复命中故障账号。
-	if account.IsPoolMode() && !account.IsCustomErrorCodesEnabled() && isGeminiUpstreamServerError(statusCode) {
-		s.cooldownGeminiUpstreamServerError(c.Request.Context(), account, statusCode)
-	}
 	upstreamMsg := sanitizeUpstreamErrorMessage(strings.TrimSpace(extractUpstreamErrorMessage(respBody)))
 	upstreamDetail := s.upstreamErrorDetail(respBody)
 	appendOpsUpstreamError(c, OpsUpstreamErrorEvent{
@@ -1779,9 +1774,10 @@ func (s *GeminiMessagesCompatService) skippedErrorPolicyFailoverError(c *gin.Con
 		AccountName:        account.Name,
 		UpstreamStatusCode: statusCode,
 		UpstreamRequestID:  upstreamRequestID,
-		Kind:               "failover",
-		Message:            upstreamMsg,
-		Detail:             upstreamDetail,
+		Kind:               "failover", Stage: string(GatewayFailureStageInference),
+		Scope:   upstreamInferenceErrorScope(statusCode, upstreamMsg, respBody),
+		Message: upstreamMsg,
+		Detail:  upstreamDetail,
 	})
 	return &UpstreamFailoverError{
 		StatusCode:             statusCode,
@@ -2241,7 +2237,7 @@ func (s *GeminiMessagesCompatService) handleNonStreamingResponse(c *gin.Context,
 
 // handleStreamingResponseWithAntigravity 用 antigravity 的流式处理器把上游 SSE 渲染为 Claude SSE。
 // 计费所需的用量（含图片输出 token）、图片张数与结束标记，按 handleStreamingResponse 的口径逐行取自上游。
-func (s *GeminiMessagesCompatService) handleStreamingResponseWithAntigravity(c *gin.Context, resp *http.Response, startTime time.Time, originalModel string) (*geminiStreamResult, error) {
+func (s *GeminiMessagesCompatService) handleStreamingResponseWithAntigravity(c *gin.Context, resp *http.Response, startTime time.Time, originalModel string, account *Account) (*geminiStreamResult, error) {
 	var usage *ClaudeUsage
 	finished := false
 	observeLine := func(line string) {
@@ -2271,7 +2267,7 @@ func (s *GeminiMessagesCompatService) handleStreamingResponseWithAntigravity(c *
 		}
 	}
 
-	streamRes, err := streamGeminiSSEAsClaude(c, resp, startTime, originalModel, s.cfg, observeLine, geminiVertexResponseOptions)
+	streamRes, err := streamGeminiSSEAsClaude(c, resp, startTime, originalModel, s.cfg, observeLine, geminiVertexResponseOptions, account)
 	if err != nil {
 		return nil, err
 	}
@@ -2290,7 +2286,7 @@ func (s *GeminiMessagesCompatService) handleStreamingResponseWithAntigravity(c *
 	}, nil
 }
 
-func (s *GeminiMessagesCompatService) handleStreamingResponse(c *gin.Context, resp *http.Response, startTime time.Time, originalModel string) (*geminiStreamResult, error) {
+func (s *GeminiMessagesCompatService) handleStreamingResponse(c *gin.Context, resp *http.Response, startTime time.Time, originalModel string, accounts ...*Account) (*geminiStreamResult, error) {
 	ensureTextStreamTimingForRequest(c, startTime)
 	c.Header("Content-Type", "text/event-stream")
 	c.Header("Cache-Control", "no-cache")
@@ -2329,11 +2325,6 @@ func (s *GeminiMessagesCompatService) handleStreamingResponse(c *gin.Context, re
 		flusher.Flush()
 	}
 
-	placeholderTimer, placeholderCh := textStreamPlaceholderTimer(c)
-	if placeholderTimer != nil {
-		defer placeholderTimer.Stop()
-	}
-
 	var firstTokenMs *int
 	var usage ClaudeUsage
 	finishReason := ""
@@ -2352,38 +2343,31 @@ func (s *GeminiMessagesCompatService) handleStreamingResponse(c *gin.Context, re
 	var seenToolJSON geminiTextDelta
 	var grounding geminiGroundingAccumulator
 
-	type streamLine struct {
-		line string
-		err  error
-	}
-	lines := make(chan streamLine)
-	readDone := make(chan struct{})
-	defer close(readDone)
-	go func() {
-		reader := newBoundedSSELineReader(resp.Body, s.cfg)
-		for {
-			line, err := reader.ReadLineString()
-			// 请求取消后仍交付读取结果，由消费端按已收集用量收尾；仅消费端退出才停止发送。
-			select {
-			case lines <- streamLine{line: line, err: err}:
-			case <-readDone:
-				return
-			}
-			if err != nil {
-				return
-			}
+	account := geminiCompatStreamAccount(accounts)
+	writeStreamError := func(status int, errType, message string) error {
+		if !c.Writer.Written() {
+			c.Writer.Header().Del("Content-Type")
+			return s.writeClaudeError(c, status, errType, message)
 		}
-	}()
+		MarkOpsStreamError(c, errType, message, status)
+		MarkResponseCommitted(c)
+		writeSSE(c.Writer, "error", gin.H{"type": "error", "error": gin.H{"type": errType, "message": message}})
+		flusher.Flush()
+		return errors.New(message)
+	}
+	readLine, stop := s.geminiStreamLineReader(c, resp)
+	defer stop()
 	for {
-		var line string
-		var err error
-		select {
-		case item := <-lines:
-			line, err = item.line, item.err
-		case <-placeholderCh:
-			writeTextStreamPlaceholder(c, c.Writer)
-			placeholderCh = nil
-			continue
+		line, err := readLine()
+		if errors.Is(err, errAnthropicNativeStreamIdle) {
+			if finishReason != "" {
+				break
+			}
+			recordUpstreamStreamIdleTimeout(c, account)
+			if TextStreamAwaitingOutput(c) || !c.Writer.Written() {
+				return nil, newUpstreamStreamIdleFailover(resp.Header)
+			}
+			return nil, writeStreamError(http.StatusGatewayTimeout, "upstream_error", geminiStreamIdleMessage)
 		}
 		if err != nil && !errors.Is(err, io.EOF) {
 			if geminiStreamAbortedWithBillableOutput(c, err, &usage) {
@@ -2395,7 +2379,7 @@ func (s *GeminiMessagesCompatService) handleStreamingResponse(c *gin.Context, re
 					finished:         finishReason != "",
 				}, nil
 			}
-			if TextStreamAwaitingOutput(c) {
+			if TextStreamAwaitingOutput(c) && (c.Request == nil || c.Request.Context().Err() == nil) && !errors.Is(err, context.Canceled) {
 				return nil, newTextStreamReadFailoverError(err)
 			}
 			return nil, fmt.Errorf("stream read error: %w", err)
@@ -2430,8 +2414,13 @@ func (s *GeminiMessagesCompatService) handleStreamingResponse(c *gin.Context, re
 		if err := json.Unmarshal(unwrappedBytes, &geminiResp); err != nil {
 			continue
 		}
-		if gjson.GetBytes(unwrappedBytes, "error").Exists() && TextStreamAwaitingOutput(c) {
-			return nil, newTextStreamReadFailoverError(errors.New("upstream stream returned an error event"))
+		if sig, ok := detectGeminiResponseSignal(unwrappedBytes); ok && sig.Kind == geminiSignalError {
+			s.markGeminiResponseSignal(c, account, sig, true, resp.Header.Get("x-request-id"))
+			if !sig.inferredStatus && isUpstreamModelServerFault(sig.Status) && (TextStreamAwaitingOutput(c) || !c.Writer.Written()) {
+				return nil, geminiStreamFaultFailover(resp, sig, unwrappedBytes)
+			}
+			_ = resp.Body.Close()
+			return nil, writeStreamError(sig.Status, geminiSignalOpsErrorType(sig.Status), sanitizeUpstreamErrorMessage(sig.Message))
 		}
 
 		if fr := extractGeminiFinishReason(geminiResp); fr != "" {
@@ -3104,10 +3093,6 @@ func (s *GeminiMessagesCompatService) handleNativeNonStreamingResponse(c *gin.Co
 
 func (s *GeminiMessagesCompatService) handleNativeStreamingResponse(c *gin.Context, resp *http.Response, startTime time.Time, isOAuth bool, account *Account, upstreamRequestID string) (*geminiNativeStreamResult, error) {
 	ensureTextStreamTimingForRequest(c, startTime)
-	placeholderTimer, placeholderCh := textStreamPlaceholderTimer(c)
-	if placeholderTimer != nil {
-		defer placeholderTimer.Stop()
-	}
 	if s.cfg != nil && s.cfg.Gateway.GeminiDebugResponseHeaders {
 		logger.LegacyPrintf("service.gemini_messages_compat", "[GeminiAPI] ========== Streaming Response Headers ==========")
 		for key, values := range resp.Header {
@@ -3138,27 +3123,8 @@ func (s *GeminiMessagesCompatService) handleNativeStreamingResponse(c *gin.Conte
 		return nil, errors.New("streaming not supported")
 	}
 
-	reader := newBoundedSSELineReader(resp.Body, s.cfg)
-	type nativeReadResult struct {
-		line string
-		err  error
-	}
-	lines := make(chan nativeReadResult)
-	readDone := make(chan struct{})
-	defer close(readDone)
-	go func() {
-		for {
-			line, err := reader.ReadLineString()
-			select {
-			case lines <- nativeReadResult{line, err}:
-			case <-readDone:
-				return
-			}
-			if err != nil {
-				return
-			}
-		}
-	}()
+	readLine, stop := s.geminiStreamLineReader(c, resp)
+	defer stop()
 	usage := &ClaudeUsage{}
 	observer := upstreamResponseModelObserverFromContext(c)
 	if observer == nil {
@@ -3170,17 +3136,22 @@ func (s *GeminiMessagesCompatService) handleNativeStreamingResponse(c *gin.Conte
 	fallback := &geminiSSEFallbackBody{}
 	clientDisconnect := false
 	finished := false
-
+readLoop:
 	for {
-		var line string
-		var err error
-		select {
-		case result := <-lines:
-			line, err = result.line, result.err
-		case <-placeholderCh:
-			writeGeminiWhitespacePlaceholder(c, isOAuth, flusher)
-			placeholderCh = nil
-			continue
+		line, err := readLine()
+		if errors.Is(err, errAnthropicNativeStreamIdle) {
+			if finished {
+				break
+			}
+			recordUpstreamStreamIdleTimeout(c, account)
+			if !c.Writer.Written() || TextStreamAwaitingOutput(c) {
+				return nil, newUpstreamStreamIdleFailover(resp.Header)
+			}
+			const message = geminiStreamIdleMessage
+			MarkOpsStreamError(c, "upstream_error", message, http.StatusGatewayTimeout)
+			_, _ = io.WriteString(c.Writer, "\ndata: {\"error\":{\"code\":504,\"status\":\"DEADLINE_EXCEEDED\",\"message\":\""+message+"\"}}\n\n")
+			flusher.Flush()
+			return &geminiNativeStreamResult{usage: usage, firstTokenMs: firstTokenMs}, nil
 		}
 		// 读错误时 line 是未以换行结尾的残行，不透传也不参与用量统计；EOF 时的末行完整有效。
 		if len(line) > 0 && (err == nil || errors.Is(err, io.EOF)) {
@@ -3192,9 +3163,6 @@ func (s *GeminiMessagesCompatService) handleNativeStreamingResponse(c *gin.Conte
 					_, _ = io.WriteString(c.Writer, line)
 					flusher.Flush()
 				} else {
-					if gjson.Get(payload, "error").Exists() && TextStreamAwaitingOutput(c) {
-						return nil, newTextStreamReadFailoverError(errors.New("upstream stream returned an error event"))
-					}
 					var rawToWrite string
 					rawToWrite = payload
 
@@ -3210,8 +3178,14 @@ func (s *GeminiMessagesCompatService) handleNativeStreamingResponse(c *gin.Conte
 					}
 
 					sawDataEvent = true
-					if sig, ok := detectGeminiResponseSignal(rawBytes); ok && sig.Kind > best.Kind {
+					sig, hasSignal := detectGeminiResponseSignal(rawBytes)
+					if hasSignal && sig.Kind > best.Kind {
 						best = sig
+					}
+					terminalError := hasSignal && sig.Kind == geminiSignalError
+					if terminalError && !sig.inferredStatus && isUpstreamModelServerFault(sig.Status) && (TextStreamAwaitingOutput(c) || !c.Writer.Written()) {
+						s.markGeminiResponseSignal(c, account, sig, true, upstreamRequestID)
+						return nil, geminiStreamFaultFailover(resp, sig, rawBytes)
 					}
 					if u := extractGeminiUsage(rawBytes); u != nil {
 						usage = u
@@ -3231,8 +3205,16 @@ func (s *GeminiMessagesCompatService) handleNativeStreamingResponse(c *gin.Conte
 					} else {
 						// Pass-through for AI Studio responses.
 						_, _ = io.WriteString(c.Writer, line)
+						if terminalError {
+							_, _ = io.WriteString(c.Writer, "\n")
+						}
 					}
 					flusher.Flush()
+					if terminalError {
+						// 错误信封是终态，不能等 EOF 后按无正文重试。
+						_ = resp.Body.Close()
+						break readLoop
+					}
 					if semanticOutput {
 						markTextStreamRealOutput(c)
 						if firstTokenMs == nil {
@@ -3256,7 +3238,7 @@ func (s *GeminiMessagesCompatService) handleNativeStreamingResponse(c *gin.Conte
 		}
 		if err != nil {
 			if !geminiStreamAbortedWithBillableOutput(c, err, usage) {
-				if TextStreamAwaitingOutput(c) {
+				if TextStreamAwaitingOutput(c) && (c.Request == nil || c.Request.Context().Err() == nil) && !errors.Is(err, context.Canceled) {
 					return nil, newTextStreamReadFailoverError(err)
 				}
 				return nil, err
@@ -3266,7 +3248,7 @@ func (s *GeminiMessagesCompatService) handleNativeStreamingResponse(c *gin.Conte
 			break
 		}
 	}
-	if TextStreamAwaitingOutput(c) && !geminiHasBillableInputOnly(resp.StatusCode, finished, best, usage) {
+	if TextStreamAwaitingOutput(c) && best.Kind != geminiSignalError && !geminiHasBillableInputOnly(resp.StatusCode, finished, best, usage) {
 		return nil, newTextStreamReadFailoverError(io.EOF)
 	}
 
@@ -3509,10 +3491,7 @@ func (s *GeminiMessagesCompatService) handleGeminiUpstreamError(ctx context.Cont
 		s.rateLimitService.HandleUpstreamError(ctx, account, statusCode, headers, body)
 		return
 	}
-	if isGeminiUpstreamServerError(statusCode) && !account.IsCustomErrorCodesEnabled() {
-		s.cooldownGeminiUpstreamServerError(ctx, account, statusCode)
-		return
-	}
+	// 默认服务端故障由上游事件按分组和模型冷却，不在状态码处理器整号停调。
 	if statusCode != 429 {
 		return
 	}

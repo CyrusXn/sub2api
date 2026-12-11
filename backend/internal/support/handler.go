@@ -36,6 +36,8 @@ type store interface {
 	inbox(context.Context, int) ([]inboxItem, error)
 	unread(context.Context) ([]unreadItem, error)
 	markRead(context.Context, int64, int64) error
+	markVisitorRead(context.Context, string, int64) error
+	recall(context.Context, lookup, int64) (bool, error)
 	write(context.Context, lookup, change) (conversation, int64, error)
 }
 
@@ -146,6 +148,10 @@ func respondError(c *gin.Context, err error) {
 }
 
 func respondVisitorError(c *gin.Context, err error) {
+	if errors.Is(err, errAssistantContentRestricted) {
+		response.ErrorWithDetails(c, http.StatusBadRequest, "AI 客服无法处理这类内容，请咨询站内服务相关问题", "SUPPORT_AI_CONTENT_RESTRICTED", nil)
+		return
+	}
 	code, text := mapError(err)
 	if code == http.StatusNotFound {
 		response.ErrorWithDetails(c, code, text, "SUPPORT_CONVERSATION_EXPIRED", nil)
@@ -206,6 +212,60 @@ func (h *Handler) VisitorDetail(c *gin.Context) {
 	}
 }
 
+func (h *Handler) Recall(staff bool) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		getKey := visitorKey
+		if staff {
+			getKey = adminKey
+		}
+		key, ok := getKey(c)
+		if !ok {
+			return
+		}
+		id, err := strconv.ParseInt(c.Param("message"), 10, 64)
+		if err != nil || id < 1 {
+			response.BadRequest(c, "请提供有效的消息编号")
+			return
+		}
+		recalled, err := h.store.recall(c.Request.Context(), key, id)
+		if err != nil {
+			respondError(c, err)
+			return
+		}
+		if !recalled {
+			response.NotFound(c, "消息不存在或不可撤回")
+			return
+		}
+		response.Success(c, gin.H{"recalled": true})
+	}
+}
+
+func (h *Handler) MarkVisitorRead(c *gin.Context) {
+	key, ok := visitorKey(c)
+	if !ok {
+		return
+	}
+	var req struct {
+		LatestStaffID int64 `json:"latest_staff_id"`
+	}
+	if !bind(c, &req) {
+		return
+	}
+	if req.LatestStaffID <= 0 {
+		response.BadRequest(c, "请提供已查看的客服消息编号")
+		return
+	}
+	if err := h.store.markVisitorRead(c.Request.Context(), key.hash, req.LatestStaffID); err != nil {
+		if errors.Is(err, errInvalidReadCursor) {
+			response.BadRequest(c, "该消息不能标记为已读")
+			return
+		}
+		respondVisitorError(c, err)
+		return
+	}
+	response.Success(c, gin.H{"acknowledged": true})
+}
+
 func bind(c *gin.Context, req any) bool {
 	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 12<<10)
 	if err := c.ShouldBindJSON(req); err != nil {
@@ -236,6 +296,9 @@ func (h *Handler) Send(allowAI func(context.Context, int64) bool) gin.HandlerFun
 		ctx := c.Request.Context()
 		// 先提交消息；只为助手会话检索资料，人工消息永远不会进入模型上下文。
 		conv, id, err := h.store.write(ctx, key, change{role: "visitor", body: body, aiAllowed: req.AllowAI})
+		if ctx.Err() != nil {
+			return
+		}
 		if err != nil {
 			respondVisitorError(c, err)
 			return
@@ -247,10 +310,12 @@ func (h *Handler) Send(allowAI func(context.Context, int64) bool) gin.HandlerFun
 					facts = searchCatalog(body, groups)
 				}
 			}
-			knowledge := knowledgeContext(body, facts)
 			answer, usedAI := unknownKnowledgeReply, false
-			if knowledge != "" {
-				if local, ok := quickKnowledgeAnswer(body, nil); ok && !catalogIntent(body) {
+			if recommendationIntent(body) {
+				// 型号和档位必须由公开目录确定，不能交给生成模型改选。
+				answer = recommendationReply(body, facts)
+			} else if knowledge := knowledgeContext(body, facts); knowledge != "" {
+				if local, ok := quickKnowledgeAnswer(body); ok && !catalogIntent(body) {
 					answer = local
 				} else if len(facts) == 0 {
 					answer = knowledge
@@ -261,7 +326,7 @@ func (h *Handler) Send(allowAI func(context.Context, int64) bool) gin.HandlerFun
 					}
 					if ai := h.currentAssistant(ctx); ai != nil && allowAI != nil {
 						if current, err := h.store.detail(ctx, key); err == nil && current.Mode == modeAssistant && current.LatestVisitorID == id {
-							if turns := assistantTurns(current.Messages, id); len(turns) > 0 && allowAI(ctx, conv.ID) {
+							if turns := assistantTurns(current.Messages, id); len(turns) > 0 && ctx.Err() == nil && allowAI(ctx, conv.ID) {
 								generated := ai.reply(ctx, turns, knowledge)
 								if generated != helpReply {
 									answer, usedAI = generated, true
@@ -273,10 +338,15 @@ func (h *Handler) Send(allowAI func(context.Context, int64) bool) gin.HandlerFun
 			} else if !req.AllowAI && !catalogIntent(body) && !privateOrCaseIntent(body) {
 				answer = helpReply
 			}
+			if ctx.Err() != nil {
+				return
+			}
 			// 不因 AI 写入失败而把已提交的访客消息误报成发送失败。
 			_, _, _ = h.store.write(ctx, key, change{role: "assistant", body: answer, expectedVisitorID: id, aiAllowed: usedAI})
 		}
-		h.respondDetail(c, key)
+		if ctx.Err() == nil {
+			h.respondDetail(c, key)
+		}
 	}
 }
 

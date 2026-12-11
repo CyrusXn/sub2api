@@ -608,10 +608,10 @@ func TestOpenAIModelNotFound_DoesNotRuntimeBlockWholeAccount(t *testing.T) {
 		"gpt-5.4",
 	)
 
-	require.True(t, shouldDisable)
+	require.False(t, shouldDisable, "上游 404 不切号，也不改写账号调度状态")
 	require.False(t, svc.isOpenAIAccountRuntimeBlocked(account))
 	require.Zero(t, repo.tempCalls)
-	require.Len(t, repo.modelRateLimitCalls, 1)
+	require.Empty(t, repo.modelRateLimitCalls)
 }
 
 func TestOpenAIModelTempUnschedulable_DoesNotRuntimeBlockWholeAccount(t *testing.T) {
@@ -630,11 +630,10 @@ func TestOpenAIModelTempUnschedulable_DoesNotRuntimeBlockWholeAccount(t *testing
 		"gpt-5.4",
 	)
 
-	require.True(t, shouldDisable)
+	require.False(t, shouldDisable, "上游 404 不匹配自动冷却规则")
 	require.False(t, svc.isOpenAIAccountRuntimeBlocked(account))
 	require.Zero(t, repo.tempCalls)
-	require.Len(t, repo.modelRateLimitCalls, 1)
-	require.Equal(t, "gpt-5.4", repo.modelRateLimitCalls[0].scope)
+	require.Empty(t, repo.modelRateLimitCalls)
 }
 
 func TestOpenAIModelTempUnschedulable_WriteFailureDoesNotRuntimeBlockWholeAccount(t *testing.T) {
@@ -653,10 +652,10 @@ func TestOpenAIModelTempUnschedulable_WriteFailureDoesNotRuntimeBlockWholeAccoun
 		"gpt-5.4",
 	)
 
-	require.True(t, shouldDisable)
+	require.False(t, shouldDisable, "404 写入失败也不能触发切号或扩大为账号故障")
 	require.False(t, svc.isOpenAIAccountRuntimeBlocked(account))
 	require.Zero(t, repo.tempCalls)
-	require.Len(t, repo.modelRateLimitCalls, 1)
+	require.Empty(t, repo.modelRateLimitCalls)
 }
 
 func TestOpenAIOAuth429_MatchingModelTempRuleAvoidsAccountRuntimeBlock(t *testing.T) {

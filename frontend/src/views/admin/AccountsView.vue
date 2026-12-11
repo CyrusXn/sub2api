@@ -705,8 +705,6 @@ const attemptedExpiredUpstreamBilling = new Set<number>()
 const syncingUpstreamGroup = reactive(new Set<number>())
 const upstreamBillingProbeGloballyEnabled = ref<boolean | undefined>(undefined)
 const upstreamBillingNow = ref(Date.now())
-// 默认账号筛选使用稳定的分组 ID；分组名称允许管理员随时调整。
-const DEFAULT_ACCOUNT_GROUP_ID = 2
 const upstreamBillingRateETag = ref<string | null>(null)
 const upstreamBillingRateRefreshing = ref(false)
 let upstreamBillingRateAbortController: AbortController | null = null
@@ -2734,7 +2732,7 @@ const handleClickOutside = (event: MouseEvent) => {
 }
 
 onMounted(() => {
-  // 默认分组尚在解析时先展示加载态，避免首屏短暂出现“暂无数据”。
+  // 首次列表请求前保持加载态，避免首屏短暂出现“暂无数据”。
   loading.value = true
   if (typeof window !== 'undefined') {
     desktopViewportMediaQuery = window.matchMedia(desktopViewportQuery)
@@ -2750,7 +2748,7 @@ onMounted(() => {
   }
 
   const schedulerScoreWasVisible = shouldIncludeSchedulerScore()
-  let initialAccountGroupResolved = false
+  let initialAccountListStarted = false
   void loadTablePreference({
     hiddenColumns: [...hiddenColumns],
     columnWidths: {},
@@ -2767,23 +2765,18 @@ onMounted(() => {
       updateHiddenColumns([...hiddenColumns])
     }
     // 跨设备列偏好改变调度分可见性时，立即让当前列表与最终列配置保持一致。
-    if (initialAccountGroupResolved && schedulerScoreWasVisible !== shouldIncludeSchedulerScore()) {
+    if (initialAccountListStarted && schedulerScoreWasVisible !== shouldIncludeSchedulerScore()) {
       void load({ refreshUpstreamBilling: false })
     }
   })
 
-  // 默认分组是首次列表的必要条件；拿到分组后立即查询，不再串行等待列偏好和探测开关。
   void adminAPI.groups.getAll()
     .then((result) => {
       groups.value = result
-      const defaultGroup = result.find(group => group.id === DEFAULT_ACCOUNT_GROUP_ID)
-      if (defaultGroup) {
-        params.group = String(defaultGroup.id)
-      }
     })
     .catch((error) => { console.error('加载分组失败：', error) })
     .finally(() => {
-      initialAccountGroupResolved = true
+      initialAccountListStarted = true
       void load()
     })
   void loadUpstreamBillingProbeGlobalState()

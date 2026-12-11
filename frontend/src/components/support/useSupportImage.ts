@@ -1,30 +1,34 @@
 import { onScopeDispose, ref, watch } from 'vue'
 
 export function useSupportImage() {
-  const image = ref<File>()
+  const images = ref<File[]>([])
   const imageInvalid = ref(false)
-  function pick(file?: File) {
-    if (!file) return
-    if (!['image/png', 'image/jpeg'].includes(file.type) || file.size > 3 * 1024 * 1024) {
-      imageInvalid.value = true
-      return
-    }
-    imageInvalid.value = false
-    image.value = file
+  function pick(files: File[]) {
+    if (!files.length) return
+    const valid = files.filter(file => ['image/png', 'image/jpeg'].includes(file.type) && file.size > 0 && file.size <= 3 * 1024 * 1024)
+    imageInvalid.value = valid.length !== files.length
+    images.value = [...images.value, ...valid]
   }
   function choose(event: Event) {
     const input = event.target as HTMLInputElement
-    pick(input.files?.[0])
+    pick(Array.from(input.files ?? []))
     input.value = ''
   }
   function paste(event: ClipboardEvent) {
-    const item = Array.from(event.clipboardData?.items ?? []).find(item => item.kind === 'file' && item.type.startsWith('image/'))
-    if (!item) return
-    event.preventDefault()
-    pick(item.getAsFile() ?? undefined)
+    const clipboard = event.clipboardData
+    if (!clipboard) return
+    const pictures = Array.from(clipboard.items ?? []).flatMap(item => {
+      const file = item.kind === 'file' && item.getAsFile()
+      return file && file.type.startsWith('image/') ? [file] : []
+    })
+    const files = pictures.length ? pictures : Array.from(clipboard.files ?? []).filter(file => file.type.startsWith('image/'))
+    if (!files.length) return
+    if (!clipboard.getData('text/plain')) event.preventDefault()
+    pick(files)
   }
-  function clear() { image.value = undefined; imageInvalid.value = false }
-  return { image, imageInvalid, choose, paste, clear }
+  function remove(index: number) { images.value = images.value.filter((_, i) => i !== index) }
+  function clear() { images.value = []; imageInvalid.value = false }
+  return { images, imageInvalid, choose, paste, remove, clear }
 }
 
 export function useSupportImagePreview(file: () => File | undefined) {

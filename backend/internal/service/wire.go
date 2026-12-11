@@ -871,6 +871,9 @@ func ProvideOpsService(
 	settingService *SettingService,
 	authCacheInvalidationWorker *AuthCacheInvalidationWorker,
 	apiKeyService *APIKeyService,
+	redisClient *redis.Client,
+	accountTest *AccountTestService,
+	schedulingNotifier *AccountSchedulingErrorNotifier,
 ) *OpsService {
 	svc := NewOpsService(
 		opsRepo,
@@ -893,6 +896,12 @@ func ProvideOpsService(
 	}
 	svc.authCacheInvalidationWorker = authCacheInvalidationWorker
 	svc.apiKeyService = apiKeyService
+	if redisClient != nil {
+		svc.upstreamModelCooldown = &upstreamModelCooldown{redis: redisClient, now: time.Now, probe: accountTest.probeUpstreamModel, alert: schedulingNotifier.notifyUpstreamModelCooldown}
+		if cfg.ShouldStartBackgroundTask(config.BackgroundTaskPeriodicSideEffect) {
+			svc.upstreamModelCooldown.start()
+		}
+	}
 	if cfg.ShouldStartBackgroundTask(config.BackgroundTaskRuntimeSettings) {
 		svc.StartRuntimeSettingsRefresh(context.Background())
 	}
@@ -1161,14 +1170,19 @@ func ProvideBalanceNotifyService(
 	billingCacheService *BillingCacheService,
 	redisClient *redis.Client,
 	cfg *config.Config,
+	alertEmailOutbox *AlertEmailOutboxService,
 ) *BalanceNotifyService {
 	svc := NewBalanceNotifyService(emailService, settingRepo, accountRepo)
+	svc.frontendURL = cfg.Server.FrontendURL
+	if alertEmailOutbox != nil {
+		svc.insufficientBalanceOutbox = alertEmailOutbox
+	}
 	svc.SetNotificationEmailService(notificationEmailService)
 	svc.SetDailyReminderDependencies(dailyReminderRepo, leaderLockCache, db)
 	if billingCacheService != nil {
 		billingCacheService.SetBalanceNotifyService(svc)
 	}
-	// 所有发送和冷却依赖就绪后再启动中继，避免启动积压消息使用未完成装配的服务。
+	// 所有通知依赖就绪后再启动中继，避免启动积压消息使用未完成装配的服务。
 	svc.ConfigureRelay(redisClient, cfg.IsAPIOnly())
 	if cfg.ShouldStartBackgroundTask(config.BackgroundTaskPeriodicSideEffect) {
 		svc.Start()

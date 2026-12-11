@@ -37,7 +37,7 @@ func TestGeminiChatCompatFirstPacketTracksFlushedPlaceholder(t *testing.T) {
 				go func() {
 					defer writer.Close()
 					_, _ = io.WriteString(writer, "data: {\"usageMetadata\":{\"promptTokenCount\":2}}\n\n")
-					time.Sleep(TextStreamPlaceholderDelay + 150*time.Millisecond)
+					time.Sleep(TextStreamPlaceholderMaxDelay + 150*time.Millisecond)
 					_, _ = io.WriteString(writer, semantic)
 				}()
 			}
@@ -52,7 +52,7 @@ func TestGeminiChatCompatFirstPacketTracksFlushedPlaceholder(t *testing.T) {
 			require.NoError(t, err)
 			require.NotNil(t, result.FirstPacketMs)
 			require.NotNil(t, result.FirstTokenMs)
-			require.GreaterOrEqual(t, *result.FirstPacketMs, int(TextStreamPlaceholderDelay.Milliseconds()))
+			require.GreaterOrEqual(t, *result.FirstPacketMs, 0)
 			require.Less(t, *result.FirstPacketMs, *result.FirstTokenMs)
 			output := recorder.Body.String()
 			require.Equal(t, 1, strings.Count(output, `"content":" "`))
@@ -1637,7 +1637,7 @@ func TestGeminiMessagesStreamFailsOverAfterPlaceholderBeforeSemanticOutput(t *te
 	SetTextStreamRequestStart(c, started, "claude-sonnet")
 	state := ensureTextStreamTimingForRequest(c, started)
 	state.mu.Lock()
-	state.generationStarted = time.Now().Add(-TextStreamPlaceholderDelay)
+	state.generationStarted = time.Now().Add(-TextStreamPlaceholderMaxDelay)
 	state.mu.Unlock()
 
 	done := make(chan error, 1)

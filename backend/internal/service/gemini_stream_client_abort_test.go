@@ -165,12 +165,13 @@ func TestGeminiForwardAsChatCompletions_ClientDisconnectAfterFinalChunkBillsColl
 	reqBody := []byte(`{"model":"gemini-3-flash-preview","stream":true,"messages":[{"role":"user","content":"hi"}]}`)
 
 	t.Run("client gone", func(t *testing.T) {
-		svc, c, _ := newGeminiAbortingStreamService(t, "/v1/chat/completions", reqBody, geminiAbortTextChunk+geminiAbortFinalChunk, true)
+		svc, c, rec := newGeminiAbortingStreamService(t, "/v1/chat/completions", reqBody, geminiAbortTextChunk+geminiAbortFinalChunk, true)
 		result, err := svc.ForwardAsChatCompletions(context.Background(), c, geminiVertexAPIKeyTestAccount(""), reqBody)
 		require.NoError(t, err)
 		require.True(t, result.ClientDisconnect)
 		require.Equal(t, 10, result.Usage.InputTokens)
 		require.Equal(t, 5, result.Usage.OutputTokens)
+		require.NotContains(t, rec.Body.String(), "data: [DONE]", "不能给已经断开的下游补终态")
 	})
 
 	t.Run("client gone before usage", func(t *testing.T) {

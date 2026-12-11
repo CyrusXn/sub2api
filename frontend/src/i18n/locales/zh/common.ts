@@ -1,4 +1,15 @@
 export default {
+  desktopNotices: {
+    enable: '开启桌面提醒',
+    enabled: '桌面提醒已开启',
+    unavailable: '请在浏览器的站点设置中允许通知。',
+    description: '接收余额、请求失败和新公告提醒。',
+    low10: { title: '余额低于 ¥10', body: '站内余额不足10元，请及时充值，避免 API 调用中断。' },
+    low5: { title: '余额低于 ¥5', body: '站内余额即将用完，请尽快充值。' },
+    insufficient: { title: '余额不足', body: '余额已不足以继续调用 API，请充值后使用。' },
+    rejection: { title: 'API 请求已拒绝', body: '本次请求因余额不足未执行。请先充值，再重试。' },
+    announcement: { title: '站内新公告', body: '《{title}》已发布，请打开站内公告查看。' },
+  },
   common: {
     loading: '加载中...',
     submitting: '提交中...',

@@ -1,4 +1,15 @@
 export default {
+  desktopNotices: {
+    enable: 'Enable desktop notifications',
+    enabled: 'Desktop notifications enabled',
+    unavailable: 'Allow notifications in your browser’s site settings.',
+    description: 'Get balance, rejected request, and announcement alerts.',
+    low10: { title: 'Balance below ¥10', body: 'Your credit is worth less than ¥10. Top up to avoid interruptions.' },
+    low5: { title: 'Balance below ¥5', body: 'Your credit is almost used up. Please top up soon.' },
+    insufficient: { title: 'Insufficient balance', body: 'Your balance can no longer cover API calls. Please top up.' },
+    rejection: { title: 'API request rejected', body: 'This request was not processed due to insufficient balance. Top up and retry.' },
+    announcement: { title: 'New site announcement', body: '“{title}” was published. Open Announcements to read it.' },
+  },
   common: {
     loading: 'Loading...',
     submitting: 'Submitting...',

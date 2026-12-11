@@ -197,6 +197,8 @@ func (s *GatewayService) forwardAnthropicAPIKeyPassthroughWithInput(
 				UpstreamRequestID:  resp.Header.Get("x-request-id"),
 				Passthrough:        true,
 				Kind:               "retry_exhausted_failover",
+				Stage:              string(GatewayFailureStageInference),
+				Scope:              upstreamInferenceErrorScope(resp.StatusCode, extractUpstreamErrorMessage(respBody), respBody),
 				Message:            extractUpstreamErrorMessage(respBody),
 				Detail: func() string {
 					if s.cfg != nil && s.cfg.Gateway.LogUpstreamErrorBody {
@@ -233,6 +235,8 @@ func (s *GatewayService) forwardAnthropicAPIKeyPassthroughWithInput(
 			UpstreamRequestID:  resp.Header.Get("x-request-id"),
 			Passthrough:        true,
 			Kind:               "failover",
+			Stage:              string(GatewayFailureStageInference),
+			Scope:              upstreamInferenceErrorScope(resp.StatusCode, extractUpstreamErrorMessage(respBody), respBody),
 			Message:            extractUpstreamErrorMessage(respBody),
 			Detail: func() string {
 				if s.cfg != nil && s.cfg.Gateway.LogUpstreamErrorBody {
@@ -617,11 +621,16 @@ func (s *GatewayService) handleStreamingResponseAnthropicAPIKeyPassthrough(
 			if clientDisconnected {
 				return &streamingResult{usage: usage, firstTokenMs: firstTokenMs, clientDisconnect: true}, fmt.Errorf("stream usage incomplete after timeout")
 			}
-			if TextStreamAwaitingOutput(c) {
-				return nil, newTextStreamReadFailoverError(errors.New("stream data interval timeout"))
+			if c.Request != nil && c.Request.Context().Err() != nil {
+				return &streamingResult{usage: usage, firstTokenMs: firstTokenMs, clientDisconnect: true}, c.Request.Context().Err()
+			}
+			scoped := recordUpstreamStreamIdleTimeout(c, account)
+			if !c.Writer.Written() || TextStreamAwaitingOutput(c) {
+				_ = resp.Body.Close()
+				return nil, newUpstreamStreamIdleFailover(resp.Header)
 			}
 			logger.LegacyPrintf("service.gateway", "[Anthropic passthrough] Stream data interval timeout: account=%d model=%s interval=%s", account.ID, model, streamInterval)
-			if s.rateLimitService != nil {
+			if !scoped && s.rateLimitService != nil {
 				s.rateLimitService.HandleStreamTimeout(ctx, account, model)
 			}
 			return &streamingResult{usage: usage, firstTokenMs: firstTokenMs}, fmt.Errorf("stream data interval timeout")
