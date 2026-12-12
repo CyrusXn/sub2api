@@ -126,7 +126,7 @@ func (s sqlStore) detail(ctx context.Context, key lookup) (snapshot, error) {
 		}
 	}
 	rows, err := tx.QueryContext(ctx, `SELECT m.id, m.role, m.body, m.created_at, m.ai_allowed, m.recalled,
- EXISTS(SELECT 1 FROM support_message_images i WHERE i.message_id=m.id)
+ (SELECT COUNT(*) FROM support_message_images i WHERE i.message_id=m.id)
  FROM support_messages m JOIN support_conversations c ON c.id=m.conversation_id
  WHERE c.id=$1 AND m.id>=c.human_start_id ORDER BY m.id`, conv.ID)
 	if err != nil {
@@ -135,9 +135,10 @@ func (s sqlStore) detail(ctx context.Context, key lookup) (snapshot, error) {
 	defer rows.Close()
 	for rows.Next() {
 		var item message
-		if err := rows.Scan(&item.ID, &item.Role, &item.Body, &item.CreatedAt, &item.AIAllowed, &item.Recalled, &item.HasImage); err != nil {
+		if err := rows.Scan(&item.ID, &item.Role, &item.Body, &item.CreatedAt, &item.AIAllowed, &item.Recalled, &item.ImageCount); err != nil {
 			return snapshot{}, err
 		}
+		item.HasImage = item.ImageCount > 0
 		out.Messages = append(out.Messages, item)
 	}
 	return out, rows.Err()
@@ -252,7 +253,7 @@ type change struct {
 	role, body        string
 	expectedVisitorID int64
 	aiAllowed         bool
-	image             []byte
+	images            [][]byte
 }
 
 func (s sqlStore) write(ctx context.Context, key lookup, op change) (conversation, int64, error) {
@@ -265,7 +266,7 @@ func (s sqlStore) write(ctx context.Context, key lookup, op change) (conversatio
 	if err != nil {
 		return conversation{}, 0, err
 	}
-	if len(op.image) > 0 {
+	if len(op.images) > 0 {
 		if conv.Mode != modeHuman {
 			return conv, 0, errConversationChanged
 		}
@@ -273,7 +274,7 @@ func (s sqlStore) write(ctx context.Context, key lookup, op change) (conversatio
 		if err = tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM support_message_images i JOIN support_messages m ON m.id=i.message_id WHERE m.conversation_id=$1`, conv.ID).Scan(&count); err != nil {
 			return conv, 0, err
 		}
-		if count >= 10 {
+		if count+len(op.images) > 10 {
 			return conv, 0, errImageLimit
 		}
 	}
@@ -313,8 +314,8 @@ func (s sqlStore) write(ctx context.Context, key lookup, op change) (conversatio
 	if err = tx.QueryRowContext(ctx, `INSERT INTO support_messages (conversation_id, role, body, ai_allowed) VALUES ($1,$2,$3,$4) RETURNING id`, conv.ID, op.role, op.body, conv.Mode == modeAssistant && op.aiAllowed).Scan(&messageID); err != nil {
 		return conv, 0, err
 	}
-	if len(op.image) > 0 {
-		if _, err = tx.ExecContext(ctx, `INSERT INTO support_message_images (message_id, content) VALUES ($1,$2)`, messageID, op.image); err != nil {
+	for index, image := range op.images {
+		if _, err = tx.ExecContext(ctx, `INSERT INTO support_message_images (message_id, image_index, content) VALUES ($1,$2,$3)`, messageID, index, image); err != nil {
 			return conv, 0, err
 		}
 	}

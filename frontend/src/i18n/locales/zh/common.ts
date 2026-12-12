@@ -284,6 +284,7 @@ export default {
     wechatGroupContactPrefix: '添加微信',
     wechatGroupContactId: 'ncwqwert',
     wechatGroupContactSuffix: '，免费领取体验额度。',
+    onlineSupportTrialNotice: '也可在工作日接待时段点击右下角「在线客服」，联系人工申领。',
     emailDomainRegistrationLimit:
       '该邮箱域名无法注册新账户。请使用主流邮箱注册；如需使用企业邮箱，请联系客服添加域名白名单。',
     emailSuffixNotAllowed: '该邮箱域名不在允许注册范围内。',

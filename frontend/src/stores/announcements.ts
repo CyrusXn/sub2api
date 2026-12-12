@@ -104,8 +104,8 @@ export const useAnnouncementStore = defineStore('announcements', () => {
     }
   }
 
-  async function markAllAsRead() {
-    const unread = announcements.value.filter((a) => !a.read_at)
+  async function markAllAsRead(ids?: number[]) {
+    const unread = announcements.value.filter((a) => !a.read_at && (!ids || ids.includes(a.id)))
     if (unread.length === 0) return
 
     try {

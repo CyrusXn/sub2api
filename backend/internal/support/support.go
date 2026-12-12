@@ -112,13 +112,14 @@ type conversation struct {
 }
 
 type message struct {
-	ID        int64     `json:"id"`
-	Role      string    `json:"role"`
-	Body      string    `json:"body"`
-	CreatedAt time.Time `json:"created_at"`
-	AIAllowed bool      `json:"-"`
-	HasImage  bool      `json:"has_image,omitempty"`
-	Recalled  bool      `json:"recalled,omitempty"`
+	ID         int64     `json:"id"`
+	Role       string    `json:"role"`
+	Body       string    `json:"body"`
+	CreatedAt  time.Time `json:"created_at"`
+	AIAllowed  bool      `json:"-"`
+	HasImage   bool      `json:"has_image,omitempty"`
+	ImageCount int       `json:"image_count,omitempty"`
+	Recalled   bool      `json:"recalled,omitempty"`
 }
 
 func (s *conversation) handoff() bool {
@@ -171,7 +172,7 @@ func (s *snapshot) visitor() snapshot {
 			if !cloned {
 				out.Messages, cloned = slices.Clone(s.Messages), true
 			}
-			out.Messages[i].Body, out.Messages[i].HasImage = "", false
+			out.Messages[i].Body, out.Messages[i].HasImage, out.Messages[i].ImageCount = "", false, 0
 		}
 	}
 	return out

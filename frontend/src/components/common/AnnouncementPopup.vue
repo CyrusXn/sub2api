@@ -85,6 +85,7 @@ import { marked } from 'marked'
 import DOMPurify from 'dompurify'
 import { useAnnouncementStore } from '@/stores/announcements'
 import { formatRelativeWithDateTime } from '@/utils/format'
+import { isMonitorAlertAnnouncement } from '@/utils/announcement'
 import Icon from '@/components/icons/Icon.vue'
 import type { Announcement, UserAnnouncement } from '@/types'
 import '@/styles/announcement-markdown.css'
@@ -112,7 +113,7 @@ const isVisible = computed(() => (
 const displayedAnnouncements = computed<PreviewAnnouncement[]>(() => (
   props.preview
     ? (props.announcement ? [props.announcement] : [])
-    : announcementStore.announcements
+    : announcementStore.announcements.filter(announcement => !isMonitorAlertAnnouncement(announcement))
 ))
 
 marked.setOptions({

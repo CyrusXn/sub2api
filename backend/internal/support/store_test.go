@@ -110,10 +110,10 @@ func TestSupportStoreReadsConsentWithoutExposingItThroughJSON(t *testing.T) {
 	mock.ExpectQuery(`SELECT id, mode, kind, contact, needs_reply, latest_visitor_id, updated_at FROM support_conversations WHERE credential_hash = $1 AND updated_at >= NOW() - INTERVAL '30 days'`).
 		WithArgs("digest").WillReturnRows(supportConversationRow(modeAssistant))
 	mock.ExpectQuery(`SELECT m.id, m.role, m.body, m.created_at, m.ai_allowed, m.recalled,
- EXISTS(SELECT 1 FROM support_message_images i WHERE i.message_id=m.id)
+ (SELECT COUNT(*) FROM support_message_images i WHERE i.message_id=m.id)
  FROM support_messages m JOIN support_conversations c ON c.id=m.conversation_id
  WHERE c.id=$1 AND m.id>=c.human_start_id ORDER BY m.id`).WithArgs(int64(2)).
-		WillReturnRows(sqlmock.NewRows([]string{"id", "role", "body", "created_at", "ai_allowed", "recalled", "has_image"}).AddRow(int64(4), "visitor", "question", time.Now(), true, false, false))
+		WillReturnRows(sqlmock.NewRows([]string{"id", "role", "body", "created_at", "ai_allowed", "recalled", "image_count"}).AddRow(int64(4), "visitor", "question", time.Now(), true, false, 0))
 	mock.ExpectRollback()
 	snapshot, err := (sqlStore{db}).detail(context.Background(), lookup{hash: "digest"})
 	if err != nil || len(snapshot.Messages) != 1 || !snapshot.Messages[0].AIAllowed {

@@ -148,6 +148,7 @@ func (s *AccountTestService) processCNProviderAdaptiveAnthropicStream(c *gin.Con
 			}
 			continue
 		}
+		captureRecoveryModelTestUsage(c, jsonStr, data["type"] == "message_delta")
 		if strict && data["error"] != nil {
 			return s.sendErrorAndEnd(c, "Anthropic stream returned an error")
 		}

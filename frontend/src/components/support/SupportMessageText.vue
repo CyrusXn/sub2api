@@ -2,16 +2,15 @@
 import { computed } from 'vue'
 import { RouterLink } from 'vue-router'
 import { useI18n } from 'vue-i18n'
+import { splitSupportQuote } from './useSupportMessageDraft'
 
-const props = defineProps<{ body: string; assistant?: boolean; actionsDisabled?: boolean; canClaim?: boolean; manualUrl?: string }>()
+const props = defineProps<{ body: string; assistant?: boolean; own?: boolean; actionsDisabled?: boolean; canClaim?: boolean; manualUrl?: string }>()
 const emit = defineEmits<{ navigate: []; handoff: []; trial: [] }>()
 const { t } = useI18n()
 
 // 兼容已有的文本引用协议；不把整条消息作为 Markdown 或 HTML 解析。
-const quotePattern = /^((?:> [^\n]*\n)*> [^\n]*)(?:\n\n([\s\S]*))?$/
-const quoted = computed(() => props.assistant ? null : props.body.match(quotePattern))
-const quote = computed(() => quoted.value?.[1].replace(/^> /gm, ''))
-const bodyText = computed(() => quoted.value ? quoted.value[2] ?? '' : props.body)
+const parsed = computed(() => props.assistant ? { quote: '', text: props.body } : splitSupportQuote(props.body))
+const bodyText = computed(() => parsed.value.text)
 
 // 仅识别已知入口；不渲染模型提供的 HTML、Markdown 链接或任意 URL。
 const actions = [
@@ -36,7 +35,8 @@ const linkParts = computed(() => {
 </script>
 
 <template>
-  <blockquote v-if="quote" class="whitespace-pre-wrap break-words border-l-[3px] border-current/30 pl-2 text-[0.8125rem] leading-5 opacity-75 [overflow-wrap:anywhere]">{{ quote }}</blockquote>
+  <blockquote v-if="parsed.quote" class="whitespace-pre-wrap break-words border-l-[3px] border-slate-500 pl-2 text-[0.8125rem] leading-5 text-slate-600 [overflow-wrap:anywhere]" :class="!own && 'dark:border-slate-400 dark:text-slate-300'">{{ parsed.quote }}</blockquote>
+  <slot />
   <p v-if="bodyText" class="whitespace-pre-wrap break-words [overflow-wrap:anywhere]"><template v-for="({ text, original, entry }, index) in linkParts" :key="index"><RouterLink
     v-if="entry && 'to' in entry" :to="entry.to" class="support-chat-link" @click="emit('navigate')">{{ text }}</RouterLink><button
     v-else-if="entry?.action === 'handoff'" type="button" data-support-message-handoff class="support-chat-link" :disabled="actionsDisabled" @click="emit('handoff')">{{ text }}</button><button

@@ -74,6 +74,8 @@ func RegisterAdminRoutes(
 				}
 			})
 			groupMonitor.GET("", h.ChannelMonitorV2.ListPublicGroupConfig)
+			groupMonitor.GET("/cost", h.ChannelMonitorV2.PublicGroupCost)
+			groupMonitor.GET("/:groupID/detail", h.ChannelMonitorV2.PublicGroupDetail)
 			groupMonitor.PUT("", h.ChannelMonitorV2.SavePublicGroupConfig)
 			groupMonitor.PUT("/batch", h.ChannelMonitorV2.SavePublicGroupConfigs)
 		}

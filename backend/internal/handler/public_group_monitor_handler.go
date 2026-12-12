@@ -1,8 +1,11 @@
 package handler
 
 import (
+	"database/sql"
 	"errors"
 	"net/http"
+	"strconv"
+	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/response"
 	"github.com/Wei-Shaw/sub2api/internal/service"
@@ -23,6 +26,34 @@ func (h *ChannelMonitorV2Handler) PublicGroupCards(c *gin.Context) {
 	response.Success(c, gin.H{"items": cards})
 }
 
+func (h *ChannelMonitorV2Handler) PublicGroupDetail(c *gin.Context) {
+	groupID, err := strconv.ParseInt(c.Param("groupID"), 10, 64)
+	if err != nil || groupID <= 0 {
+		response.BadRequest(c, "无效的分组")
+		return
+	}
+	source := c.Query("source")
+	checkedAt, err := time.Parse(time.RFC3339, c.Query("checked_at"))
+	if err != nil {
+		response.BadRequest(c, "无效的监控时间")
+		return
+	}
+	detail, err := h.service.PublicGroupMonitorDetail(c.Request.Context(), groupID, source, checkedAt)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			response.NotFound(c, "监控记录不存在或已失效")
+			return
+		}
+		if errors.Is(err, service.ErrPublicGroupMonitorConfig) {
+			response.BadRequest(c, "无效的监控样本")
+			return
+		}
+		response.ErrorFrom(c, err)
+		return
+	}
+	response.Success(c, detail)
+}
+
 func (h *ChannelMonitorV2Handler) ListPublicGroupConfig(c *gin.Context) {
 	configs, err := h.service.PublicGroupMonitorConfig(c.Request.Context())
 	if err != nil {
@@ -30,6 +61,25 @@ func (h *ChannelMonitorV2Handler) ListPublicGroupConfig(c *gin.Context) {
 		return
 	}
 	response.Success(c, gin.H{"items": configs})
+}
+
+func (h *ChannelMonitorV2Handler) PublicGroupCost(c *gin.Context) {
+	start, startErr := time.Parse(time.RFC3339, c.Query("start"))
+	end, endErr := time.Parse(time.RFC3339, c.Query("end"))
+	if startErr != nil || endErr != nil || !end.After(start) {
+		response.BadRequest(c, "无效的监控成本统计时间范围")
+		return
+	}
+	cost, err := h.service.PublicGroupMonitorCost(c.Request.Context(), start, end, queryList(c, "source"))
+	if errors.Is(err, service.ErrPublicGroupMonitorConfig) {
+		response.BadRequest(c, "请选择探针请求或智力检测")
+		return
+	}
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	response.Success(c, cost)
 }
 
 func (h *ChannelMonitorV2Handler) SavePublicGroupConfig(c *gin.Context) {

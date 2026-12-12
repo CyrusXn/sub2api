@@ -4,7 +4,7 @@ import { useI18n } from 'vue-i18n'
 import { adminSupport, visitorSupport } from '@/api/support'
 import { useSupportImagePreview } from './useSupportImage'
 import SupportImagePreview from './SupportImagePreview.vue'
-const props = defineProps<{ messageId: number; conversationId?: number; token?: string; staff?: boolean; local?: File }>()
+const props = withDefaults(defineProps<{ messageId: number; imageIndex?: number; conversationId?: number; token?: string; staff?: boolean; local?: File }>(), { imageIndex: 0 })
 const { t } = useI18n()
 const preview = useSupportImagePreview(() => props.local)
 const url = ref('')
@@ -20,7 +20,7 @@ watch(target, (el, _, onCleanup) => {
   observer.observe(el)
   onCleanup(() => observer.disconnect())
 })
-watch([visible, () => props.token, () => props.conversationId, () => props.messageId, () => props.local], async ([show, token, id, message, local], _, onCleanup) => {
+watch([visible, () => props.token, () => props.conversationId, () => props.messageId, () => props.imageIndex, () => props.local], async ([show, token, id, message, index, local], _, onCleanup) => {
   if (url.value) URL.revokeObjectURL(url.value)
   url.value = ''
   failed.value = false
@@ -28,7 +28,7 @@ watch([visible, () => props.token, () => props.conversationId, () => props.messa
   let cancelled = false
   onCleanup(() => { cancelled = true })
   try {
-    const blob = props.staff && id ? await adminSupport.image(id, message) : await visitorSupport.image(token!, message)
+    const blob = props.staff && id ? await adminSupport.image(id, message, index) : await visitorSupport.image(token!, message, index)
     if (!cancelled) {
       if (!blob.type.startsWith('image/') || !blob.size) throw new Error('Invalid support image response')
       url.value = URL.createObjectURL(blob)

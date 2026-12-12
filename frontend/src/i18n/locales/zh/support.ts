@@ -66,7 +66,7 @@ export default {
   offDuty: '非人工接待时段',
   wechatContact: '联系微信客服：',
   wechatAfterHours: '非接待时段可留言，或联系微信客服：',
-  claimTrial: '联系人工客服领取',
+  claimTrial: '联系客服免费体验',
   contactLabel: '选择联系方式',
   contactNote: '为防止恶意批量注册和重复领取，请填写一个可通过搜索找到你的 QQ 号或微信号，方便人工核实并与你联系。',
   backToAI: '返回 AI 客服',

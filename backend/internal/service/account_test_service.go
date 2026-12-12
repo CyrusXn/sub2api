@@ -2241,6 +2241,9 @@ func (s *AccountTestService) testOpenAIChatCompletionsConnection(
 	c.Writer.Flush()
 
 	payload := createOpenAIChatCompletionsTestPayload(testModelID, prompt)
+	if result := recoveryModelTest(c); result != nil && result.captureCost && strings.HasPrefix(apiURL, "https://api.openai.com/") {
+		payload["stream_options"] = map[string]any{"include_usage": true}
+	}
 	payloadBytes, _ := json.Marshal(payload)
 	lastUserPrompt := &prompt
 	if len(identityPrompts) > 0 && identityPrompts[0] != nil {
@@ -2858,6 +2861,7 @@ func (s *AccountTestService) processGeminiStream(c *gin.Context, body io.Reader)
 			}
 			continue
 		}
+		captureRecoveryModelTestUsage(c, jsonStr, gjson.Get(jsonStr, "candidates.0.finishReason").Exists() || gjson.Get(jsonStr, "response.candidates.0.finishReason").Exists())
 
 		if strict && data["error"] != nil {
 			return s.sendErrorAndEnd(c, "Gemini stream returned an error")
@@ -3009,6 +3013,7 @@ func (s *AccountTestService) processClaudeStream(c *gin.Context, body io.Reader)
 		if err := json.Unmarshal([]byte(jsonStr), &data); err != nil {
 			continue
 		}
+		captureRecoveryModelTestUsage(c, jsonStr, gjson.Get(jsonStr, "type").String() == "message_delta")
 
 		eventType, _ := data["type"].(string)
 
@@ -3080,6 +3085,7 @@ func (s *AccountTestService) processOpenAIChatCompletionsStream(c *gin.Context, 
 		if err := json.Unmarshal([]byte(jsonStr), &data); err != nil {
 			return s.sendErrorAndEnd(c, "Invalid Chat Completions response from /v1/chat/completions: expected JSON data")
 		}
+		captureRecoveryModelTestUsage(c, jsonStr, gjson.Get(jsonStr, "usage.prompt_tokens").Exists() && gjson.Get(jsonStr, "usage.completion_tokens").Exists())
 		seenJSON = true
 		if recoveryModelTest(c) != nil && data["error"] != nil {
 			return s.sendErrorAndEnd(c, "Chat Completions stream returned an error")
@@ -3160,8 +3166,8 @@ func (s *AccountTestService) processOpenAIStream(c *gin.Context, body io.Reader)
 			}
 			continue
 		}
-
 		eventType, _ := data["type"].(string)
+		captureRecoveryModelTestUsage(c, jsonStr, eventType == "response.completed" || eventType == "response.done" || eventType == "response.incomplete" || eventType == "response.failed")
 		if strict && (data["error"] != nil || eventType == "response.incomplete") {
 			return s.sendErrorAndEnd(c, "OpenAI response did not complete successfully")
 		}
@@ -3482,6 +3488,8 @@ func (s *AccountTestService) sendEvent(c *gin.Context, event TestEvent) {
 	if result := recoveryModelTest(c); result != nil {
 		// 恢复探针只关心结果，不缓存或输出上游正文。
 		switch event.Type {
+		case "test_start":
+			result.model = event.Model
 		case "content":
 			if !result.hasText && strings.TrimSpace(event.Text) != "" {
 				result.hasText = true

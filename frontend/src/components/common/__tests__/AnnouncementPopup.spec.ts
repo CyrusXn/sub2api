@@ -128,11 +128,12 @@ describe('AnnouncementPopup', () => {
     wrapper.unmount()
   })
 
-  it('renders all announcements in newest-first timeline order', async () => {
+  it('renders announcements in newest-first order without monitoring alerts', () => {
     const store = useAnnouncementStore()
     const oldest = { ...announcement, id: 1, title: 'Old announcement', created_at: '2026-07-22T00:00:00Z' }
     const newest = { ...announcement, id: 2, title: 'New announcement', created_at: '2026-07-24T00:00:00Z' }
-    store.announcements = [oldest, newest]
+    const alert = { ...newest, id: 3, title: '渠道监控告警：文本分组', notify_mode: 'silent' as const }
+    store.announcements = [oldest, newest, alert]
     store.currentPopup = newest
     const wrapper = mount(AnnouncementPopup)
 

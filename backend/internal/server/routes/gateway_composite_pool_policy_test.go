@@ -322,6 +322,7 @@ func newCompositePoolPolicyTestRouter(t *testing.T, in poolPolicyRouterInput) (*
 		nil,
 		nil,
 		nil,
+		nil,
 		compositeResolver,
 		cfg,
 	)

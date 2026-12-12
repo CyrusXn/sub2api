@@ -48,13 +48,39 @@ type PublicGroupMonitorGroup struct {
 }
 
 type PublicGroupMonitorPoint struct {
-	GroupID   int64     `json:"group_id"`
-	Source    string    `json:"source"`
-	Status    string    `json:"status"`
-	LatencyMs *int64    `json:"latency_ms"`
-	CheckedAt time.Time `json:"checked_at"`
-	Model     string    `json:"model,omitempty"`
-	Platform  string    `json:"platform,omitempty"`
+	GroupID       int64      `json:"group_id"`
+	Source        string     `json:"source"`
+	Status        string     `json:"status"`
+	LatencyMs     *int64     `json:"latency_ms"`
+	CheckedAt     time.Time  `json:"checked_at"`
+	Model         string     `json:"model,omitempty"`
+	Platform      string     `json:"platform,omitempty"`
+	AccountID     int64      `json:"-"`
+	AccountName   string     `json:"-"`
+	ResultText    string     `json:"-"`
+	AttemptedAt   *time.Time `json:"-"`
+	EstimatedCost *float64   `json:"-"`
+}
+
+type PublicGroupMonitorRequestDetail struct {
+	Source              string    `json:"source"`
+	CreatedAt           time.Time `json:"created_at"`
+	Status              string    `json:"status"`
+	Model               string    `json:"model"`
+	AccountName         string    `json:"account_name,omitempty"`
+	AccountID           int64     `json:"account_id,omitempty"`
+	ResultText          string    `json:"result_text,omitempty"`
+	FirstPacketMs       *int64    `json:"first_packet_ms,omitempty"`
+	FirstTokenMs        *int64    `json:"first_token_ms,omitempty"`
+	ClientFirstPacketMs *int64    `json:"client_first_packet_ms,omitempty"`
+	Message             string    `json:"message,omitempty"`
+}
+
+type PublicGroupMonitorDetail struct {
+	Truncated     bool                              `json:"truncated"`
+	Point         PublicGroupMonitorRequestDetail   `json:"point"`
+	Records       []PublicGroupMonitorRequestDetail `json:"records"`
+	CorrectAnswer bool                              `json:"correct_answer"`
 }
 
 type PublicGroupMonitorCard struct {
@@ -76,6 +102,8 @@ type PublicGroupMonitorRepository interface {
 	CollectPublicGroupMonitor(context.Context, []PublicGroupMonitorGroup, time.Time) error
 	ClaimPublicGroupMonitor(context.Context, PublicGroupMonitorGroup, time.Time, string) (bool, error)
 	FinishPublicGroupMonitor(context.Context, PublicGroupMonitorPoint) error
+	ReadPublicGroupMonitorDetail(context.Context, int64, string, time.Time, []string) (*PublicGroupMonitorDetail, error)
+	ReadPublicGroupMonitorCost(context.Context, time.Time, time.Time, []string) ([]PublicGroupMonitorCostSource, error)
 }
 
 func (s *ChannelMonitorV2Service) PublicGroupMonitorConfig(ctx context.Context) ([]PublicGroupMonitorGroup, error) {
@@ -116,6 +144,8 @@ func (s *ChannelMonitorV2Service) PublicGroupMonitorConfig(ctx context.Context) 
 }
 
 var publicGroupDomesticName = regexp.MustCompile(`(?i)(^|[^a-z0-9])(glm[0-9]*|deepseek|kimi|minimax|moonshot|zhipu|qwen|doubao)([^a-z0-9]|$)`)
+var publicMonitorTextFamily = regexp.MustCompile(`(?i)^(deepseek[-/]|glm[-0-9]|kimi[-/]|minimax[-/]|moonshot[-/]|qwen[-0-9]|mimo[-/]|hy[0-9]+-|gpt[-0-9]|o[1-9]([-./]|$)|claude[-/]|gemini[-/]|grok[-/])`)
+var publicMonitorNonText = regexp.MustCompile(`(?i)(^|[-_./])(vision|vl|omni|asr|stt|ocr|inpaint)([-_./0-9]|$)`)
 
 func publicGroupMonitorProvider(name, platform string, models []PublicGroupMonitorModel) string {
 	if domain.IsCNProviderPlatform(platform) || strings.Contains(name, "国模") || strings.Contains(name, "国产") || publicGroupDomesticName.MatchString(name) {
@@ -133,10 +163,14 @@ func publicGroupMonitorProvider(name, platform string, models []PublicGroupMonit
 	return platform
 }
 
-// 只有目录明确识别为对话/文本补全的模型才参与监控。
+// 文字能力和价格更新不是同一件事；已知文字系列的新版可入选，但未知价格不参与自动选价。
 func (s *ModelFactoryService) isPublicMonitorText(name string) bool {
-	if !IsModelQualityTextModel(name) || isImageGenerationModel(name) || isOpenAIImageModel(name) || isGrokMediaFamilyModel(name) {
+	if !IsModelQualityTextModel(name) || publicMonitorNonText.MatchString(name) || isImageGenerationModel(name) || isOpenAIImageModel(name) || isGrokMediaFamilyModel(name) {
 		return false
+	}
+	// 文字系列可能先出现在账号的模型映射里，价格表还未更新或命中了旧版别名。
+	if publicMonitorTextFamily.MatchString(lastSegment(strings.TrimSpace(name))) {
+		return true
 	}
 	p := s.plaza.pricingService.GetIdentifiedModelPricing(name)
 	return p != nil && (p.Mode == "chat" || p.Mode == "completion" || p.Mode == "responses")
@@ -187,10 +221,14 @@ func (g PublicGroupMonitorGroup) SelectedMonitorModel(source string) PublicGroup
 		}
 		return g.monitorModel(g.QuizModel, g.QuizPlatform)
 	}
-	if g.Model == "" && len(g.Models) > 0 {
+	if model := g.monitorModel(g.Model, g.Platform); model.Model != "" {
+		return model
+	}
+	// 旧配置可能指向已移出文字目录的模型，与自动选型使用同一安全兜底。
+	if len(g.Models) > 0 && g.Models[0].Available && g.Models[0].UnitPrice != nil {
 		return g.Models[0]
 	}
-	return g.monitorModel(g.Model, g.Platform)
+	return PublicGroupMonitorModel{}
 }
 
 func (s *ChannelMonitorV2Service) SavePublicGroupMonitorConfigs(ctx context.Context, inputs []PublicGroupMonitorConfig) error {
@@ -235,9 +273,7 @@ func selectPublicGroupHealth(points []PublicGroupMonitorPoint) *PublicGroupMonit
 }
 
 func (s *ChannelMonitorV2Service) PublicGroupMonitorCards(ctx context.Context, hours int) ([]PublicGroupMonitorCard, error) {
-	if s.settings == nil || !s.settings.GetChannelMonitorRuntime(ctx).Enabled {
-		return nil, ErrChannelMonitorDisabled
-	}
+	// 公开状态只认分组的启用配置，旧渠道监控开关不控制该页面。
 	groups, err := s.PublicGroupMonitorConfig(ctx)
 	if err != nil {
 		return nil, err
@@ -259,7 +295,12 @@ func (s *ChannelMonitorV2Service) PublicGroupMonitorCards(ctx context.Context, h
 			card.Quiz = &points
 		}
 		points := make([]PublicGroupMonitorPoint, 0, len(history[g.GroupID]))
+		from := now.Add(-time.Duration(hours) * time.Hour)
+		anchored := false
 		for _, p := range history[g.GroupID] {
+			if p.Source == "probe" && !s.publicMonitorFactory.isPublicMonitorText(p.Model) {
+				continue // 老版目录误纳入的视觉探针不代表文字渠道状态。
+			}
 			if p.Source == "quiz" && (card.Quiz == nil || p.Model != quiz.Model || p.Platform != quiz.Platform) {
 				continue
 			}
@@ -272,8 +313,11 @@ func (s *ChannelMonitorV2Service) PublicGroupMonitorCards(ctx context.Context, h
 				if card.Quiz != nil && len(*card.Quiz) < 24 {
 					*card.Quiz = append(*card.Quiz, p)
 				}
-			} else if !p.CheckedAt.Before(now.Add(-time.Duration(hours) * time.Hour)) {
+			} else if !p.CheckedAt.Before(from) {
 				card.Timeline = append(card.Timeline, p)
+			} else if !anchored && p.Status != "unknown" {
+				card.Timeline = append(card.Timeline, p)
+				anchored = true
 			}
 		}
 		card.Health = selectPublicGroupHealth(points)
@@ -281,6 +325,28 @@ func (s *ChannelMonitorV2Service) PublicGroupMonitorCards(ctx context.Context, h
 		cards = append(cards, card)
 	}
 	return cards, nil
+}
+
+func (s *ChannelMonitorV2Service) PublicGroupMonitorDetail(ctx context.Context, groupID int64, source string, checkedAt time.Time) (*PublicGroupMonitorDetail, error) {
+	if groupID <= 0 || (source != "traffic" && source != "quiz" && source != "probe") || checkedAt.IsZero() {
+		return nil, ErrPublicGroupMonitorConfig
+	}
+	var models []string
+	if source == "traffic" {
+		groups, err := s.PublicGroupMonitorConfig(ctx)
+		if err != nil {
+			return nil, err
+		}
+		for _, group := range groups {
+			if group.GroupID == groupID && group.Enabled {
+				for _, model := range group.Models {
+					models = append(models, model.Model)
+				}
+				break
+			}
+		}
+	}
+	return s.repo.ReadPublicGroupMonitorDetail(ctx, groupID, source, checkedAt.UTC().Truncate(time.Minute), models)
 }
 
 func publicGroupQuizCorrect(text string) bool { return strings.TrimSpace(text) == "21" }
@@ -317,7 +383,7 @@ func (s *ChannelMonitorV2Service) runPublicGroupMonitor(ctx context.Context, end
 				break
 			}
 			model := g.SelectedMonitorModel(source)
-			if model.Model == "" || (source == "probe" && g.Model == "" && model.UnitPrice == nil) {
+			if model.Model == "" || !model.Available || (source == "probe" && g.Model == "" && model.UnitPrice == nil) {
 				continue
 			}
 			claimed, err := s.repo.ClaimPublicGroupMonitor(ctx, g, end, source)
@@ -329,11 +395,12 @@ func (s *ChannelMonitorV2Service) runPublicGroupMonitor(ctx context.Context, end
 			}
 			budget--
 			point := s.probePublicGroup(ctx, g, model, end, source)
-			// 调度器退出时持久化占位仍会限制同组下一次扣费。
-			if ctx.Err() == nil {
-				if err := s.repo.FinishPublicGroupMonitor(ctx, point); err != nil {
-					return err
-				}
+			// 已尝试的请求即使遇到停机取消也可能扣费，给结果写入独立的短时限。
+			finishCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
+			err = s.repo.FinishPublicGroupMonitor(finishCtx, point)
+			cancel()
+			if err != nil {
+				return err
 			}
 		}
 	}
@@ -364,7 +431,7 @@ func (s *ChannelMonitorV2Service) probePublicGroup(ctx context.Context, g Public
 		if mapped != model.Model && !s.publicMonitorFactory.isPublicMonitorText(mapped) {
 			continue
 		}
-		return s.publicMonitorProbe.runPublicGroupProbe(ctx, account, point)
+		return s.publicMonitorProbe.runPublicGroupProbe(ctx, account, point, s.publicMonitorFactory.plaza.billingService)
 	}
 	return point
 }
@@ -376,34 +443,47 @@ func supportsPublicGroupProbe(account *Account) bool {
 		!account.IsBedrock() && (account.Platform != PlatformAntigravity || account.Type == AccountTypeAPIKey)
 }
 
-type publicGroupProbeUpstream struct{ HTTPUpstream }
+type publicGroupProbeUpstream struct {
+	HTTPUpstream
+	attemptedAt *time.Time
+}
 
-func (u publicGroupProbeUpstream) Do(req *http.Request, proxy string, id int64, concurrency int) (*http.Response, error) {
+func (u publicGroupProbeUpstream) start(req *http.Request) {
 	// 不提供重放请求体，避免传输层 Grok 兼容回退重新发起计费请求。
 	req.GetBody = nil
+	if u.attemptedAt != nil && u.attemptedAt.IsZero() {
+		*u.attemptedAt = time.Now().UTC()
+	}
+}
+
+func (u publicGroupProbeUpstream) Do(req *http.Request, proxy string, id int64, concurrency int) (*http.Response, error) {
+	u.start(req)
 	return u.HTTPUpstream.Do(req, proxy, id, concurrency)
 }
 
 func (u publicGroupProbeUpstream) DoWithTLS(req *http.Request, proxy string, id int64, concurrency int, profile *tlsfingerprint.Profile) (*http.Response, error) {
-	req.GetBody = nil
+	u.start(req)
 	return u.HTTPUpstream.DoWithTLS(req, proxy, id, concurrency, profile)
 }
 
-func (s *AccountTestService) runPublicGroupProbe(ctx context.Context, account *Account, point PublicGroupMonitorPoint) PublicGroupMonitorPoint {
+func (s *AccountTestService) runPublicGroupProbe(ctx context.Context, account *Account, point PublicGroupMonitorPoint, billing *BillingService) PublicGroupMonitorPoint {
+	point.AccountID = account.ID
+	point.AccountName = account.Name
 	if !supportsPublicGroupProbe(account) || s.httpUpstream == nil {
 		point.Status = "unknown"
 		return point
 	}
 	point.Status = MonitorStatusError
 	// 用严格文本测试路径判断完整响应，隔离监控和账号限流/故障写回。
-	probe := NewAccountTestService(nil, s.geminiTokenProvider, s.claudeTokenProvider, s.grokTokenProvider, nil, publicGroupProbeUpstream{s.httpUpstream}, s.cfg, s.tlsFPProfileService)
+	var attemptedAt time.Time
+	probe := NewAccountTestService(nil, s.geminiTokenProvider, s.claudeTokenProvider, s.grokTokenProvider, nil, publicGroupProbeUpstream{s.httpUpstream, &attemptedAt}, s.cfg, s.tlsFPProfileService)
 	probe.SetOpenAIGatewayService(s.openaiGatewayService)
 	probe.SetSettingService(s.settingService)
 	c, _ := gin.CreateTestContext(httptest.NewRecorder())
 	c.Request = httptest.NewRequestWithContext(ctx, http.MethodPost, "/", nil)
 	c.Set(accountTestBackgroundKey, true)
 	c.Set(textStreamTimingDisabledKey, true)
-	result := &recoveryModelTestResult{started: time.Now(), captureText: point.Source == "quiz"}
+	result := &recoveryModelTestResult{started: time.Now(), captureText: point.Source == "quiz", captureCost: true}
 	c.Set(recoveryModelTestKey, result)
 	prompt := "只回复 OK。"
 	if result.captureText {
@@ -417,10 +497,20 @@ func (s *AccountTestService) runPublicGroupProbe(ctx context.Context, account *A
 	} else {
 		err = probe.testLoadedAccountConnection(c, account, point.Model, prompt, AccountTestModeDefault, AccountTestOptions{})
 	}
+	if !attemptedAt.IsZero() {
+		point.AttemptedAt = &attemptedAt
+		point.EstimatedCost = estimatePublicMonitorCost(billing, account, result.model, attemptedAt, result.cost)
+	} else {
+		point.Status = "unknown"
+		return point
+	}
 	success := err == nil && result.completed && result.hasText && !result.failed
 	if result.hasText {
 		ms := result.firstTextMs
 		point.LatencyMs = &ms
+	}
+	if result.captureText && !result.textOverflow {
+		point.ResultText = result.text
 	}
 	switch {
 	case result.captureText:

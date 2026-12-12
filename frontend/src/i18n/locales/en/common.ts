@@ -286,6 +286,7 @@ export default {
     wechatGroupContactPrefix: 'Add us on WeChat:',
     wechatGroupContactId: 'ncwqwert',
     wechatGroupContactSuffix: ' to claim free trial credits.',
+    onlineSupportTrialNotice: 'During weekday support hours, you can also open Online Support at the bottom right and ask an agent for trial credits.',
     emailDomainRegistrationLimit:
       'This email domain cannot register another account. Please use a mainstream email, or contact support to add your enterprise domain to the allowlist.',
     emailSuffixNotAllowed: 'This email domain is not allowed for registration.',

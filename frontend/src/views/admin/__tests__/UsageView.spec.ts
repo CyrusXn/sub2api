@@ -4,6 +4,10 @@ import { defineComponent, ref } from 'vue'
 
 import UsageView from '../UsageView.vue'
 
+vi.mock('@/components/admin/usage/MonitorCostSummary.vue', () => ({
+  default: { template: '<div />' },
+}))
+
 // 真实 DateRangePicker 通过 defineExpose 暴露 refreshRange：默认动态预设「最近 24 小时」会重算
 // 区间并用 v-model 分两次回传起止值。VTU 自动桩件没有该方法会抛 TypeError 打断整个挂载，
 // 这里按同样语义补最小实现，页面刷新时的区间重置逻辑才能继续被真实覆盖。

@@ -5,6 +5,7 @@ package repository
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/DATA-DOG/go-sqlmock"
 	"github.com/Wei-Shaw/sub2api/internal/service"
@@ -37,4 +38,50 @@ func TestPublicGroupMonitorBatchSaveIsAtomic(t *testing.T) {
 			require.NoError(t, mock.ExpectationsWereMet())
 		})
 	}
+}
+
+func TestReadPublicGroupQuizDetailIncludesAccountAndAnswer(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	require.NoError(t, err)
+	defer db.Close()
+	checkedAt := time.Date(2026, 12, 11, 6, 30, 0, 0, time.UTC)
+	mock.ExpectQuery(`SELECT p\.group_id,p\.source,p\.status,p\.latency_ms,p\.checked_at,p\.model,p\.platform,p\.account_id,p\.account_name,p\.result_text`).
+		WithArgs(int64(9), "quiz", checkedAt).
+		WillReturnRows(sqlmock.NewRows([]string{"group_id", "source", "status", "latency_ms", "checked_at", "model", "platform", "account_id", "account_name", "result_text"}).
+			AddRow(int64(9), "quiz", "operational", int64(420), checkedAt, "reasoner", "openai", int64(123), "account-a", "21"))
+
+	detail, err := (&channelMonitorV2Repository{db: db}).ReadPublicGroupMonitorDetail(context.Background(), 9, "quiz", checkedAt, nil)
+	require.NoError(t, err)
+	require.Equal(t, "quiz", detail.Point.Source)
+	require.Equal(t, int64(123), detail.Point.AccountID)
+	require.Equal(t, "account-a", detail.Point.AccountName)
+	require.Equal(t, "21", detail.Point.ResultText)
+	require.True(t, detail.CorrectAnswer)
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+func TestReadPublicGroupTrafficDetailIncludesBothFirstPacketTimings(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	require.NoError(t, err)
+	defer db.Close()
+	checkedAt := time.Date(2026, 12, 11, 6, 30, 0, 0, time.UTC)
+	mock.ExpectQuery(`SELECT p\.group_id,p\.source,p\.status,p\.latency_ms,p\.checked_at,p\.model,p\.platform,p\.account_id,p\.account_name,p\.result_text`).
+		WithArgs(int64(9), "traffic", checkedAt).
+		WillReturnRows(sqlmock.NewRows([]string{"group_id", "source", "status", "latency_ms", "checked_at", "model", "platform", "account_id", "account_name", "result_text"}).
+			AddRow(int64(9), "traffic", "operational", int64(120), checkedAt, "model-a", "openai", nil, "", ""))
+	mock.ExpectQuery(`(?s)WITH targets.*SELECT u\.created_at,'operational'.*SELECT e\.created_at,'error'.*NULL::integer,NULL::integer,NULL::integer,'HTTP '\|\|e\.status_code`).WithArgs(checkedAt.Add(-time.Minute), checkedAt, "{9}", `{"model-a"}`).
+		WillReturnRows(sqlmock.NewRows([]string{"created_at", "status", "model", "account_name", "account_id", "first_packet_ms", "first_token_ms", "client_first_packet_ms", "message"}).
+			AddRow(checkedAt.Add(-30*time.Second), "operational", "model-a", "account-a", int64(123), int64(120), int64(100), int64(80), "").
+			AddRow(checkedAt.Add(-31*time.Second), "error", "model-a", "", nil, nil, nil, nil, "HTTP 503"))
+
+	detail, err := (&channelMonitorV2Repository{db: db}).ReadPublicGroupMonitorDetail(context.Background(), 9, "traffic", checkedAt, []string{"model-a"})
+	require.NoError(t, err)
+	require.Len(t, detail.Records, 2)
+	require.Equal(t, "traffic", detail.Records[0].Source)
+	require.Equal(t, int64(120), *detail.Records[0].FirstPacketMs)
+	require.Equal(t, int64(100), *detail.Records[0].FirstTokenMs)
+	require.Equal(t, int64(80), *detail.Records[0].ClientFirstPacketMs)
+	require.Equal(t, "HTTP 503", detail.Records[1].Message)
+	require.Zero(t, detail.Records[1].AccountID)
+	require.NoError(t, mock.ExpectationsWereMet())
 }

@@ -58,7 +58,7 @@ describe('support message attachments', () => {
     vi.mocked(adminSupport.image).mockResolvedValue(blob)
     vi.mocked(visitorSupport.image).mockResolvedValue(blob)
     const messages: SupportMessage[] = [
-      { id: 1, role: 'visitor', body: '这是截图', has_image: true, created_at: '' },
+      { id: 1, role: 'visitor', body: '> 引用\n\n这是截图', has_image: true, image_count: 2, created_at: '' },
       { id: 2, role: 'staff', body: '[图片]', has_image: true, created_at: '' },
       { id: 3, role: 'visitor', body: '[图片]', created_at: '' },
     ]
@@ -68,9 +68,11 @@ describe('support message attachments', () => {
     const text = wrapper.get('p')
     const bubble = text.element.parentElement!
     expect(bubble.querySelector('img')?.getAttribute('src')).toBe('blob:test')
-    expect(wrapper.findAll('img')).toHaveLength(2)
-    if (staff) expect(adminSupport.image).toHaveBeenCalledWith(10, 1)
-    else expect(visitorSupport.image).toHaveBeenCalledWith('fixture', 1)
+    expect(wrapper.findAll('img')).toHaveLength(3)
+    expect(bubble.firstElementChild?.tagName).toBe('BLOCKQUOTE')
+    expect(bubble.lastElementChild?.tagName).toBe('P')
+    if (staff) expect(adminSupport.image).toHaveBeenCalledWith(10, 1, 1)
+    else expect(visitorSupport.image).toHaveBeenCalledWith('fixture', 1, 1)
     await wrapper.get('img').trigger('error')
     expect(bubble.textContent).toContain('support.imageLoadFailed')
     wrapper.unmount()

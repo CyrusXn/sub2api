@@ -89,7 +89,7 @@ func TestPublicGroupProbeVertexDeniedDoesNotWriteAccountState(t *testing.T) {
 	cache.tokens[vertexServiceAccountCacheKey(account, key)] = "test-token"
 	upstream := &publicMonitorDeniedUpstream{}
 	probe := &AccountTestService{claudeTokenProvider: &ClaudeTokenProvider{tokenCache: cache}, httpUpstream: upstream}
-	point := probe.runPublicGroupProbe(context.Background(), account, PublicGroupMonitorPoint{Model: "claude-sonnet-4-6", Source: "probe"})
+	point := probe.runPublicGroupProbe(context.Background(), account, PublicGroupMonitorPoint{Model: "claude-sonnet-4-6", Source: "probe"}, nil)
 	require.Equal(t, 1, upstream.calls)
 	require.False(t, upstream.replayable)
 	require.Equal(t, MonitorStatusError, point.Status)
@@ -102,9 +102,20 @@ func TestPublicGroupProbeDoesNotUseBufferedAccountTestPaths(t *testing.T) {
 		{Platform: PlatformAnthropic, Type: AccountTypeBedrock},
 		{Platform: PlatformAntigravity, Type: AccountTypeOAuth},
 	} {
-		point := probe.runPublicGroupProbe(context.Background(), account, PublicGroupMonitorPoint{Model: "claude-sonnet-4-6", Source: "probe"})
+		point := probe.runPublicGroupProbe(context.Background(), account, PublicGroupMonitorPoint{Model: "claude-sonnet-4-6", Source: "probe"}, nil)
 		require.Equal(t, "unknown", point.Status)
 		require.Nil(t, point.LatencyMs)
 	}
 	require.Zero(t, upstream.calls)
+}
+
+func TestPublicMonitorTextWithoutPrice(t *testing.T) {
+	factory := &ModelFactoryService{plaza: &ModelPlazaService{}}
+	require.True(t, factory.isPublicMonitorText("deepseek-v4.1-flash"))
+	require.True(t, factory.isPublicMonitorText("mimo-v2.6-pro"))
+	require.False(t, factory.isPublicMonitorText("deepseek-v4-flash-vision-exp"))
+	require.False(t, factory.isPublicMonitorText("qwen3-omni"))
+	require.True(t, factory.isPublicMonitorText("models/gemini-8-flash"))
+	require.False(t, factory.isPublicMonitorText("unclassified-model"))
+	require.False(t, factory.isPublicMonitorText("gemini-8-embedding"))
 }

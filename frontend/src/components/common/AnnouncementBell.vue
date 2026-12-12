@@ -31,19 +31,19 @@
             class="flex max-h-[92vh] w-[96vw] max-w-[1280px] flex-col overflow-hidden rounded-2xl bg-white shadow-2xl ring-1 ring-black/5 dark:bg-dark-800 dark:ring-white/10"
             @click.stop
           >
-            <!-- Header with Gradient -->
             <div class="flex shrink-0 items-center justify-between border-b border-gray-100 px-5 py-4 dark:border-dark-700 sm:px-8">
                 <div>
                   <h2 class="text-xl font-semibold text-gray-900 dark:text-white">
                     {{ t('announcements.centerTitle') }}
                   </h2>
-                  <p v-if="unreadCount > 0" class="mt-1 text-sm text-gray-500 dark:text-gray-400">
-                    {{ unreadCount }} {{ t('announcements.unread') }}
+                  <p v-if="activeUnreadCount > 0" class="mt-1 text-sm text-gray-500 dark:text-gray-400">
+                    {{ activeUnreadCount }} {{ t('announcements.unread') }}
                   </p>
                 </div>
                 <div class="flex items-center gap-2">
                   <button
-                    v-if="unreadCount > 0"
+                    v-if="activeUnreadCount > 0"
+                    data-testid="announcement-mark-tab-read"
                     @click="markAllAsRead"
                     :disabled="loading"
                     class="rounded-lg bg-gray-900 px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-gray-700 disabled:opacity-50 dark:bg-white dark:text-gray-900 dark:hover:bg-gray-200"
@@ -59,7 +59,25 @@
                   </button>
                 </div>
               </div>
-            <div class="min-h-0 flex-1 overflow-y-auto px-5 py-5 sm:px-8 sm:py-7">
+            <div class="flex shrink-0 gap-2 border-b border-gray-100 px-5 pt-4 dark:border-dark-700 sm:px-8" role="tablist" :aria-label="t('announcements.centerTitle')">
+              <button
+                v-for="tab in notificationTabs"
+                :key="tab.id"
+                type="button"
+                role="tab"
+                :id="`notification-tab-${tab.id}`"
+                aria-controls="notification-category-panel"
+                :aria-selected="activeTab === tab.id"
+                :data-testid="`notification-tab-${tab.id}`"
+                class="-mb-px inline-flex items-center gap-2 border-b-2 px-3 py-2.5 text-sm font-semibold transition-colors"
+                :class="activeTab === tab.id ? 'border-blue-600 text-blue-700 dark:border-blue-400 dark:text-blue-300' : 'border-transparent text-gray-500 hover:text-gray-800 dark:text-gray-400 dark:hover:text-gray-200'"
+                @click="activeTab = tab.id"
+              >
+                {{ t(tab.label) }}
+                <span v-if="tab.unreadCount" class="rounded-full bg-red-100 px-2 py-0.5 text-xs font-semibold text-red-700 dark:bg-red-900/40 dark:text-red-300">{{ tab.unreadCount }}</span>
+              </button>
+            </div>
+            <div :key="activeTab" id="notification-category-panel" :aria-labelledby="`notification-tab-${activeTab}`" class="min-h-0 flex-1 overflow-y-auto px-5 py-5 sm:px-8 sm:py-7" role="tabpanel">
               <!-- Loading -->
               <div v-if="loading" class="flex items-center justify-center py-16">
                 <div class="relative">
@@ -69,9 +87,9 @@
               </div>
 
               <!-- Announcements List -->
-              <div v-else-if="announcements.length > 0" class="relative">
+              <div v-else-if="visibleAnnouncements.length > 0" class="relative">
                 <div
-                  v-for="(item, index) in sortedAnnouncements"
+                  v-for="(item, index) in visibleAnnouncements"
                   :key="item.id"
                   data-testid="announcement-timeline-item"
                   class="group relative border-b border-gray-200 pb-6 pl-7 pt-1 last:border-b-0 sm:pb-8 sm:pl-10 dark:border-dark-700"
@@ -79,7 +97,7 @@
                 >
                   <span class="absolute left-0 top-2 z-10 h-3 w-3 rounded-full border-2 border-white bg-emerald-500 ring-1 ring-emerald-200 dark:border-dark-800 dark:ring-emerald-900" />
                   <span
-                    v-if="index < sortedAnnouncements.length - 1"
+                    v-if="index < visibleAnnouncements.length - 1"
                     class="absolute bottom-0 left-[5px] top-5 w-px bg-gray-200 dark:bg-dark-600"
                   />
                   <div class="mb-2 flex flex-wrap items-center gap-x-3 gap-y-1">
@@ -112,8 +130,8 @@
                     </svg>
                   </div>
                 </div>
-                <p class="text-sm font-medium text-gray-900 dark:text-white">{{ t('announcements.empty') }}</p>
-                <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">{{ t('announcements.emptyDescription') }}</p>
+                <p class="text-sm font-medium text-gray-900 dark:text-white">{{ t(activeTab === 'monitor' ? 'announcements.monitorEmpty' : 'announcements.empty') }}</p>
+                <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">{{ t(activeTab === 'monitor' ? 'announcements.monitorEmptyDescription' : 'announcements.emptyDescription') }}</p>
               </div>
             </div>
             <div class="flex shrink-0 justify-end border-t border-gray-100 bg-gray-50/70 px-5 py-4 dark:border-dark-700 dark:bg-dark-900/40 sm:px-8">
@@ -269,6 +287,7 @@ import DOMPurify from 'dompurify'
 import { useAppStore } from '@/stores/app'
 import { useAnnouncementStore } from '@/stores/announcements'
 import { formatRelativeWithDateTime } from '@/utils/format'
+import { isMonitorAlertAnnouncement } from '@/utils/announcement'
 import type { UserAnnouncement } from '@/types'
 import Icon from '@/components/icons/Icon.vue'
 import '@/styles/announcement-markdown.css'
@@ -286,9 +305,21 @@ marked.setOptions({
 // Use store state (storeToRefs for reactivity)
 const { announcements, loading } = storeToRefs(announcementStore)
 const unreadCount = computed(() => announcementStore.unreadCount)
+type NotificationTab = 'announcements' | 'monitor'
+const activeTab = ref<NotificationTab>('announcements')
 const sortedAnnouncements = computed(() => [...announcements.value].sort((a, b) =>
   Date.parse(b.created_at) - Date.parse(a.created_at) || b.id - a.id
 ))
+const announcementItems = computed(() => sortedAnnouncements.value.filter(item => !isMonitorAlertAnnouncement(item)))
+const monitorItems = computed(() => sortedAnnouncements.value.filter(isMonitorAlertAnnouncement))
+const announcementUnreadCount = computed(() => announcementItems.value.filter(item => !item.read_at).length)
+const monitorUnreadCount = computed(() => monitorItems.value.filter(item => !item.read_at).length)
+const visibleAnnouncements = computed(() => activeTab.value === 'monitor' ? monitorItems.value : announcementItems.value)
+const activeUnreadCount = computed(() => activeTab.value === 'monitor' ? monitorUnreadCount.value : announcementUnreadCount.value)
+const notificationTabs = computed(() => [
+  { id: 'announcements' as const, label: 'announcements.tabAnnouncements', unreadCount: announcementUnreadCount.value },
+  { id: 'monitor' as const, label: 'announcements.tabMonitor', unreadCount: monitorUnreadCount.value },
+])
 
 // Local modal state
 const isModalOpen = ref(false)
@@ -341,8 +372,9 @@ async function markAsReadAndClose(id: number) {
 }
 
 async function markAllAsRead() {
+  const unread = visibleAnnouncements.value.filter(item => !item.read_at)
   try {
-    await announcementStore.markAllAsRead()
+    await announcementStore.markAllAsRead(unread.map(item => item.id))
     appStore.showSuccess(t('announcements.allMarkedAsRead'))
   } catch (err: any) {
     appStore.showError(err?.message || t('common.unknownError'))

@@ -12,7 +12,7 @@ import SupportMessages from './SupportMessages.vue'
 import SupportNotificationButton from './SupportNotificationButton.vue'
 import SupportTrialDialog from './SupportTrialDialog.vue'
 import { SupportError, visitorSupport, type SupportDetail, type SupportMessage } from '@/api/support'
-import { newStaffMessageIDs, notifySupport, readSupportValue, supportEvent, writeSupportValue } from './notifications'
+import { newStaffMessageIDs, notifySupport, readSupportValue, supportChatEvent, supportEvent, writeSupportValue } from './notifications'
 import { beginTrialIntent, consumeTrialIntent, handleSendEnter, unreadBadge } from './interactions'
 import { useSupportImage } from './useSupportImage'
 import { useSupportMessageDraft } from './useSupportMessageDraft'
@@ -30,6 +30,10 @@ const { launcher, launcherStyle, holding, dragging, startDrag, moveDrag, endDrag
 function openLauncher(event: MouseEvent) {
   preventDragClick(event)
   if (event.defaultPrevented) return
+  openChat()
+}
+function openChat() {
+  if (!props.showLauncher) return
   if (parkedUnread.value && parkedHuman.value && !human.value) {
     if (busy.value) { deferredLauncher = true; return }
     openHuman()
@@ -43,14 +47,14 @@ const parkedHuman = ref(readSupportValue(`${tokenKey}:human`))
 const detail = ref<SupportDetail>()
 const status = ref<Awaited<ReturnType<typeof visitorSupport.status>>>()
 const message = ref('')
-const pending = ref<{ body: string; image?: File }>()
-const recentImage = ref<{ id: number; file: File }>()
+const pending = ref<{ body: string; images?: File[] }>()
+const recentImage = ref<{ id: number; files: File[] }>()
 const { images, imageInvalid, paste, remove, clear: clearImages } = useSupportImage()
-const { composer, quote, draftError, clearQuote, cite, sendBody, reedit, cancelReedit } = useSupportMessageDraft(message, images, () => token.value)
+const { composer, quote, draftError, clearQuote, cite, sendBody, reedit, reedited, cancelReedit, takeDraft } = useSupportMessageDraft(message, images, () => token.value)
 function reeditMessage(original: SupportMessage) {
   const current = token.value
   if (busy.value || !current) return
-  void reedit(original, () => visitorSupport.image(current, original.id))
+  void reedit(original, index => visitorSupport.image(current, original.id, index))
 }
 async function recallMessage(original: SupportMessage) {
   const current = token.value
@@ -75,6 +79,7 @@ function useQuickQuestion(key: typeof quickQuestions[number]) {
 const error = ref('')
 const busy = ref(false)
 const aiRequest = ref<AbortController>()
+let restoreUnsentAI: (() => void) | undefined
 const loaded = ref(false)
 const unread = ref(0)
 const parkedUnread = ref(0)
@@ -243,6 +248,8 @@ function stopAI() {
   if (!aiRequest.value) return
   aiRequest.value.abort()
   aiRequest.value = undefined
+  restoreUnsentAI?.()
+  restoreUnsentAI = undefined
   revision++
   pending.value = undefined
   busy.value = false
@@ -260,24 +267,27 @@ async function perform(action: 'message' | 'general', quickText?: string) {
     return
   }
   const attachments = action === 'message' && quickText == null && human.value ? [...images.value] : []
-  let attachment = attachments[0]
   const body = action === 'message' ? sendBody((quickText ?? message.value).trim(), quickText == null) : ''
-  if (action === 'message' && !body && !attachment) return
+  if (action === 'message' && !body && !attachments.length) return
   if (body.length > 1600) { draftError.value = 'messageTooLong'; return }
   cancelReedit()
   busy.value = true
   revision++
   error.value = ''
   const writingToHuman = human.value
-  if (action === 'message') pending.value = { body, image: attachment }
+  const restoreDraft = action === 'message' && quickText == null ? takeDraft(clearImages) : undefined
+  if (action === 'message') pending.value = { body, images: attachments }
   const previousToken = token.value
   let writing = false
   let refreshAfterFailure = false
   const allowAI = !writingToHuman && status.value?.ai_enabled === true
   const request = action === 'message' && !writingToHuman ? new AbortController() : undefined
-  if (request) aiRequest.value = request
+  if (request) {
+    aiRequest.value = request
+    restoreUnsentAI = restoreDraft
+  }
   const signal = request?.signal
-  const write = (current: string) => action === 'message' ? (attachment ? visitorSupport.sendImage(current, attachment, body) :
+  const write = (current: string) => action === 'message' ? (attachments.length ? visitorSupport.sendImage(current, attachments, body) :
     signal ? visitorSupport.send(current, body, allowAI, signal) : visitorSupport.send(current, body, allowAI)) :
     visitorSupport.handoff(current, 'general', '')
   try {
@@ -291,6 +301,7 @@ async function perform(action: 'message' | 'general', quickText?: string) {
     let value: SupportDetail
     try {
       writing = true
+      if (request) restoreUnsentAI = undefined
       value = await write(current)
     } catch (err) {
       // 只在服务端确认没有写入旧会话时重试；不把人工消息悄悄转给助手。
@@ -301,37 +312,22 @@ async function perform(action: 'message' | 'general', quickText?: string) {
       value = await write(current)
     }
     if (!mounted || signal?.aborted || current !== token.value) return
-    function accept(result: SupportDetail, file?: File) {
-      if (file && result.sent_image_id) recentImage.value = { id: result.sent_image_id, file }
-      apply(result)
-      loaded.value = true
-      if (file) remove(0)
-    }
-    accept(value, attachment)
-    if (action === 'message' && quickText == null) {
-      message.value = ''
-      clearQuote()
-      // 现有接口一次接收一张图片；只清掉已确认发送的图片，失败的留在草稿里。
-      for (const file of attachments.slice(1)) {
-        attachment = file
-        pending.value = { body: '', image: file }
-        const result = await visitorSupport.sendImage(current, file, '')
-        if (!mounted || current !== token.value) return
-        accept(result, file)
-      }
-      clearImages()
-    }
+    if (attachments.length && value.sent_image_id) recentImage.value = { id: value.sent_image_id, files: attachments }
+    apply(value)
+    loaded.value = true
   } catch (err) {
-    if (signal?.aborted) return
+    if (!mounted || signal?.aborted) return
+    restoreDraft?.()
     if (action === 'general' && previousToken && !writingToHuman) {
       if (mounted) restoreConversation(previousToken, true)
       writeSupportValue(`${tokenKey}:ai`, '')
     } else if (err instanceof SupportError && err.conversationExpired) restart()
     refreshAfterFailure = action === 'message' && writing && (!(err instanceof SupportError) || err.status >= 500)
-    error.value = refreshAfterFailure ? 'sendFailed' : attachment && err instanceof SupportError && [400, 409, 413].includes(err.status) ? 'imageFailed' : supportErrorKey(err)
+    error.value = refreshAfterFailure ? 'sendFailed' : attachments.length && err instanceof SupportError && [400, 409, 413].includes(err.status) ? 'imageFailed' : supportErrorKey(err)
   } finally {
     if (!request || aiRequest.value === request) {
       aiRequest.value = undefined
+      restoreUnsentAI = undefined
       pending.value = undefined
       busy.value = false
       if (mounted && token.value && (!loaded.value || refreshAfterFailure)) void sync()
@@ -408,6 +404,7 @@ onMounted(() => {
   mounted = true
   if (props.userId && consumeTrialIntent()) void openTrial()
   window.addEventListener(supportEvent, openTrial)
+  window.addEventListener(supportChatEvent, openChat)
   window.addEventListener('focus', syncVisible)
   document.addEventListener('visibilitychange', syncVisible)
   poll = setInterval(() => void sync(), 12000)
@@ -418,6 +415,7 @@ onUnmounted(() => {
   aiRequest.value?.abort()
   clearInterval(poll)
   window.removeEventListener(supportEvent, openTrial)
+  window.removeEventListener(supportChatEvent, openChat)
   window.removeEventListener('focus', syncVisible)
   document.removeEventListener('visibilitychange', syncVisible)
 })
@@ -457,7 +455,7 @@ onUnmounted(() => {
         <a v-if="docUrl" :href="docUrl" class="support-nav-button bg-indigo-100 text-indigo-900 hover:bg-indigo-200 dark:bg-indigo-900 dark:text-indigo-100 dark:hover:bg-indigo-800" target="_blank" rel="noopener noreferrer">{{ t('home.publicCatalog.manual') }} <Icon name="chevronRight" size="sm" aria-hidden="true" /></a>
         <button v-if="canClaim" type="button" class="support-nav-button !basis-auto bg-amber-200 font-bold text-amber-950 hover:bg-amber-300" :disabled="busy" @click="openTrial">{{ t('support.claimTrial') }}</button>
       </div>
-      <SupportMessages :messages="visibleMessages" :conversation-id="detail?.id" :token="token" :human="human" :pending="pending" :recent-image="recentImage" :responding="responding" :visitor-name="visitorName" :actions-disabled="busy || !loaded"
+      <SupportMessages :messages="visibleMessages" :conversation-id="detail?.id" :token="token" :human="human" :pending="pending" :recent-image="recentImage" :reedited="reedited" :responding="responding" :visitor-name="visitorName" :actions-disabled="busy || !loaded"
         :can-claim="canClaim" :manual-url="docUrl" class="flex-1 !min-h-28 rounded-xl border border-slate-200 dark:border-dark-700" @cite="cite($event, t('support.imageAlt'))" @reedit="reeditMessage" @recall="recallMessage" @navigate="open = false" @handoff="openHuman" @trial="openTrial">
         <template #after-message="{ message: item }">
           <div v-if="item.id === latestAIId" data-support-ai-note class="mt-1.5 max-w-[90%] rounded-lg border border-amber-200 bg-amber-50 px-2.5 py-1.5 text-xs leading-5 text-amber-950 dark:border-amber-700/60 dark:bg-amber-950/40 dark:text-amber-200">
@@ -480,7 +478,7 @@ onUnmounted(() => {
       <form class="shrink-0 space-y-2" @submit.prevent="perform('message')">
         <p class="text-xs leading-5 text-slate-500 dark:text-dark-300">{{ t(human ? 'support.humanPrivacy' : status?.ai_enabled ? 'support.aiPrivacy' : 'support.helpPrivacy') }}</p>
         <div class="rounded-xl border border-slate-200 bg-white focus-within:border-indigo-500 focus-within:ring-2 focus-within:ring-indigo-500/30 dark:border-dark-700 dark:bg-dark-900">
-          <SupportComposerExtras :quote="quote" :images="!pending?.image ? images : []" :disabled="busy" @remove="remove" @clear-quote="clearQuote" />
+          <SupportComposerExtras :quote="quote" :images="images" :disabled="busy" @remove="remove" @clear-quote="clearQuote" />
           <textarea ref="composer" v-model="message" rows="2" maxlength="1600" class="input block min-h-12 resize-y !border-0 !bg-transparent !shadow-none !ring-0" aria-describedby="support-send-shortcuts" :aria-label="t('support.writeMessage')" :placeholder="t('support.writeMessageWithImage')" :readonly="busy || historyLoading" @paste="!busy && !historyLoading && paste($event)" @keydown.enter="handleSendEnter($event, () => perform('message'))" />
         </div>
         <p v-if="draftError" role="alert" class="text-xs text-red-700 dark:text-red-300">{{ t(`support.${draftError}`) }}</p>

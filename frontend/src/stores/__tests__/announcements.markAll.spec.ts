@@ -64,4 +64,16 @@ describe('mark all announcements read', () => {
     expect(store.announcements[0].read_at).toBeTruthy()
     expect(store.announcements[1].read_at).toBeFalsy()
   })
+
+  it('marks only the explicitly selected notification category as read', async () => {
+    const store = useAnnouncementStore()
+    store.announcements = [announcement(1), announcement(2)]
+    markRead.mockResolvedValue(undefined)
+
+    await store.markAllAsRead([2])
+
+    expect(markRead.mock.calls).toEqual([[2]])
+    expect(store.announcements[0].read_at).toBeFalsy()
+    expect(store.announcements[1].read_at).toBeTruthy()
+  })
 })

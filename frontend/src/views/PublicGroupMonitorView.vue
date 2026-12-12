@@ -52,32 +52,58 @@
             </dl>
             <div class="mt-auto border-t border-slate-100 pt-3 dark:border-dark-700">
               <div class="flex justify-between gap-2 text-xs font-semibold text-slate-600 dark:text-slate-300"><span>{{ tr('监控记录', 'Health history') }} · {{ displayedRange }}</span></div>
-              <div v-if="card.health" class="mt-2 flex h-7 items-end gap-1" :aria-label="tr('历史采样', 'Sample timeline')">
-                <span v-for="({ point, carried }, idx) in timelineBars(card.timeline, card.last_signal)" :key="idx" class="min-w-0 flex-1 rounded-sm" :class="point ? ['h-full', tone[point.status]] : 'h-full bg-slate-100 dark:bg-dark-700'" :title="point ? `${carried ? tr('沿用状态', 'Carried forward') + ' · ' : ''}${formatTime(point.checked_at)} · ${statusLabel(point.status)} · ${sourceLabel(point)}` : undefined" />
+              <div class="mt-2 flex h-7 items-end gap-1" :aria-label="tr('历史采样', 'Sample timeline')">
+                <button v-for="(point, idx) in monitorTimeline(card.timeline, through, rangeMs[displayedRange])" :key="idx" type="button" :disabled="!auth.isAdmin || !point" class="monitor-segment h-full min-w-0 flex-1 rounded-sm focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-500" :class="point ? tone[point.status] : 'bg-slate-100 dark:bg-dark-700'" :aria-label="point ? `${formatTime(point.checked_at)} · ${statusLabel(point.status)}` : tr('未观测', 'Not observed')" @click="point && openDetail(card, point)" />
               </div>
             </div>
             <div v-if="card.quiz" class="mt-4 rounded-xl border border-sky-100 bg-sky-50/70 px-3 py-2.5 dark:border-sky-900 dark:bg-sky-950/40">
               <div class="flex justify-between gap-2 text-xs font-semibold text-slate-700 dark:text-slate-200"><span>{{ tr('智力检测', 'Reasoning check') }}</span><span class="text-slate-500 dark:text-slate-400">{{ tr('糖果题 · 最近 24 次', 'Candy puzzle · Latest 24 checks') }}</span></div>
               <div class="mt-2 flex h-5 items-end gap-1">
-                <span v-for="(point, idx) in quizBars(card.quiz)" :key="idx" class="min-w-0 flex-1 rounded-sm" :class="point ? ['h-full', tone[point.status]] : 'h-1 bg-sky-100 dark:bg-dark-700'" :title="point ? `${formatTime(point.checked_at)} · ${quizLabel(point.status)}` : tr('暂无检测', 'No check')" />
+                <button v-for="(point, idx) in quizBars(card.quiz)" :key="idx" type="button" :disabled="!auth.isAdmin || !point" class="monitor-segment min-w-0 flex-1 rounded-sm focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-500" :class="point ? ['h-full', tone[point.status]] : 'h-1 bg-sky-100 dark:bg-dark-700'" :aria-label="point ? `${formatTime(point.checked_at)} · ${quizLabel(point.status)}` : tr('暂无检测', 'No check')" @click="point && openDetail(card, point)" />
               </div>
             </div>
           </article>
         </section>
       </div>
     </main>
+    <Teleport to="body">
+      <div v-if="detailOpen" class="fixed inset-0 z-[120] flex items-center justify-center bg-black/50 p-4" role="presentation" @click.self="closeDetail">
+        <section class="max-h-[85vh] w-full max-w-3xl overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl dark:border-dark-700 dark:bg-dark-900" role="dialog" aria-modal="true" :aria-label="tr('监控记录详情', 'Monitor record details')">
+          <header class="flex items-center justify-between border-b border-slate-200 px-5 py-4 dark:border-dark-700">
+            <div><h2 class="text-lg font-bold text-slate-900 dark:text-white">{{ tr('监控记录详情', 'Monitor record details') }}</h2><p v-if="selectedPoint" class="mt-1 text-sm text-slate-500">{{ selectedCard?.name }} · {{ formatTime(selectedPoint.checked_at) }} · {{ statusLabel(selectedPoint.status) }}</p></div>
+            <button type="button" class="rounded-lg px-3 py-1.5 text-sm font-semibold text-slate-600 focus-visible:outline focus-visible:outline-2 focus-visible:outline-indigo-500 dark:text-slate-300" @click="closeDetail">{{ tr('关闭', 'Close') }}</button>
+          </header>
+          <div class="max-h-[65vh] overflow-auto p-5">
+            <p v-if="detailLoading" role="status" class="text-sm text-slate-500">{{ tr('正在读取详情…', 'Loading details…') }}</p>
+            <p v-else-if="detailError" role="alert" class="text-sm text-red-600">{{ tr('读取详情失败，请刷新后重试。', 'Could not load details. Refresh and try again.') }}</p>
+            <template v-else-if="detail">
+            <p v-if="detail.point.source === 'traffic'" class="mb-4 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs leading-5 text-amber-900 dark:border-amber-900/70 dark:bg-amber-950/40 dark:text-amber-200">{{ tr('监控颜色只按服务端首字（实际写出并 Flush 的时间）判断。使用记录可能显示上游或客户端首字；成功请求若没有服务端首字数据，监控会显示黄色，不会用其他计时口径代替。', 'Monitor colors use only the server first packet (written and flushed). Usage records may show upstream or client timing; successful requests without server timing are yellow, and other timing sources are not substituted.') }}</p>
+            <template v-if="detail.point.source !== 'traffic'">
+              <dl class="grid gap-3 sm:grid-cols-2"><div><dt class="text-xs text-slate-500">{{ tr('检测结果', 'Result') }}</dt><dd v-if="detail.point.source === 'quiz'" class="mt-1 font-semibold" :class="detail.correct_answer ? 'text-emerald-600' : 'text-red-600'">{{ detail?.correct_answer ? tr('回答正确：21', 'Correct: 21') : tr('回答错误或未获得有效答案', 'Incorrect or no valid answer') }}</dd><dd v-else class="mt-1 font-semibold">{{ statusLabel(selectedPoint?.status ?? 'unknown') }}<span v-if="detail.point.first_packet_ms != null"> · {{ detail.point.first_packet_ms }} ms</span></dd></div><div><dt class="text-xs text-slate-500">{{ tr('调用账号', 'Account') }}</dt><dd class="mt-1 font-semibold text-slate-900 dark:text-white">{{ detail?.point.account_name || tr('未取得可用账号', 'No account available') }}<span v-if="detail?.point.account_id" class="ml-1 text-xs text-slate-500">#{{ detail.point.account_id }}</span></dd></div><div class="sm:col-span-2"><dt class="text-xs text-slate-500">{{ tr('模型 / 检测时间', 'Model / checked at') }}</dt><dd class="mt-1 text-slate-800 dark:text-slate-200">{{ detail?.point.model }} · {{ detail ? formatTime(detail.point.created_at) : '' }}</dd></div><div v-if="detail.point.source === 'quiz'" class="sm:col-span-2"><dt class="text-xs text-slate-500">{{ tr('模型回答', 'Model response') }}</dt><dd class="mt-1 whitespace-pre-wrap break-words rounded-lg bg-slate-50 p-3 text-sm dark:bg-dark-800">{{ detail?.point.result_text || tr('没有收到文本回复', 'No text response received') }}</dd></div></dl>
+            </template>
+            <template v-else>
+              <p v-if="!detail?.records.length" class="text-sm text-slate-500">{{ tr('该分钟没有可显示的明细记录。', 'No request details are available for this minute.') }}</p>
+              <div v-else class="space-y-3"><article v-for="(record, idx) in detail.records" :key="`${record.created_at}-${idx}`" class="rounded-xl border border-slate-200 p-3 dark:border-dark-700"><div class="flex flex-wrap items-center justify-between gap-2"><strong :class="record.status === 'error' ? 'text-red-600' : 'text-emerald-600'">{{ record.status === 'error' ? tr('失败请求', 'Failed request') : tr('成功请求', 'Successful request') }}</strong><time class="text-xs text-slate-500">{{ formatTime(record.created_at) }}</time></div><p class="mt-1 text-sm text-slate-700 dark:text-slate-200">{{ tr('账号', 'Account') }}：{{ record.account_name || '—' }}<span v-if="record.account_id"> (#{{ record.account_id }})</span> · {{ record.model }}</p><p class="mt-1 text-xs text-slate-500">{{ tr('监控首字（服务端 Flush）', 'Monitor first packet (server Flush)') }}：{{ record.first_packet_ms == null ? '—' : `${record.first_packet_ms} ms` }} · {{ tr('上游首字', 'Upstream first token') }}：{{ record.first_token_ms == null ? '—' : `${record.first_token_ms} ms` }} · {{ tr('客户端首字', 'Client first packet') }}：{{ record.client_first_packet_ms == null ? '—' : `${record.client_first_packet_ms} ms` }}</p><p v-if="record.message" class="mt-1 break-words text-xs text-red-600">{{ record.message }}</p></article></div>
+              <p v-if="detail.truncated" class="mt-3 text-xs text-slate-500">{{ tr('仅显示该分钟最近 200 条记录。', 'Showing only the latest 200 records for this minute.') }}</p>
+            </template>
+            </template>
+          </div>
+        </section>
+      </div>
+    </Teleport>
   </component>
 </template>
 
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { listPublicGroupMonitor, type GroupHealth, type GroupMonitorPoint, type MonitorRange, type PublicGroupMonitorCard } from '@/api/publicGroupMonitor'
+import { getPublicGroupMonitorDetail, listPublicGroupMonitor, type GroupHealth, type GroupMonitorPoint, type MonitorRange, type PublicGroupMonitorCard, type PublicGroupMonitorDetail } from '@/api/publicGroupMonitor'
 import AppLayout from '@/components/layout/AppLayout.vue'
 import Icon from '@/components/icons/Icon.vue'
 import PlazaNavBar from '@/components/modelPlaza/PlazaNavBar.vue'
 import { useAppStore } from '@/stores/app'
 import { useAuthStore } from '@/stores/auth'
+import { monitorTimeline } from './publicGroupMonitorTimeline'
 import { monitorProviders, orderMonitorCards } from './publicGroupMonitorOrder'
 
 const { locale } = useI18n()
@@ -92,39 +118,52 @@ const statuses: GroupHealth[] = ['operational', 'degraded', 'error']
 const tone: Record<GroupHealth, string> = { operational: 'bg-emerald-500', degraded: 'bg-amber-400', error: 'bg-red-500', unknown: 'bg-slate-300 dark:bg-slate-600' }
 const statusLabel = (status: GroupHealth) => ({ operational: tr('健康', 'Healthy'), degraded: tr('延迟', 'Slow'), error: tr('错误', 'Error'), unknown: '—' })[status]
 const quizLabel = (status: GroupHealth) => status === 'operational' ? tr('正确', 'Correct') : status === 'error' ? tr('未通过', 'Failed') : tr('暂无有效检测', 'Not checked')
-const sourceLabel = (point: GroupMonitorPoint) => point.source === 'traffic' ? tr('真实请求', 'Live traffic') : tr('补充探针', 'Catch-up probe')
 const providerLabel = (provider: string) => ({ openai: 'OpenAI', anthropic: 'Claude', gemini: 'Gemini', grok: 'Grok', domestic: tr('国模', 'Chinese models'), composite: tr('混合分组', 'Composite') })[provider] ?? provider
 const formatTime = (value: string) => new Intl.DateTimeFormat(locale.value, { timeZone: 'Asia/Shanghai', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(new Date(value))
 const cards = ref<PublicGroupMonitorCard[]>([])
+const detailOpen = ref(false)
+const detailLoading = ref(false)
+const detailError = ref(false)
+const detail = ref<PublicGroupMonitorDetail>()
+const selectedCard = ref<PublicGroupMonitorCard>()
+const selectedPoint = ref<GroupMonitorPoint>()
 const selected = ref('')
 const visibleCards = computed(() => orderMonitorCards(cards.value, selected.value))
 const loading = ref(true)
 const failure = ref<'notAvailableHere' | 'loadFailed'>()
 const through = ref(Date.now())
 let request: AbortController | undefined
+let detailRequest: AbortController | undefined
 let timer: number
-
-function timelineBars(points: GroupMonitorPoint[], latest?: GroupMonitorPoint | null) {
-  const slots: (GroupMonitorPoint | undefined)[] = Array.from({ length: 24 })
-  const span = rangeMs[displayedRange.value]
-  for (const point of points) {
-    if (point.status === 'unknown') continue
-    const elapsed = Date.parse(point.checked_at) - (through.value - span)
-    if (elapsed < 0) continue
-    const idx = Math.min(23, Math.floor(elapsed / span * 24))
-    // 接口按时间倒序，保留每段最新状态。
-    slots[idx] ??= point
-  }
-  // 空闲时段沿用同一分组时间上下一次实测；尾端尚无后继，沿用最近一次实测。
-  const carry = [...slots].reverse().find(Boolean) ?? latest ?? undefined
-  return slots.map((point, idx) => {
-    if (point) return { point, carried: false }
-    return { point: slots.slice(idx + 1).find(Boolean) ?? carry, carried: true }
-  })
-}
 
 function quizBars(points: GroupMonitorPoint[]) {
   return [...Array<undefined>(Math.max(0, 24 - points.length)).fill(undefined), ...points.slice(0, 24).reverse()]
+}
+
+async function openDetail(card: PublicGroupMonitorCard, point: GroupMonitorPoint) {
+  if (!auth.isAdmin) return
+  detailRequest?.abort()
+  const current = new AbortController()
+  detailRequest = current
+  selectedCard.value = card
+  selectedPoint.value = point
+  detailOpen.value = true
+  detail.value = undefined
+  detailError.value = false
+  detailLoading.value = true
+  try {
+    const data = await getPublicGroupMonitorDetail(card.id, point, current.signal)
+    if (!current.signal.aborted) detail.value = data
+  } catch {
+    if (!current.signal.aborted) detailError.value = true
+  } finally {
+    if (detailRequest === current) detailLoading.value = false
+  }
+}
+function closeDetail() {
+  detailRequest?.abort()
+  detailOpen.value = false
+  detail.value = undefined
 }
 
 async function load() {
@@ -156,5 +195,10 @@ onMounted(() => {
   void load()
   timer = window.setInterval(() => { if (!loading.value && !document.hidden) void load() }, 60_000)
 })
-onUnmounted(() => { request?.abort(); window.clearInterval(timer) })
+onUnmounted(() => { request?.abort(); detailRequest?.abort(); window.clearInterval(timer) })
 </script>
+
+<style scoped>
+.monitor-segment { transition: none; }
+.monitor-segment:hover { filter: none; transform: none; box-shadow: none; }
+</style>

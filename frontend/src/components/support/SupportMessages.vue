@@ -4,12 +4,13 @@ import { useI18n } from 'vue-i18n'
 import type { SupportMessage } from '@/api/support'
 import SupportImage from './SupportImage.vue'
 import SupportMessageText from './SupportMessageText.vue'
-import { supportMessageBody } from './useSupportMessageDraft'
+import { supportImageCount, supportMessageBody } from './useSupportMessageDraft'
 
 const props = defineProps<{
   messages: SupportMessage[]; staff?: boolean; conversationId?: number; token?: string; human?: boolean
-  pending?: { body: string; image?: File }
-  recentImage?: { id: number; file: File }
+  pending?: { body: string; images?: File[] }
+  recentImage?: { id: number; files: File[] }
+  reedited?: Set<number>
   responding?: 'thinking' | 'waitingForStaff'
   visitorName?: string; actionsDisabled?: boolean
   visitorReadStaffId?: number; canClaim?: boolean; manualUrl?: string
@@ -98,7 +99,7 @@ watch([() => props.conversationId, () => props.messages.at(-1)?.id, () => props.
     <div v-for="message in messages" :key="message.id" class="flex shrink-0 flex-col" :class="owned(message) ? 'items-end' : 'items-start'">
       <div v-if="recalled(message) && !(staff && message.role === 'visitor')" class="self-center text-center text-xs text-slate-500 dark:text-dark-300">
         {{ t('support.messageRecalled') }}
-        <button v-if="owned(message)" type="button" class="support-quick-link ml-1" :disabled="actionsDisabled" @click="emit('reedit', message)">{{ t('support.reeditMessage') }}</button>
+        <button v-if="owned(message) && !reedited?.has(message.id)" type="button" class="support-quick-link ml-1" :disabled="actionsDisabled" @click="emit('reedit', message)">{{ t('support.reeditMessage') }}</button>
       </div>
       <template v-else>
         <span class="mb-1 max-w-full break-all text-xs text-slate-500 dark:text-dark-300">{{ sender(message.role) }}</span>
@@ -106,8 +107,11 @@ watch([() => props.conversationId, () => props.messages.at(-1)?.id, () => props.
           <span v-if="staff && message.role === 'staff' && visitorReadStaffId != null" data-support-receipt class="mb-1 shrink-0 whitespace-nowrap text-xs text-slate-600 dark:text-dark-200">{{ t(message.id <= visitorReadStaffId ? 'support.visitorRead' : 'support.visitorUnread') }}</span>
           <div tabindex="0" class="flex min-w-0 flex-col gap-2 rounded-2xl px-3 py-2 text-sm leading-6" :class="owned(message) ? ownBubble : 'rounded-tl-sm bg-slate-100 text-slate-900 dark:bg-dark-700 dark:text-dark-100'"
           @contextmenu="showActions($event, message)" @keydown.shift.f10.self="showActions($event, message)" @keydown.context-menu.self="showActions($event, message)">
-            <SupportImage v-if="message.has_image" :message-id="message.id" :conversation-id="conversationId" :staff="staff" :token="token" :local="recentImage?.id === message.id ? recentImage.file : undefined" />
-            <SupportMessageText :body="supportMessageBody(message)" :assistant="message.role === 'assistant' && !staff && !human" :actions-disabled="actionsDisabled" :can-claim="canClaim" :manual-url="manualUrl" @navigate="emit('navigate')" @handoff="emit('handoff')" @trial="emit('trial')" />
+            <SupportMessageText :body="supportMessageBody(message)" :own="owned(message)" :assistant="message.role === 'assistant' && !staff && !human" :actions-disabled="actionsDisabled" :can-claim="canClaim" :manual-url="manualUrl" @navigate="emit('navigate')" @handoff="emit('handoff')" @trial="emit('trial')">
+              <div v-if="supportImageCount(message)" class="flex min-w-0 flex-wrap gap-2">
+                <SupportImage v-for="index in supportImageCount(message)" :key="index" :message-id="message.id" :image-index="index - 1" :conversation-id="conversationId" :staff="staff" :token="token" :local="recentImage?.id === message.id ? recentImage.files[index - 1] : undefined" />
+              </div>
+            </SupportMessageText>
             <span v-if="recalled(message)" data-support-recalled-tag class="self-end text-xs text-slate-600 dark:text-dark-300">{{ t('support.recalledTag') }}</span>
           </div>
           <button type="button" data-support-more :aria-label="t('support.messageActions')" :aria-expanded="actions?.message.id === message.id" :disabled="actionsDisabled" class="grid size-6 shrink-0 place-items-center rounded-md text-slate-500 hover:bg-indigo-50 hover:text-indigo-800 focus-visible:outline focus-visible:outline-indigo-500 disabled:opacity-40 dark:text-dark-200 dark:hover:bg-dark-700"
@@ -121,8 +125,11 @@ watch([() => props.conversationId, () => props.messages.at(-1)?.id, () => props.
     <div v-if="pending" data-support-pending class="flex shrink-0 flex-col items-end">
       <span class="mb-1 max-w-full break-all text-xs text-slate-500 dark:text-dark-300">{{ sender(staff ? 'staff' : 'visitor') }}</span>
       <div class="flex max-w-[90%] flex-col gap-2 rounded-2xl px-3 py-2 text-sm leading-6" :class="ownBubble">
-        <SupportImage v-if="pending.image" :message-id="0" :local="pending.image" />
-        <SupportMessageText :body="pending.body" />
+        <SupportMessageText :body="pending.body" own>
+          <div v-if="pending.images?.length" class="flex min-w-0 flex-wrap gap-2">
+            <SupportImage v-for="(file, index) in pending.images" :key="index" :message-id="0" :local="file" />
+          </div>
+        </SupportMessageText>
       </div>
     </div>
     <slot v-if="!hasContent && !pending && !responding" name="empty">

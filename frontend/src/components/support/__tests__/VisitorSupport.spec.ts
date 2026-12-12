@@ -119,11 +119,12 @@ describe('游客客服', () => {
     } finally { wrapper.unmount() }
   })
 
-  it('多图只发送一次文字，中途失败时只保留未发送的图片', async () => {
+  it('多图一次发送，发送立即清空，失败后恢复全部草稿', async () => {
     localStorage.setItem('support:token', 'staff-session')
     const detail: SupportDetail = { ...baseDetail, mode: 'human' }
     vi.mocked(visitorSupport.detail).mockResolvedValue(detail)
-    vi.mocked(visitorSupport.sendImage).mockResolvedValueOnce(detail).mockRejectedValueOnce(new SupportError(413))
+    let fail!: (error: Error) => void
+    vi.mocked(visitorSupport.sendImage).mockImplementationOnce(() => new Promise((_, reject) => { fail = reject }))
     const wrapper = mountSupport()
     try {
       await flushPromises()
@@ -141,11 +142,13 @@ describe('游客客服', () => {
       await wrapper.get('textarea').setValue('图片说明')
       await wrapper.get('form').trigger('submit')
       await flushPromises()
-      expect(vi.mocked(visitorSupport.sendImage).mock.calls).toEqual([['staff-session', a, '图片说明'], ['staff-session', b, '']])
+      expect(vi.mocked(visitorSupport.sendImage).mock.calls).toEqual([['staff-session', [a, b, c], '图片说明']])
       expect(wrapper.get('textarea').element.value).toBe('')
-      expect(wrapper.findAll('[aria-label="support.removeImage"]')).toHaveLength(2)
-      await wrapper.get('[aria-label="support.removeImage"]').trigger('click')
-      expect(wrapper.findAll('[aria-label="support.removeImage"]')).toHaveLength(1)
+      expect(wrapper.findAll('[aria-label="support.removeImage"]')).toHaveLength(0)
+      fail(new SupportError(413))
+      await flushPromises()
+      expect(wrapper.get('textarea').element.value).toBe('图片说明')
+      expect(wrapper.findAll('[aria-label="support.removeImage"]')).toHaveLength(3)
     } finally { wrapper.unmount() }
   })
 
@@ -365,7 +368,7 @@ describe('游客客服', () => {
       expect(visitorSupport.sendImage).not.toHaveBeenCalled()
       await wrapper.get('form').trigger('submit')
       await flushPromises()
-      expect(visitorSupport.sendImage).toHaveBeenCalledWith('visitor-test-session', file, '排查截图')
+      expect(visitorSupport.sendImage).toHaveBeenCalledWith('visitor-test-session', [file], '排查截图')
     } finally { wrapper.unmount() }
   })
 

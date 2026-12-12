@@ -20,14 +20,14 @@ const items = ref<SupportConversation[]>([])
 const current = ref<number>()
 const detail = ref<SupportDetail>()
 const draft = ref('')
-const pending = ref<{ body: string; image?: File }>()
-const recentImage = ref<{ id: number; file: File }>()
+const pending = ref<{ body: string; images?: File[] }>()
+const recentImage = ref<{ id: number; files: File[] }>()
 const { images, imageInvalid, paste, remove, clear: clearImages } = useSupportImage()
-const { composer, quote, draftError, clearQuote, cite, sendBody, reedit, cancelReedit } = useSupportMessageDraft(draft, images, () => current.value)
+const { composer, quote, draftError, clearQuote, cite, sendBody, reedit, reedited, cancelReedit, takeDraft } = useSupportMessageDraft(draft, images, () => current.value)
 function reeditMessage(original: SupportMessage) {
   const id = detail.value?.id
   if (busy.value || !id) return
-  void reedit(original, () => adminSupport.image(id, original.id))
+  void reedit(original, index => adminSupport.image(id, original.id, index))
 }
 const defaultQuickReplies = ['greeting', 'details', 'checking', 'trialReceived', 'resolved'] as const
 const quickReplies = ref<SupportQuickReply[]>([])
@@ -133,42 +133,26 @@ async function reply(quickText?: string) {
   const item = detail.value
   const text = sendBody((quickText ?? draft.value).trim(), quickText == null)
   const attachments = quickText == null ? [...images.value] : []
-  let attachment = attachments[0]
-  if (!item || (!text && !attachment) || busy.value) return
+  if (!item || (!text && !attachments.length) || busy.value) return
   if (text.length > 1600) { draftError.value = 'messageTooLong'; return }
   cancelReedit()
   busy.value = true
-  pending.value = { body: text, image: attachment }
+  const restoreDraft = quickText == null ? takeDraft(clearImages) : undefined
+  pending.value = { body: text, images: attachments }
   detailRequest++
   replyError.value = ''
   let refreshAfterFailure = false
   try {
-    let updated = attachment ? await adminSupport.sendImage(item.id, attachment, text, item.latest_visitor_id) :
+    const updated = attachments.length ? await adminSupport.sendImage(item.id, attachments, text, item.latest_visitor_id) :
       await adminSupport.reply(item.id, text, item.latest_visitor_id)
     if (!active) return
-    function accept(result: SupportDetail, file?: File) {
-      if (file && result.sent_image_id) recentImage.value = { id: result.sent_image_id, file }
-      detail.value = result
-      if (file) remove(0)
-    }
-    accept(updated, attachment)
-    if (quickText == null) {
-      draft.value = ''
-      clearQuote()
-      // 沿用最新会话游标逐张发送，避免并发覆盖未读状态；失败的图片仍留在草稿中。
-      for (const file of attachments.slice(1)) {
-        attachment = file
-        pending.value = { body: '', image: file }
-        updated = await adminSupport.sendImage(item.id, file, '', updated.latest_visitor_id)
-        if (!active) return
-        accept(updated, file)
-      }
-      clearImages()
-    }
+    if (attachments.length && updated.sent_image_id) recentImage.value = { id: updated.sent_image_id, files: attachments }
+    detail.value = updated
   } catch (err) {
     const status = (err as { status?: number })?.status
     if (active) {
-      replyError.value = status === 409 ? 'changed' : attachment && (status === 400 || status === 413) ? 'imageFailed' : 'sendFailed'
+      restoreDraft?.()
+      replyError.value = status === 409 ? 'changed' : attachments.length && (status === 400 || status === 413) ? 'imageFailed' : 'sendFailed'
       refreshAfterFailure = status === 409 || !status || status >= 500
     }
   } finally {
@@ -243,7 +227,7 @@ onUnmounted(() => {
               <h2 class="break-all font-bold">{{ title(detail) }}</h2>
               <p v-if="detail.contact" class="break-all text-sm">{{ t('support.contactLabel') }}：<span class="select-all font-mono">{{ detail.contact }}</span></p>
             </header>
-            <SupportMessages human :messages="detail.messages" :conversation-id="detail.id" :pending="pending" :recent-image="recentImage" :visitor-name="detail.username?.trim() || detail.account" :actions-disabled="busy" :visitor-read-staff-id="detail.visitor_read_staff_id" staff
+            <SupportMessages human :messages="detail.messages" :conversation-id="detail.id" :pending="pending" :recent-image="recentImage" :reedited="reedited" :visitor-name="detail.username?.trim() || detail.account" :actions-disabled="busy" :visitor-read-staff-id="detail.visitor_read_staff_id" staff
               class="support-history flex-1" @cite="cite($event, t('support.imageAlt'))" @reedit="reeditMessage" @recall="recallMessage" />
           </template>
           <p v-else class="flex-1 p-6 text-sm text-slate-500 dark:text-dark-300">{{ t(replyError ? `support.errors.${replyError}` : current ? 'support.loading' : 'support.selectConversation') }}</p>
@@ -260,7 +244,7 @@ onUnmounted(() => {
             <p v-if="quickError" role="alert" class="text-xs text-red-700 dark:text-red-300">{{ t('support.quickRepliesFailed') }}</p>
             <template v-if="detail">
               <div class="rounded-xl border border-slate-200 bg-white focus-within:border-indigo-500 focus-within:ring-2 focus-within:ring-indigo-500/30 dark:border-dark-700 dark:bg-dark-900">
-                <SupportComposerExtras :quote="quote" :images="pending?.image ? [] : images" :disabled="busy" @remove="remove" @clear-quote="clearQuote" />
+                <SupportComposerExtras :quote="quote" :images="images" :disabled="busy" @remove="remove" @clear-quote="clearQuote" />
                 <textarea ref="composer" v-model="draft" class="input block resize-none !border-0 !bg-transparent !shadow-none !ring-0" rows="2" maxlength="1600" :aria-label="t('support.writeReply')" :placeholder="t('support.writeReplyWithImage')" :readonly="busy" @paste="!busy && paste($event)" @keydown.enter="handleSendEnter($event, reply)" />
               </div>
               <p v-if="draftError" role="alert" class="text-xs text-red-700 dark:text-red-300">{{ t(`support.${draftError}`) }}</p>

@@ -42,14 +42,16 @@ func TestSupportImageSendReturnsTheWrittenMessageID(t *testing.T) {
 			}
 			var reqBody bytes.Buffer
 			form := multipart.NewWriter(&reqBody)
-			part, err := form.CreateFormFile("image", "attachment.png")
-			if err != nil {
-				t.Fatal(err)
+			for range 2 {
+				part, err := form.CreateFormFile("image", "attachment.png")
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := png.Encode(part, image.NewRGBA(image.Rect(0, 0, 8, 8))); err != nil {
+					t.Fatal(err)
+				}
 			}
-			if err := png.Encode(part, image.NewRGBA(image.Rect(0, 0, 8, 8))); err != nil {
-				t.Fatal(err)
-			}
-			if err := form.WriteField("body", "截图说明"); err != nil {
+			if err := form.WriteField("body", "> 引用内容\n\n截图说明"); err != nil {
 				t.Fatal(err)
 			}
 			if err := form.WriteField("latest_visitor_id", "42"); err != nil {
@@ -60,7 +62,7 @@ func TestSupportImageSendReturnsTheWrittenMessageID(t *testing.T) {
 			}
 			h := &Handler{store: supportStoreStub{
 				edit: func(key lookup, msg change) (conversation, int64, error) {
-					if key != wantKey || msg.role != wantRole || msg.body != "截图说明" || len(msg.image) == 0 || staff && msg.expectedVisitorID != 42 {
+					if key != wantKey || msg.role != wantRole || msg.body != "> 引用内容\n\n截图说明" || len(msg.images) != 2 || staff && msg.expectedVisitorID != 42 {
 						t.Fatal("图文未作为同一条消息写入当前会话")
 					}
 					return conversation{ID: 3, Mode: modeHuman}, sentID, nil
@@ -69,7 +71,7 @@ func TestSupportImageSendReturnsTheWrittenMessageID(t *testing.T) {
 					if key != wantKey {
 						t.Fatal("刷新了错误的会话")
 					}
-					return snapshot{Messages: []message{{ID: sentID, Body: "截图说明", HasImage: true}, {ID: 46}}}, nil
+					return snapshot{Messages: []message{{ID: sentID, Body: "> 引用内容\n\n截图说明", HasImage: true}, {ID: 46}}}, nil
 				},
 			}}
 			r := gin.New()

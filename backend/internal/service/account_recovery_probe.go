@@ -20,7 +20,10 @@ type recoveryModelTestResult struct {
 	started                    time.Time
 	firstTextMs                int64
 	captureText, textOverflow  bool
+	captureCost                bool
 	text                       string
+	model                      string
+	cost                       publicMonitorCostCapture
 }
 
 func recoveryModelTest(c *gin.Context) *recoveryModelTestResult {

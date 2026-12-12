@@ -7,6 +7,7 @@ export interface SupportMessage {
   body: string
   created_at: string
   has_image?: boolean
+  image_count?: number
   recalled?: boolean
 }
 export interface SupportConversation {
@@ -77,8 +78,8 @@ export const visitorSupport = {
   markRead: (token: string, latest_staff_id: number) => publicRequest<{ acknowledged: true }>('/conversation/read', token, { latest_staff_id }),
   recall: (token: string, id: number) => publicRequest<{ recalled: true }>(`/conversation/messages/${id}/recall`, token, {}),
   send: (token: string, body: string, allow_ai: boolean, signal?: AbortSignal) => publicRequest<SupportDetail>('/conversation/messages', token, { body, allow_ai }, false, signal),
-  sendImage: async (token: string, image: File, body: string) => publicRequest<SupportDetail>('/conversation/images', token, await imageForm(image, body)),
-  image: (token: string, id: number) => publicRequest<Blob>(`/conversation/images/${id}`, token, undefined, true),
+  sendImage: async (token: string, images: File[], body: string) => publicRequest<SupportDetail>('/conversation/images', token, await imageForm(images, body)),
+  image: (token: string, id: number, index = 0) => publicRequest<Blob>(`/conversation/images/${id}?index=${index}`, token, undefined, true),
   handoff: (token: string, kind: SupportConversation['kind'], contact = '') =>
     publicRequest<SupportDetail>('/conversation/handoff', token, { kind, contact }),
 }
@@ -87,9 +88,9 @@ const adminPath = '/admin/support/conversations'
 const aiConfigPath = '/admin/support/ai-config'
 const quickRepliesPath = '/admin/support/quick-replies'
 export interface SupportQuickReply { label: string; body: string }
-async function imageForm(image: File, body: string, cursor?: number) {
+async function imageForm(images: File[], body: string, cursor?: number) {
   const form = new FormData()
-  form.append('image', await compactSupportImage(image), 'support-image')
+  for (const image of images) form.append(images.length === 1 ? 'image' : 'images', await compactSupportImage(image), 'support-image')
   form.append('body', body)
   if (cursor != null) form.append('latest_visitor_id', String(cursor))
   return form
@@ -126,10 +127,10 @@ type SupportAIConfigUpdate = Omit<SupportAIConfig, 'api_key_configured'> & { api
 export const adminSupport = {
   quickReplies: async () => (await apiClient.get<{ items: SupportQuickReply[] | null }>(quickRepliesPath)).data.items,
   saveQuickReplies: async (items: SupportQuickReply[]) => (await apiClient.put<{ items: SupportQuickReply[] }>(quickRepliesPath, { items })).data.items,
-  sendImage: async (id: number, image: File, body: string, cursor: number) =>
-    (await apiClient.post<SupportDetail>(`${adminPath}/${id}/images`, await imageForm(image, body, cursor), { headers: { 'Content-Type': undefined } })).data,
-  image: async (id: number, message: number) => {
-    const res = await apiClient.get(`${adminPath}/${id}/images/${message}`, { responseType: 'blob' })
+  sendImage: async (id: number, images: File[], body: string, cursor: number) =>
+    (await apiClient.post<SupportDetail>(`${adminPath}/${id}/images`, await imageForm(images, body, cursor), { headers: { 'Content-Type': undefined } })).data,
+  image: async (id: number, message: number, index = 0) => {
+    const res = await apiClient.get(`${adminPath}/${id}/images/${message}?index=${index}`, { responseType: 'blob' })
     return res.data as Blob
   },
   aiConfig: async () => (await apiClient.get<SupportAIConfig>(aiConfigPath)).data,

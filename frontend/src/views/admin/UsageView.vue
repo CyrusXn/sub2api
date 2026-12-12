@@ -24,6 +24,7 @@
             </div>
           </div>
         </div>
+        <MonitorCostSummary :start-date="startDate" :end-date="endDate" />
         <div class="grid grid-cols-1 gap-6 lg:grid-cols-2">
           <ModelDistributionChart
             v-model:source="modelDistributionSource"
@@ -188,6 +189,7 @@
 <script setup lang="ts">
 import { ref, reactive, computed, onActivated, onMounted, onUnmounted, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
+import MonitorCostSummary from '@/components/admin/usage/MonitorCostSummary.vue'
 import { saveAs } from 'file-saver'
 import { useRoute } from 'vue-router'
 import { useAppStore } from '@/stores/app'; import { adminAPI } from '@/api/admin'; import { adminUsageAPI } from '@/api/admin/usage'

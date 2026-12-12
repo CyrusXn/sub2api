@@ -2,6 +2,8 @@ import type { SupportConversation, SupportMessage } from '@/api/support'
 
 export const supportEvent = 'sub2api:open-support'
 export function openTrialSupport() { window.dispatchEvent(new Event(supportEvent)) }
+export const supportChatEvent = 'sub2api:open-support-chat'
+export function openOnlineSupport() { window.dispatchEvent(new Event(supportChatEvent)) }
 
 export function readSupportValue(key: string) {
   try { return localStorage.getItem(`support:${key}`) || '' } catch { return '' }

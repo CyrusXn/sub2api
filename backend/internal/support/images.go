@@ -41,7 +41,7 @@ func sanitizeImage(r io.Reader) ([]byte, error) {
 	return buf.Bytes(), nil
 }
 
-func (s sqlStore) image(ctx context.Context, key lookup, id int64) ([]byte, error) {
+func (s sqlStore) image(ctx context.Context, key lookup, id int64, imageIndex int) ([]byte, error) {
 	where, arg := "c.credential_hash=$1 AND NOT (m.recalled AND m.role='staff')", any(key.hash)
 	if key.id > 0 {
 		where, arg = "c.id=$1", key.id
@@ -49,7 +49,7 @@ func (s sqlStore) image(ctx context.Context, key lookup, id int64) ([]byte, erro
 	var data []byte
 	err := s.db.QueryRowContext(ctx, `SELECT i.content FROM support_message_images i
  JOIN support_messages m ON m.id=i.message_id JOIN support_conversations c ON c.id=m.conversation_id
- WHERE `+where+` AND c.mode='human' AND m.id=$2 AND m.id>=c.human_start_id AND c.`+liveConversation, arg, id).Scan(&data)
+		WHERE `+where+` AND c.mode='human' AND m.id=$2 AND i.image_index=$3 AND m.id>=c.human_start_id AND c.`+liveConversation, arg, id, imageIndex).Scan(&data)
 	return data, err
 }
 
@@ -68,7 +68,15 @@ func (h *Handler) Image(staff bool) gin.HandlerFunc {
 			response.NotFound(c, "图片不存在")
 			return
 		}
-		data, err := h.media.image(c.Request.Context(), key, id)
+		imageIndex := 0
+		if raw := c.Query("index"); raw != "" {
+			imageIndex, err = strconv.Atoi(raw)
+			if err != nil || imageIndex < 0 || imageIndex >= 10 {
+				response.NotFound(c, "图片不存在")
+				return
+			}
+		}
+		data, err := h.media.image(c.Request.Context(), key, id, imageIndex)
 		if err != nil {
 			respondError(c, err)
 			return
@@ -88,18 +96,36 @@ func (h *Handler) SendImage(staff bool) gin.HandlerFunc {
 		if !ok {
 			return
 		}
-		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, maxImageUpload+(16<<10))
-		if err := c.Request.ParseMultipartForm(maxImageUpload + (16 << 10)); err != nil {
+		maxRequest := int64(maxImageUpload*10 + (64 << 10))
+		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, maxRequest)
+		if err := c.Request.ParseMultipartForm(maxImageUpload); err != nil {
 			response.BadRequest(c, "图片格式无效或体积过大")
 			return
 		}
 		defer c.Request.MultipartForm.RemoveAll()
-		file, _, err := c.Request.FormFile("image")
-		if err != nil {
+		files := c.Request.MultipartForm.File["images"]
+		if len(files) == 0 {
+			files = c.Request.MultipartForm.File["image"]
+		}
+		if len(files) == 0 || len(files) > 10 {
 			response.BadRequest(c, "请选择图片")
 			return
 		}
-		defer file.Close()
+		images := make([][]byte, 0, len(files))
+		for _, header := range files {
+			file, openErr := header.Open()
+			if openErr != nil {
+				response.BadRequest(c, "图片格式无效或体积过大")
+				return
+			}
+			data, sanitizeErr := sanitizeImage(file)
+			_ = file.Close()
+			if sanitizeErr != nil {
+				response.BadRequest(c, "请发送符合大小限制的 PNG 或 JPEG 图片")
+				return
+			}
+			images = append(images, data)
+		}
 		body := c.PostForm("body")
 		if body == "" {
 			body = "[图片]"
@@ -111,18 +137,14 @@ func (h *Handler) SendImage(staff bool) gin.HandlerFunc {
 		}
 		var cursor int64
 		if staff {
-			cursor, err = strconv.ParseInt(c.PostForm("latest_visitor_id"), 10, 64)
-			if err != nil || cursor <= 0 {
+			var parseErr error
+			cursor, parseErr = strconv.ParseInt(c.PostForm("latest_visitor_id"), 10, 64)
+			if parseErr != nil || cursor <= 0 {
 				response.BadRequest(c, "请确认最新消息")
 				return
 			}
 		}
-		data, err := sanitizeImage(file)
-		if err != nil {
-			response.BadRequest(c, "请发送符合大小限制的 PNG 或 JPEG 图片")
-			return
-		}
-		_, imageID, err := h.store.write(c.Request.Context(), key, change{role: role, body: body, image: data, expectedVisitorID: cursor})
+		_, imageID, err := h.store.write(c.Request.Context(), key, change{role: role, body: body, images: images, expectedVisitorID: cursor})
 		if errors.Is(err, errImageLimit) {
 			response.Error(c, http.StatusConflict, "每个会话最多发送 10 张图片")
 			return

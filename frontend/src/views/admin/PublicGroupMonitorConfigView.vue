@@ -55,7 +55,7 @@ const modelKey = (platform: string, model: string) => model ? `${platform}/${mod
 const modelValue = (row: Row, quiz = false) => quiz ? modelKey(row.quiz_platform, row.quiz_model) : modelKey(row.platform, row.model)
 function options(row: Row, quiz = false) {
   const selected = modelValue(row, quiz)
-  const auto = row.models[0]?.unit_price != null ? row.models[0].model : ''
+  const auto = row.models.find(model => model.available && model.unit_price != null)?.model ?? ''
   const unavailable = selected && !row.models.some(model => modelKey(model.platform, model.model) === selected)
   return [
     { value: '', label: quiz ? tr('不选择 · 不检测', 'None · disabled') : `${tr('自动选型 · 优先低单价', 'Auto · lowest unit price first')}${auto ? ` (${auto})` : ''}` },

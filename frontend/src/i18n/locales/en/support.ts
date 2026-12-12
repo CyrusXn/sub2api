@@ -66,7 +66,7 @@ export default {
   offDuty: 'Outside staffed hours',
   wechatContact: 'Contact us on WeChat:',
   wechatAfterHours: 'Outside staffed hours, leave a message or contact us on WeChat:',
-  claimTrial: 'Request trial credit',
+  claimTrial: 'Contact support for a free trial',
   contactLabel: 'Choose a contact method',
   contactNote: 'To prevent bulk sign-ups and repeat claims, enter a QQ or WeChat ID that our team can search for to verify your request and contact you.',
   backToAI: 'Back to AI support',
