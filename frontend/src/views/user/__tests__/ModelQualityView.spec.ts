@@ -1,7 +1,7 @@
 import { DOMWrapper, mount, flushPromises } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import ModelQualityView from '../ModelQualityView.vue'
-import { modelQualityAPI } from '@/api/modelQuality'
+import { modelQualityAPI, type QualityRun } from '@/api/modelQuality'
 import { loadWorkspaceKeys, loadWorkspaceModels } from '@/api/workspace'
 import zh from '@/i18n/locales/zh/modelQuality'
 import { streamKeyTest } from '@/api/keyTest'
@@ -10,7 +10,7 @@ import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
 
 const auth = vi.hoisted(() => ({ isAdmin: false }))
 vi.mock('@/stores/auth', () => ({ useAuthStore: () => auth }))
-vi.mock('@/api/modelQuality', async (importOriginal) => ({ ...await importOriginal<typeof import('@/api/modelQuality')>(), modelQualityAPI: { list: vi.fn(), save: vi.fn(), update: vi.fn(), remove: vi.fn(), removeMany: vi.fn(), official: vi.fn(), configureOfficial: vi.fn() } }))
+vi.mock('@/api/modelQuality', async (importOriginal) => ({ ...await importOriginal<typeof import('@/api/modelQuality')>(), modelQualityAPI: { list: vi.fn(), submit: vi.fn(), remove: vi.fn(), removeMany: vi.fn(), official: vi.fn(), configureOfficial: vi.fn() } }))
 vi.mock('@/api/workspace', () => ({ loadWorkspaceKeys: vi.fn(), loadWorkspaceModels: vi.fn(), workspaceModelsForKey: (key: {models: string[]}) => key.models }))
 vi.mock('@/api/keyTest', async (importOriginal) => ({ ...await importOriginal<typeof import('@/api/keyTest')>(), streamKeyTest: vi.fn() }))
 vi.mock('vue-i18n', async (importOriginal) => ({ ...await importOriginal<typeof import('vue-i18n')>(), useI18n: () => ({ t: (key: string) => key.split('.').reduce<unknown>((value, segment) => (value as Record<string, unknown>)?.[segment], zh) || key }) }))
@@ -18,55 +18,22 @@ let wrapper: ReturnType<typeof mount>
 beforeEach(() => {
  vi.resetAllMocks()
  auth.isAdmin = false
- vi.mocked(modelQualityAPI.save).mockResolvedValue({ id: 99 } as never)
- vi.mocked(modelQualityAPI.update).mockResolvedValue(undefined)
+ vi.mocked(modelQualityAPI.submit).mockImplementation(async input => submittedRun({ theme: input.theme, model: input.model }))
  vi.mocked(modelQualityAPI.removeMany).mockResolvedValue(0)
  vi.mocked(modelQualityAPI.official).mockResolvedValue({ enabled: false, model: '' })
  vi.mocked(loadWorkspaceKeys).mockResolvedValue([{ id: 1, name: '我的密钥', groupName: '优选', platform: 'openai', baseUrl: '', key: 'not-a-real-key', models: ['gpt-test'], allowImageGeneration: false }])
  vi.mocked(loadWorkspaceModels).mockResolvedValue()
- vi.mocked(streamKeyTest).mockImplementation(async options => { options.onText('实际回答是 28 个。') })
  vi.mocked(modelQualityAPI.list).mockResolvedValue({ items: [{ id: 1, author: '用户·abcdefgh', group_name: '优选', model: 'gpt-test', theme: 'candy', prompt: '糖果问题', status: 'completed', content: '最少 21 个。', created_at: '2026-11-03T02:00:00Z', account_id: 7, account_name: '上游测试账号' }], total: 1, page: 1, page_size: 12 })
 })
 afterEach(() => { wrapper?.unmount(); document.body.innerHTML = ''; vi.clearAllMocks() })
 async function open() { wrapper = mount(ModelQualityView, { global: { stubs: { AppLayout: { template: '<div><slot /></div>' } } } }); await flushPromises(); return wrapper }
+function submittedRun(overrides: Partial<QualityRun> = {}): QualityRun {
+ return { id: 99, author: '用户·abcdefgh', group_name: '优选', model: 'gpt-test', theme: 'candy', prompt: '糖果问题', status: 'running', content: '', created_at: '2026-12-14T02:00:00Z', ...overrides }
+}
+function showRun(overrides: Partial<QualityRun> = {}) {
+ vi.mocked(modelQualityAPI.list).mockResolvedValue({ items: [submittedRun(overrides)], total: 1, page: 1, page_size: 12 })
+}
 describe('模型智检', () => {
- it.each([
-  ['claude-opus-5-5', 'anthropic', 'openai'],
-  ['grok-4.7', 'grok', 'openai'],
-  ['gemini-4-argon-high', 'gemini', 'gemini']
- ])('%s 鹈鹕检测不附加工具参数，并只保存 HTML 作品', async (model, platform, protocol) => {
-  const html = '<!doctype html><html><body><svg><text>鹈鹕</text></svg></body></html>'
-  vi.mocked(loadWorkspaceKeys).mockResolvedValue([{ id: 1, name: '测试密钥', groupName: '测试分组', platform, baseUrl: '', key: 'not-a-real-key', models: [model], allowImageGeneration: false }])
-  vi.mocked(streamKeyTest).mockImplementation(async options => { options.onText('页面如下：\n```html\n' + html + '\n```\n以上是代码。') })
-  const view = await open()
-  await view.get('[data-test=start]').trigger('click')
-  await flushPromises()
-  const sent = vi.mocked(streamKeyTest).mock.calls[0][0]
-  expect(sent).toMatchObject({ model, protocol, messages: [{ role: 'user', content: '画一个鹈鹕骑自行车的svg 用h5展示' }] })
-  expect(sent).not.toHaveProperty('toolChoice')
-  expect(modelQualityAPI.update).toHaveBeenCalledWith(99, expect.objectContaining({ status: 'completed', content: html }))
-  const preview = view.findAll('iframe')[0].attributes('srcdoc')
-  expect(preview).toContain('鹈鹕')
-  expect(preview).not.toContain('```')
-  expect(preview).not.toContain('页面如下')
- })
- it('Grok 糖果测试与工作台一样不附加工具参数', async () => {
-  vi.mocked(loadWorkspaceKeys).mockResolvedValue([{ id: 1, name: 'Grok Key', groupName: 'Grok', platform: 'grok', baseUrl: '', key: 'not-a-real-key', models: ['grok-4.7'], allowImageGeneration: false }])
-  const view = await open()
-  await view.get('[data-theme=candy]').trigger('click')
-  await view.get('[data-test=start]').trigger('click')
-  await flushPromises()
-  expect(vi.mocked(streamKeyTest).mock.calls[0][0]).not.toHaveProperty('toolChoice')
-  expect(modelQualityAPI.update).toHaveBeenCalledWith(99, expect.objectContaining({ status: 'completed', content: '实际回答是 28 个。' }))
- })
- it('官key的正常文字回答不要求包含 HTML', async () => {
-  auth.isAdmin = true
-  const view = await open()
-  await view.get('[data-theme=official]').trigger('click')
-  await view.get('[data-test=start]').trigger('click')
-  await flushPromises()
-  expect(modelQualityAPI.update).toHaveBeenCalledWith(99, expect.objectContaining({ status: 'completed', content: '实际回答是 28 个。' }))
- })
  it('用户搜索合并输入、回到第一页，并可清空搜索恢复记录', async () => {
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
   try {
@@ -135,31 +102,30 @@ describe('模型智检', () => {
   await view.get('[data-theme=candy]').trigger('click')
   await view.get('[data-test=start]').trigger('click')
   await flushPromises()
-  expect(streamKeyTest).toHaveBeenCalledWith(expect.objectContaining({ model: 'gpt-search' }))
+  expect(modelQualityAPI.submit).toHaveBeenCalledWith(expect.objectContaining({ model: 'gpt-search' }))
  })
- it('开始生成只滚动到新记录顶部，后续流式更新不再次滚动', async () => {
+ it('提交确认后才滚动到后台记录，轮询更新不再次滚动', async () => {
   const scrollIntoView = vi.fn()
   const originalScroll = HTMLElement.prototype.scrollIntoView
   HTMLElement.prototype.scrollIntoView = scrollIntoView
-  let save!: (value: never) => void
-  vi.mocked(modelQualityAPI.save).mockImplementationOnce(() => new Promise(resolve => { save = resolve }))
-  let emitText!: (value: string) => void, finish!: () => void
-  vi.mocked(streamKeyTest).mockImplementation(options => new Promise<void>(resolve => { emitText = options.onText; finish = resolve }))
+  let accept!: (value: QualityRun) => void
+  vi.mocked(modelQualityAPI.submit).mockImplementationOnce(() => new Promise(resolve => { accept = resolve }))
   try {
    const view = await open()
    await view.get('[data-theme=candy]').trigger('click')
    await view.get('[data-test=start]').trigger('click')
+   expect(scrollIntoView).not.toHaveBeenCalled()
+   showRun()
+   accept(submittedRun())
    await flushPromises()
-   expect(scrollIntoView).toHaveBeenCalledTimes(1)
-   expect(scrollIntoView.mock.contexts[0]).toBe(view.findAll('.quality-result')[0].element)
+   expect(scrollIntoView).toHaveBeenCalledOnce()
+   expect(scrollIntoView.mock.contexts[0]).toBe(view.get('[data-run-id="99"]').element)
    expect(scrollIntoView).toHaveBeenCalledWith({ block: 'start', behavior: 'smooth' })
-   save({ id: 99 } as never)
+   showRun({ status: 'completed', content: '第一段答复' })
+   await view.get('.result-filters .btn').trigger('click')
    await flushPromises()
-   emitText('**第一段**')
-   await flushPromises()
-   finish()
-   await flushPromises()
-   expect(scrollIntoView).toHaveBeenCalledTimes(1)
+   expect(view.text()).toContain('第一段答复')
+   expect(scrollIntoView).toHaveBeenCalledOnce()
   } finally {
    HTMLElement.prototype.scrollIntoView = originalScroll
   }
@@ -267,14 +233,6 @@ describe('模型智检', () => {
   expect(publicView.find('[data-test=delete-run]').exists()).toBe(false)
  })
 
- it('Claude 检测沿用工作台 OpenAI 兼容协议', async () => {
-  vi.mocked(loadWorkspaceKeys).mockResolvedValue([{ id: 8, name: 'Claude Key', groupName: 'Claude 分组', platform: 'anthropic', baseUrl: 'https://relay.example', key: 'not-a-real-key', models: ['claude-opus-5-5'], allowImageGeneration: false }])
-  const view = await open()
-  await view.get('[data-theme=candy]').trigger('click')
-  await view.get('[data-test=start]').trigger('click')
-  await flushPromises()
-  expect(streamKeyTest).toHaveBeenCalledWith(expect.objectContaining({ model: 'claude-opus-5-5', protocol: 'openai' }))
- })
  it('官key管理员可手动触发检测，普通用户不可见入口', async () => {
   auth.isAdmin = true
   const view = await open()
@@ -283,20 +241,12 @@ describe('模型智检', () => {
   expect(view.find('[data-test=start]').exists()).toBe(true)
   await view.get('[data-test=start]').trigger('click')
   await flushPromises()
-  expect(streamKeyTest).toHaveBeenCalledWith(expect.objectContaining({ model: 'gpt-test', messages: [{ role: 'user', content: 'hi' }] }))
-  expect(modelQualityAPI.save).toHaveBeenCalledWith(expect.objectContaining({ theme: 'official', prompt: '', status: 'running' }))
+  expect(modelQualityAPI.submit).toHaveBeenCalledWith({ api_key_id: 1, model: 'gpt-test', theme: 'official', prompt: '' })
   view.unmount()
   auth.isAdmin = false
   const publicView = await open()
   expect(publicView.find('[data-theme=official]').exists()).toBe(false)
   expect(publicView.find('.official-controls').exists()).toBe(false)
- })
- it('Claude 模型在模型智检中沿用工作台 OpenAI 兼容协议', async () => {
-  vi.mocked(loadWorkspaceKeys).mockResolvedValue([{ id: 1, name: 'Claude Key', groupName: 'Claude 分组', platform: 'anthropic', baseUrl: '', key: 'not-a-real-key', models: ['claude-opus-5-5'], allowImageGeneration: false }])
-  const view = await open()
-  await view.get('[data-test=start]').trigger('click')
-  await flushPromises()
-  expect(streamKeyTest).toHaveBeenCalledWith(expect.objectContaining({ model: 'claude-opus-5-5', protocol: 'openai' }))
  })
  it('官key记录不展示提示词入口且选择框占用独立列表列', async () => {
   auth.isAdmin = true
@@ -327,73 +277,46 @@ describe('模型智检', () => {
   expect(view.find('[data-run-id="1"]').exists()).toBe(false)
   expect(view.getComponent(ConfirmDialog).props('show')).toBe(false)
  })
- it('开始检测立即插入进行中记录并流式渲染 Markdown，完成后更新状态', async () => {
-  let finish!: () => void
-  vi.mocked(streamKeyTest).mockImplementation(async options => {
-   options.onText('**回答中**')
-   await new Promise<void>(resolve => { finish = resolve })
-   options.onText('\n\n答案是 21。')
-  })
-  const view = await open()
-  await view.get('[data-theme=candy]').trigger('click')
-  await view.get('[data-test=start]').trigger('click')
-  await flushPromises()
-  expect(view.findAll('.quality-result')[0].text()).toContain('正在进行')
-  expect(view.findAll('.quality-result')[0].find('.answer-markdown strong').text()).toBe('回答中')
-  expect(modelQualityAPI.save).toHaveBeenCalledWith(expect.objectContaining({ status: 'running', content: '' }))
-  expect(modelQualityAPI.update).not.toHaveBeenCalledWith(99, expect.objectContaining({ status: 'completed' }))
-  finish()
-  await flushPromises()
-  expect(view.findAll('.quality-result')[0].text()).toContain('已完成')
-  expect(view.findAll('.quality-result')[0].text()).toContain('答案是 21。')
-  expect(modelQualityAPI.update).toHaveBeenCalledWith(99, expect.objectContaining({ status: 'completed', content: '**回答中**\n\n答案是 21。' }))
+ it('后台轮询将空格占位、部分 Markdown、最终答复依次显示', async () => {
+  vi.useFakeTimers()
+  try {
+   const view = await open()
+   await view.get('[data-theme=candy]').trigger('click')
+   showRun({ content: ' ' })
+   await view.get('[data-test=start]').trigger('click')
+   await flushPromises()
+   expect(view.get('[data-run-id="99"] .quality-status').classes()).toContain('running')
+   expect(view.find('.answer-pending').exists()).toBe(true)
+   expect(modelQualityAPI.submit).toHaveBeenCalledWith({ api_key_id: 1, model: 'gpt-test', theme: 'candy', prompt: '' })
+   showRun({ content: '**回答中**' })
+   await vi.advanceTimersByTimeAsync(2000)
+   expect(view.find('.answer-pending').exists()).toBe(false)
+   expect(view.get('.answer-markdown strong').text()).toBe('回答中')
+   showRun({ status: 'completed', content: '**回答完毕**\n\n答案是 21。' })
+   await vi.advanceTimersByTimeAsync(2000)
+   expect(view.get('.quality-status').classes()).toContain('completed')
+   expect(view.text()).toContain('答案是 21。')
+   expect(modelQualityAPI.submit).toHaveBeenCalledOnce()
+   expect(streamKeyTest).not.toHaveBeenCalled()
+  } finally { vi.useRealTimers() }
  })
- it('流式空白不结束等待态，首个正文到达后才显示回答且生成状态保持进行中', async () => {
-  let emitText!: (value: string) => void
-  let finish!: () => void
-  vi.mocked(streamKeyTest).mockImplementation(options => new Promise<void>(resolve => {
-   emitText = options.onText
-   finish = resolve
-  }))
+ it('离开页面后重新进入，从共享记录恢复后台结果，不重复发起', async () => {
   const view = await open()
   await view.get('[data-theme=candy]').trigger('click')
-  await view.get('[data-test=start]').trigger('click')
-  emitText(' ')
-  await flushPromises()
-  expect(view.find('.answer-pending').exists()).toBe(true)
-  emitText('**回答开始**')
-  await flushPromises()
-  expect(view.find('.answer-pending').exists()).toBe(false)
-  expect(view.find('.quality-result .quality-status.running').exists()).toBe(true)
-  expect(view.find('.answer-markdown strong').text()).toBe('回答开始')
-  finish()
-  await flushPromises()
- })
- it('保存已成功但列表暂未读到新记录时保留本地结果', async () => {
-  vi.mocked(modelQualityAPI.save).mockResolvedValue({ id: 99 } as never)
-  const view = await open()
-  await view.get('[data-theme=candy]').trigger('click')
+  showRun()
   await view.get('[data-test=start]').trigger('click')
   await flushPromises()
-  expect(view.text()).toContain('实际回答是 28 个。')
-  expect(view.findAll('.quality-result')).toHaveLength(2)
- })
- it('历史轮询返回进行中旧快照时不覆盖当前逐段回答', async () => {
-  let emit!: (value: string) => void, finish!: () => void
-  vi.mocked(streamKeyTest).mockImplementation(options => new Promise<void>(resolve => { emit = options.onText; finish = resolve }))
-  const view = await open()
-  await view.get('[data-theme=candy]').trigger('click')
-  await view.get('[data-test=start]').trigger('click')
+  expect(view.get('[data-run-id="99"] .quality-status').classes()).toContain('running')
+  const pollSignal = vi.mocked(modelQualityAPI.list).mock.lastCall?.[1]
+  view.unmount()
+  expect(pollSignal?.aborted).toBe(true)
+  showRun({ status: 'failed', error: '网关或上游模型服务异常（HTTP 502）' })
+  const reopened = await open()
+  await reopened.get('[data-theme=candy]').trigger('click')
   await flushPromises()
-  emit('**已经收到第一段**')
-  await flushPromises()
-  vi.mocked(modelQualityAPI.list).mockResolvedValue({ items: [{ id: 99, author: 'ad***@example.com', group_name: '优选', model: 'gpt-test', theme: 'candy', prompt: '糖果问题', status: 'running', content: '', created_at: '2026-11-04T02:00:00Z' }], total: 1, page: 1, page_size: 12 })
-  await view.get('.result-filters .btn').trigger('click')
-  await flushPromises()
-  expect(view.findAll('.quality-result')).toHaveLength(1)
-  expect(view.get('.answer-markdown strong').text()).toBe('已经收到第一段')
-  finish(); await flushPromises()
-  expect(view.get('.quality-status').classes()).toContain('completed')
+  expect(reopened.get('[data-run-id="99"]').text()).toContain('HTTP 502')
+  expect(modelQualityAPI.submit).toHaveBeenCalledOnce()
+  expect(streamKeyTest).not.toHaveBeenCalled()
  })
  it('Markdown 答案使用块级布局和可横向滚动的糖果表格', async () => {
   const view = await open()
@@ -450,14 +373,14 @@ describe('模型智检', () => {
   expect(publicView.find('[data-theme=official]').exists()).toBe(false)
   expect(publicView.find('#quality-official-interval').exists()).toBe(false)
  })
- it('旧后端不支持进行中记录时，最终兼容保存成功不再显示保存失败', async () => {
-  vi.mocked(modelQualityAPI.save).mockRejectedValueOnce({ status: 400 }).mockResolvedValueOnce({ id: 99 } as never)
+ it('后台拒绝并发提交，提示已有任务且不重复发送', async () => {
+  vi.mocked(modelQualityAPI.submit).mockRejectedValueOnce({ status: 429 })
   const view = await open()
   await view.get('[data-theme=candy]').trigger('click')
   await view.get('[data-test=start]').trigger('click')
   await flushPromises()
-  expect(modelQualityAPI.save).toHaveBeenCalledTimes(2)
-  expect(view.find('[role=alert]').exists()).toBe(false)
+  expect(view.get('[role=alert]').text()).toContain('已有进行中的检测')
+  expect(modelQualityAPI.submit).toHaveBeenCalledOnce()
  })
  it('进入官key时配置尚未加载，配置返回后仍优先选中绑定密钥', async () => {
   auth.isAdmin = true
@@ -477,30 +400,24 @@ describe('模型智检', () => {
   expect(view.find('[data-test=start]').exists()).toBe(true)
   expect(view.text()).toContain('暂停检测')
  })
- it('糖果直接复用文本会话，不依赖专用创建接口，也不向模型透露答案', async () => {
-  vi.mocked(modelQualityAPI.save).mockRejectedValue({ status: 404 })
+ it('提交结果不确定时先查询记录，不自动重试', async () => {
+  vi.mocked(modelQualityAPI.submit).mockRejectedValueOnce({ status: 502 })
   const view = await open()
-  await view.get('[data-theme=candy]').trigger('click')
+  showRun({ theme: 'pelican' })
   await view.get('[data-test=start]').trigger('click')
   await flushPromises()
-  expect(modelQualityAPI.save).toHaveBeenCalledTimes(2)
-  expect(streamKeyTest).toHaveBeenCalledWith(expect.objectContaining({ apiKey: 'not-a-real-key', model: 'gpt-test' }))
-  const sent = vi.mocked(streamKeyTest).mock.calls[0][0]
-  expect(sent.maxTokens).toBeNull()
-  expect(sent).not.toHaveProperty('toolChoice')
-  expect(sent.messages[0].content).toContain('五角星形')
-  expect(sent.messages[0].content).not.toContain('21')
-  expect(view.text()).toContain('实际回答是 28 个。')
+  expect(view.get('[role=alert]').text()).toContain('先查看检测记录')
+  expect(view.get('[data-run-id="99"] .quality-status').classes()).toContain('running')
+  expect(modelQualityAPI.submit).toHaveBeenCalledOnce()
+  expect(streamKeyTest).not.toHaveBeenCalled()
  })
- it('共享记录未上线也不阻止标准文本生成，清楚提示共享记录限制', async () => {
-  vi.mocked(modelQualityAPI.list).mockRejectedValue({ status: 404 })
+ it('旧后端无后台接口时明确提示，不回退到浏览器直连', async () => {
+  vi.mocked(modelQualityAPI.submit).mockRejectedValueOnce({ status: 404 })
   const view = await open()
-  expect(view.get('[role=alert]').text()).toContain('共享历史')
-  expect(view.get<HTMLButtonElement>('[data-test=start]').element.disabled).toBe(false)
-  await view.get('[data-theme=candy]').trigger('click')
   await view.get('[data-test=start]').trigger('click')
   await flushPromises()
-  expect(streamKeyTest).toHaveBeenCalledOnce()
-  expect(view.text()).toContain('实际回答是 28 个。')
+  expect(view.get('[role=alert]').text()).toContain('尚未支持模型智检后台任务')
+  expect(modelQualityAPI.submit).toHaveBeenCalledOnce()
+  expect(streamKeyTest).not.toHaveBeenCalled()
  })
 })

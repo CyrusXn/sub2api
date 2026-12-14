@@ -20,17 +20,6 @@ export interface QualityRun {
 export interface QualityFilterOptions { groups: string[]; models: string[] }
 export interface QualityPage { items: QualityRun[]; total: number; page: number; page_size: number; filters?: QualityFilterOptions; user_filter?: string }
 export interface OfficialQualityConfig { enabled: boolean; model: string; api_key_id?: number; interval_seconds?: number }
-export interface QualityProgress { content: string; status: QualityStatus; request_id?: string }
-export function modelQualityPrompt(theme: QualityTheme, custom: string): string {
-  if (theme === 'official') return 'hi'
-  if (theme === 'candy') return `不使用任何外部工具回答以下问题：
-在一个黑色的袋子里放有三种口味的糖果，每种糖果有两种不同的形状（圆形和五角星形，不同的形状靠手感可以分辨）。现已知不同口味的糖和不同形状的数量统计如下表。参赛者需要在活动前决定摸出的糖果数目，那么，最少取出多少个糖果才能保证手中同时拥有不同形状的苹果味和桃子味的糖？（同时手中有圆形苹果味匹配五角星桃子味糖果，或者有圆形桃子味匹配五角星苹果味糖果都满足要求）
-          苹果味  桃子味  西瓜味
-圆形         7      9      8
-五角星形     7      6      4`
-  if (theme === 'pelican') return '画一个鹈鹕骑自行车的svg 用h5展示'
-  return '不使用任何外部工具。请创建一个完整的 HTML，使用内联 SVG 和 CSS 动画绘制以下场景。要求画面细腻、动作自然，只返回 HTML 代码；不要外部资源、JavaScript、链接、表单或嵌入页面。场景：' + custom.trim()
-}
 export const modelQualityAPI = {
   async list(params: {page: number; theme: QualityTheme; status: string; group: string; model: string; user?: string}, signal?: AbortSignal): Promise<QualityPage> {
     const { data } = await apiClient.get('/model-quality', { params, signal })
@@ -39,12 +28,10 @@ export const modelQualityAPI = {
     if (params.user?.trim() && data.user_filter !== params.user.trim()) throw { status: 501 }
     return data
   },
-  async save(input: {api_key_id: number; model: string; theme: QualityTheme; prompt: string; content: string; status: QualityStatus; request_id?: string}): Promise<QualityRun> {
-    const { data } = await apiClient.post<QualityRun>('/model-quality', input)
+  async submit(input: {api_key_id: number; model: string; theme: QualityTheme; prompt: string}): Promise<QualityRun> {
+    const { data } = await apiClient.post<QualityRun>('/model-quality/runs', input)
+    if (!Number.isSafeInteger(data?.id) || data.id <= 0 || data.status !== 'running') throw { status: 404 }
     return data
-  },
-  async update(id: number, progress: QualityProgress): Promise<void> {
-    await apiClient.patch('/model-quality/' + id, progress)
   },
   async remove(id: number): Promise<void> {
     const { data } = await apiClient.delete('/model-quality/' + id)

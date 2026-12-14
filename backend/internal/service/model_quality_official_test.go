@@ -47,6 +47,9 @@ func (r *officialRepoFake) Update(_ context.Context, _, _ int64, status, content
 	r.updates = append(r.updates, status+":"+content)
 	return nil
 }
+func (r *officialRepoFake) UpdateBackground(ctx context.Context, id, userID int64, status, content, _ string) error {
+	return r.Update(ctx, id, userID, status, content, "")
+}
 func (r *officialRepoFake) List(context.Context, int, string, string, string, string, ModelQualityUserFilter) ([]ModelQualityRun, int64, error) {
 	return nil, 0, nil
 }

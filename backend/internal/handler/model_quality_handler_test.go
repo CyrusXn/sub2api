@@ -3,11 +3,14 @@ package handler
 import (
 	"context"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/pkg/ctxkey"
 	"github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/gin-gonic/gin"
@@ -15,6 +18,7 @@ import (
 )
 
 type qualityRepoStub struct {
+	terminal       chan string
 	created        int
 	runs           []service.ModelQualityRun
 	createError    error
@@ -23,6 +27,7 @@ type qualityRepoStub struct {
 	updatedUserID  int64
 	updatedStatus  string
 	updatedContent string
+	updatedMessage string
 	listedGroup    string
 	listedModel    string
 	listedUser     string
@@ -115,7 +120,145 @@ func TestModelQualityDeleteValidatesIDAndReportsFailures(t *testing.T) {
 
 func (r *qualityRepoStub) Update(_ context.Context, id, userID int64, status, content, requestID string) error {
 	r.updatedID, r.updatedUserID, r.updatedStatus, r.updatedContent = id, userID, status, content
+	if r.terminal != nil && status != "running" {
+		r.terminal <- status + ":" + content
+	}
 	return nil
+}
+func (r *qualityRepoStub) UpdateBackground(ctx context.Context, id, userID int64, status, content, message string) error {
+	r.updatedMessage = message
+	return r.Update(ctx, id, userID, status, content, "")
+}
+
+func TestModelQualitySubmitSurvivesPageDisconnect(t *testing.T) {
+	groupID := int64(2)
+	repo := &qualityRepoStub{terminal: make(chan string, 1)}
+	key := &service.APIKey{ID: 2, UserID: 12, Key: "test-only-key", Status: service.StatusActive, GroupID: &groupID, Group: &service.Group{ID: 2, Name: "测试分组"}}
+	h := &ModelQualityHandler{service: service.NewModelQualityService(repo), keys: qualityKeyStub{key}}
+	t.Cleanup(h.service.Stop)
+	clientCanceled := make(chan struct{})
+	type gatewayRequest struct{ path, auth, body, ip, requestID string }
+	requests := make(chan gatewayRequest, 1)
+	gateway := gin.New()
+	require.NoError(t, gateway.SetTrustedProxies(nil))
+	gateway.POST("/v1/chat/completions", middleware.ClientRequestID(), func(c *gin.Context) {
+		<-clientCanceled
+		r, w := c.Request, c.Writer
+		var body strings.Builder
+		_, _ = io.Copy(&body, r.Body)
+		requestID, _ := r.Context().Value(ctxkey.ClientRequestID).(string)
+		requests <- gatewayRequest{r.URL.Path, r.Header.Get("Authorization"), body.String(), middleware.SecurityClientIP(c), requestID}
+		if r.Context().Err() == nil {
+			w.Header().Set("Content-Type", "text/event-stream")
+			_, _ = io.WriteString(w, "data: {\"choices\":[{\"delta\":{\"content\":\"答复\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n")
+			w.Flush()
+		}
+	})
+	h.SetGateway(gateway)
+	c, w := qualityContext("POST", "/model-quality/runs", `{"api_key_id":2,"model":"gpt-test","theme":"candy"}`, service.RoleUser)
+	c.Request.RemoteAddr = "203.0.113.5:1234"
+	ctx, cancel := context.WithCancel(c.Request.Context())
+	defer cancel()
+	c.Request = c.Request.WithContext(ctx)
+	h.Submit(c)
+	cancel()
+	close(clientCanceled)
+	require.Equal(t, http.StatusAccepted, w.Code)
+	require.Contains(t, w.Body.String(), `"status":"running"`)
+	require.NotContains(t, w.Body.String(), key.Key)
+	select {
+	case result := <-repo.terminal:
+		require.Equal(t, "completed:答复", result)
+	case <-time.After(3 * time.Second):
+		t.Fatal("后台任务没有保存终态")
+	}
+	request := <-requests
+	require.Equal(t, "/v1/chat/completions", request.path)
+	require.Equal(t, "Bearer "+key.Key, request.auth)
+	require.Equal(t, "203.0.113.5", request.ip)
+	require.NotEmpty(t, repo.createdRun.RequestID)
+	require.Equal(t, repo.createdRun.RequestID, request.requestID)
+	require.Contains(t, request.body, "五角星形")
+	require.NotContains(t, request.body, "tool_choice")
+	require.NotContains(t, request.body, "max_tokens")
+}
+
+func TestModelQualitySubmitRejectsConcurrentRunAndPersistsShutdown(t *testing.T) {
+	repo := &qualityRepoStub{terminal: make(chan string, 1)}
+	svc := service.NewModelQualityService(repo)
+	t.Cleanup(svc.Stop)
+	started := make(chan struct{})
+	generate := func(ctx context.Context, _ string, _ func(string) error) error {
+		close(started)
+		<-ctx.Done()
+		return ctx.Err()
+	}
+	run := service.ModelQualityRun{UserID: 12, Theme: "candy"}
+	repo.createError = errors.New("测试写入失败")
+	require.ErrorIs(t, svc.Submit(context.Background(), &run, generate), repo.createError)
+	repo.createError = nil
+	require.NoError(t, svc.Submit(context.Background(), &run, generate))
+	<-started
+	other := service.ModelQualityRun{UserID: 12, Theme: "pelican"}
+	require.ErrorIs(t, svc.Submit(context.Background(), &other, generate), service.ErrModelQualityBusy)
+	svc.Stop()
+	require.Equal(t, "failed:", <-repo.terminal)
+	require.Contains(t, repo.updatedMessage, "服务停止")
+	require.ErrorIs(t, svc.Submit(context.Background(), &other, generate), service.ErrModelQualityBusy)
+}
+
+func TestModelQualityBackgroundGatewayResponses(t *testing.T) {
+	const html = "<html><body><svg></svg></body></html>"
+	for _, tc := range []struct {
+		name, model, theme, format, payload, terminal, message string
+		status                                                 int
+	}{
+		{"Claude 鹈鹕", "claude-test", "pelican", "text/event-stream", "data: {\"choices\":[{\"delta\":{\"content\":\"前言\\n```html\\n" + html + "\\n```\"},\"finish_reason\":\"stop\"}]}\n\n", "completed:" + html, "", 200},
+		{"Claude 鹈鹕达到输出上限", "claude-test", "pelican", "text/event-stream", "data: {\"choices\":[{\"delta\":{\"content\":\"" + html + "\"},\"finish_reason\":\"length\"}]}\n\ndata: [DONE]\n\n", "failed:" + html, "输出上限", 200},
+		{"Gemini 流", "gemini-test", "candy", "text/event-stream", "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"不显示\",\"thought\":true},{\"text\":\"答复\"}]},\"finishReason\":\"STOP\"}]}\n\n", "completed:答复", "", 200},
+		{"Gemini 达到输出上限", "gemini-test", "candy", "text/event-stream", "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"部分回答\"}]},\"finishReason\":\"MAX_TOKENS\"}]}\n\n", "failed:部分回答", "输出上限", 200},
+		{"Gemini JSON", "gemini-test", "candy", "application/json", `{"candidates":[{"content":{"parts":[{"text":"答复"}]},"finishReason":"STOP"}]}`, "completed:答复", "", 200},
+		{"HTTP 502", "gpt-test", "candy", "application/json", `{"error":{"message":"secret-detail"}}`, "failed:", "HTTP 502", 502},
+		{"占位后流内报错", "gpt-test", "candy", "text/event-stream", "data: {\"choices\":[{\"delta\":{\"content\":\" \"}}]}\n\ndata: {\"error\":{\"message\":\"secret-detail\"}}\n\n", "failed:", "生成过程中报错", 200},
+		{"缺少结束帧", "gpt-test", "candy", "text/event-stream", "data: {\"choices\":[{\"delta\":{\"content\":\"部分回答\"}}]}\n\n", "failed:部分回答", "未完整结束", 200},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			repo := &qualityRepoStub{terminal: make(chan string, 2)}
+			svc := service.NewModelQualityService(repo)
+			t.Cleanup(svc.Stop)
+			requests := make(chan *http.Request, 2)
+			h := &ModelQualityHandler{service: svc}
+			h.SetGateway(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				requests <- r
+				w.Header().Set("Content-Type", tc.format)
+				w.WriteHeader(tc.status)
+				_, _ = io.WriteString(w, tc.payload)
+			}))
+			run := service.ModelQualityRun{UserID: 12, Model: tc.model, Theme: tc.theme, Prompt: "测试提示词"}
+			require.NoError(t, svc.Submit(context.Background(), &run, h.backgroundGeneration(run, "test-only-key", "203.0.113.5")))
+			select {
+			case result := <-repo.terminal:
+				require.Equal(t, tc.terminal, result)
+			case <-time.After(3 * time.Second):
+				t.Fatal("后台任务没有保存终态")
+			}
+			require.Contains(t, repo.updatedMessage, tc.message)
+			require.NotContains(t, repo.updatedMessage, "secret-detail")
+			svc.Stop()
+			require.Len(t, requests, 1)
+			request := <-requests
+			body, err := io.ReadAll(request.Body)
+			require.NoError(t, err)
+			if strings.HasPrefix(tc.model, "gemini-") {
+				require.Equal(t, "/v1beta/models/gemini-test:streamGenerateContent?alt=sse", request.URL.RequestURI())
+				require.Equal(t, "test-only-key", request.Header.Get("x-goog-api-key"))
+				require.JSONEq(t, `{"contents":[{"role":"user","parts":[{"text":"测试提示词"}]}]}`, string(body))
+			} else {
+				require.Equal(t, "/v1/chat/completions", request.URL.Path)
+				require.JSONEq(t, `{"model":"`+tc.model+`","stream":true,"messages":[{"role":"user","content":"测试提示词"}]}`, string(body))
+			}
+		})
+	}
 }
 
 func TestModelQualityCreateStartsSharedRecordBeforeGeneration(t *testing.T) {

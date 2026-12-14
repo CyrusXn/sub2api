@@ -30,6 +30,7 @@ func RegisterUserRoutes(
 		if h.ModelQuality != nil {
 			authenticated.GET("/model-quality", h.ModelQuality.List)
 			authenticated.POST("/model-quality", h.ModelQuality.Create)
+			authenticated.POST("/model-quality/runs", h.ModelQuality.Submit)
 			authenticated.PATCH("/model-quality/:id", h.ModelQuality.Update)
 			authenticated.POST("/model-quality/batch-delete", h.ModelQuality.BatchDelete)
 			authenticated.DELETE("/model-quality/:id", h.ModelQuality.Delete)

@@ -20,3 +20,10 @@ func TestModelQualityOfficialMigration(t *testing.T) {
 		require.Contains(t, sql, guard)
 	}
 }
+
+func TestModelQualityBackgroundMigrationKeepsExistingRunsLegacy(t *testing.T) {
+	content, err := FS.ReadFile("295_model_quality_background.sql")
+	require.NoError(t, err)
+	require.Contains(t, strings.Join(strings.Fields(string(content)), " "),
+		"ALTER TABLE model_quality_runs ADD COLUMN IF NOT EXISTS background BOOLEAN NOT NULL DEFAULT FALSE")
+}

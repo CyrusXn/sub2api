@@ -30,7 +30,8 @@
           </template>
         </div>
         <div v-if="theme === 'custom'" class="custom-prompt"><label for="quality-prompt">{{ t('modelQuality.promptLabel') }} <small>{{ prompt.length }}/2000</small></label><textarea id="quality-prompt" v-model="prompt" class="input" rows="4" maxlength="2000" :disabled="submitting" :placeholder="t('modelQuality.placeholder')" /></div>
-        <p v-if="theme !== 'official'" class="quality-note">{{ t('modelQuality.background') }}</p>
+        <p class="quality-note">{{ t('modelQuality.background') }}</p>
+        <p v-if="submitError" class="quality-error" role="alert">{{ submitError }}</p>
       </section>
 
       <div v-if="error" class="quality-error error-banner" role="alert">{{ error }}</div>
@@ -85,15 +86,14 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, reactive, ref, watch, nextTick } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch, nextTick } from 'vue'
 import { useI18n } from 'vue-i18n'
 import AppLayout from '@/components/layout/AppLayout.vue'
 import Select from '@/components/common/Select.vue'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
 import { useAuthStore } from '@/stores/auth'
 import { loadWorkspaceKeys, loadWorkspaceModels, workspaceModelsForKey, type WorkspaceKey } from '@/api/workspace'
-import { extractModelQualityHTML, modelQualityAPI, modelQualityPrompt, safeModelQualityHTML, type QualityRun, type QualityTheme, type OfficialQualityConfig, type QualityStatus, type QualityFilterOptions } from '@/api/modelQuality'
-import { protocolForKeyTestModel, streamKeyTest } from '@/api/keyTest'
+import { modelQualityAPI, safeModelQualityHTML, type QualityRun, type QualityTheme, type OfficialQualityConfig, type QualityFilterOptions } from '@/api/modelQuality'
 import { renderMarkdown } from '@/utils/markdown'
 import '@/styles/announcement-markdown.css'
 
@@ -105,7 +105,7 @@ const theme = ref<QualityTheme>('pelican'), prompt = ref(''), keys = ref<Workspa
 const runs = ref<QualityRun[]>([]), total = ref(0), page = ref(1), filterGroup = ref(''), filterModel = ref(''), filterStatus = ref(''), filterUser = ref('')
 const historyFilters = ref<QualityFilterOptions>({ groups: [], models: [] })
 const officialLayout = computed(() => theme.value === 'official')
-const keysLoading = ref(true), loading = ref(false), submitting = ref(false), ready = ref(false), error = ref(''), keyError = ref('')
+const keysLoading = ref(true), loading = ref(false), submitting = ref(false), error = ref(''), keyError = ref('')
 const expanded = ref<QualityRun | null>(null), previewDialog = ref<HTMLDialogElement | null>(null)
 const deleteTarget = ref<QualityRun | null>(null), deleting = ref(false), deleteError = ref('')
 const selectedIDs = ref<number[]>([]), batchDeleteTarget = ref(false)
@@ -116,10 +116,9 @@ const validOfficialInterval = computed(() => Number.isInteger(officialIntervalMi
 const selectableRuns = computed(() => auth.isAdmin ? runs.value.filter(run => run.id > 0 && run.status !== 'running') : [])
 const allSelectableSelected = computed(() => selectableRuns.value.length > 0 && selectableRuns.value.every(run => selectedIDs.value.includes(run.id)))
 const officialReady = ref(false), officialSaving = ref(false), officialError = ref('')
-// 列表确认读到已保存记录后，才移除当前页面的流式结果。
-const pendingRuns = new Map<number, QualityRun>()
+const submitError = ref('')
 const lifecycle = new AbortController()
-let request: AbortController | undefined, generation: AbortController | undefined, timer: ReturnType<typeof setTimeout> | undefined, userSearchTimer: ReturnType<typeof setTimeout> | undefined, disposed = false
+let request: AbortController | undefined, timer: ReturnType<typeof setTimeout> | undefined, userSearchTimer: ReturnType<typeof setTimeout> | undefined, disposed = false
 const models = computed(() => { const key = keys.value.find(item => item.id === keyID.value); return key ? workspaceModelsForKey(key, 'chat') : [] })
 const keyOptions = computed(() => [{ value: 0, label: t('modelQuality.selectKey') }, ...keys.value.map(key => ({ value: key.id, label: `${key.name} · ${key.groupName}` }))])
 const modelOptions = computed(() => [{ value: '', label: t('modelQuality.selectModel') }, ...models.value.map(value => ({ value, label: value }))])
@@ -137,7 +136,6 @@ async function deleteRun() {
   deleting.value = true; deleteError.value = ''
   try {
     await modelQualityAPI.remove(target.id)
-    for (const [localID, run] of pendingRuns) if (run.id === target.id) pendingRuns.delete(localID)
     runs.value = runs.value.filter(run => run.id !== target.id)
     selectedIDs.value = selectedIDs.value.filter(id => id !== target.id)
     total.value = Math.max(0, total.value - 1)
@@ -158,7 +156,6 @@ async function deleteSelectedRuns() {
   const ids = [...selectedIDs.value]
   try {
     const deleted = await modelQualityAPI.removeMany(ids)
-    for (const [localID, run] of pendingRuns) if (ids.includes(run.id)) pendingRuns.delete(localID)
     runs.value = runs.value.filter(run => !ids.includes(run.id))
     total.value = Math.max(0, total.value - deleted)
     if (expanded.value && ids.includes(expanded.value.id)) closePreview()
@@ -187,97 +184,43 @@ async function loadResults() {
   try {
     const result = await modelQualityAPI.list({ page: page.value, theme: theme.value, group: filterGroup.value, model: filterModel.value, status: filterStatus.value, user: filterUser.value.trim() }, current.signal)
     if (disposed || current.signal.aborted) return
-    const receivedIDs = new Set(result.items.map(run => run.id))
-    for (const [id, run] of pendingRuns) if (run.status !== 'running' && result.items.some(item => item.id === run.id && item.status === run.status && item.content === run.content)) pendingRuns.delete(id)
-    const pending = page.value === 1 ? [...pendingRuns.values()].filter(run => run.theme === theme.value && (!filterGroup.value || run.group_name === filterGroup.value) && (!filterModel.value || run.model === filterModel.value) && (!filterStatus.value || run.status === filterStatus.value) && (!filterUser.value.trim() || receivedIDs.has(run.id))) : []
     historyFilters.value = result.filters || { groups: [], models: [] }
-    const pendingIDs = new Set(pending.map(run => run.id))
     const visibleItems = result.items.filter(run => auth.isAdmin || run.theme !== 'official')
-    runs.value = [...pending, ...visibleItems.filter(run => !pendingIDs.has(run.id))]; total.value = result.total - (result.items.length - visibleItems.length) + pending.filter(run => !receivedIDs.has(run.id)).length; ready.value = true; error.value = ''
+    runs.value = visibleItems; total.value = result.total - (result.items.length - visibleItems.length); error.value = ''
   } catch (cause) {
     if (disposed || current.signal.aborted) return
-    ready.value = false
     const status = (cause as {status?: number}).status
     error.value = t(status === 501 ? 'modelQuality.searchUnavailable' : status === 404 ? 'modelQuality.notDeployed' : 'modelQuality.loadError')
   } finally {
-    if (!disposed && !current.signal.aborted) { loading.value = false; timer = setTimeout(loadResults, ready.value && runs.value.some(run => run.status === 'running') ? 2000 : 10000) }
+    if (!disposed && !current.signal.aborted) { loading.value = false; timer = setTimeout(loadResults, runs.value.some(run => run.status === 'running') ? 2000 : 10000) }
   }
 }
 async function start() {
   if (!canStart.value) return
-  submitting.value = true; error.value = ''
-  const selected = keys.value.find(item => item.id === keyID.value)
-  if (!selected) { submitting.value = false; return }
-  const selectedTheme = theme.value
-  const fullPrompt = modelQualityPrompt(selectedTheme, prompt.value)
-  request?.abort(); clearTimeout(timer); clearTimeout(userSearchTimer)
-  filterGroup.value = ''; filterModel.value = ''; filterStatus.value = ''; filterUser.value = ''; page.value = 1
-  const localRun = reactive<QualityRun>({ id: -Date.now(), author: t('modelQuality.currentUser'), group_name: selected.groupName, model: model.value, theme: selectedTheme, prompt: fullPrompt, status: 'running', content: '', created_at: new Date().toISOString() })
-  pendingRuns.set(localRun.id, localRun)
-  runs.value = [localRun, ...runs.value]
-  total.value += 1
-  await nextTick()
-  resultsSection.value?.querySelector<HTMLElement>(`[data-run-id="${localRun.id}"]`)?.scrollIntoView?.({ block: 'start', behavior: 'smooth' })
-  const requestController = new AbortController()
-  generation = requestController
-  const timeout = window.setTimeout(() => requestController.abort(), 8 * 60 * 1000)
-  let requestID = ''
-  let content = ''
-  let savedID = 0, historyFailed = false
-  let progressTimer: ReturnType<typeof setTimeout> | undefined
-  let writes = Promise.resolve()
-  function persist(status: QualityStatus) {
-    if (!savedID) return
-    const snapshot = { status, content, request_id: requestID || undefined }
-    writes = writes.then(() => modelQualityAPI.update(savedID, snapshot)).then(() => {
-      if (status !== 'running') historyFailed = false
-    }).catch(() => { historyFailed = true })
-  }
+  const submittedTheme = theme.value
+  submitting.value = true; submitError.value = ''
   try {
-    try {
-      const saved = await modelQualityAPI.save({ api_key_id: selected.id, model: model.value, theme: selectedTheme, prompt: selectedTheme === 'custom' ? prompt.value.trim() : '', content: '', status: 'running' })
-      if (saved?.id) { savedID = saved.id; Object.assign(localRun, saved) }
-    } catch { historyFailed = true }
-    await streamKeyTest({
-      baseUrl: selected.baseUrl,
-      apiKey: selected.key,
-      model: model.value,
-      protocol: protocolForKeyTestModel(model.value),
-      messages: [{ role: 'user', content: fullPrompt }],
-      signal: requestController.signal,
-      maxTokens: null,
-      requireStop: true,
-      onRequestID: id => { requestID = id; persist('running') },
-      onText: text => {
-        content += text
-        localRun.content = selectedTheme === 'pelican' || selectedTheme === 'custom' ? extractModelQualityHTML(content) : content
-        if (!progressTimer) progressTimer = setTimeout(() => { progressTimer = undefined; persist('running') }, 750)
-      }
-    })
-    content = content.trim()
-    if (selectedTheme === 'pelican' || selectedTheme === 'custom') content = extractModelQualityHTML(content)
-    if (!content || ((selectedTheme === 'pelican' || selectedTheme === 'custom') && !/<svg\b/i.test(content))) throw new Error('invalid-model-output')
-    localRun.content = content
-    localRun.status = 'completed'
-  } catch {
-    if (!disposed) error.value = t('modelQuality.createError')
-    localRun.status = 'failed'
-    localRun.error = t('modelQuality.failed')
-  } finally {
-    clearTimeout(timeout); clearTimeout(progressTimer); generation = undefined
-    if (savedID) { persist(localRun.status); await writes }
-    else {
-      try {
-        const saved = await modelQualityAPI.save({ api_key_id: selected.id, model: model.value, theme: selectedTheme, prompt: selectedTheme === 'custom' ? prompt.value.trim() : '', content, status: localRun.status, request_id: requestID || undefined })
-        if (saved?.id) { Object.assign(localRun, saved); historyFailed = false }
-      } catch { historyFailed = true }
+    const saved = await modelQualityAPI.submit({ api_key_id: keyID.value, model: model.value, theme: submittedTheme, prompt: submittedTheme === 'custom' ? prompt.value.trim() : '' })
+    if (disposed || theme.value !== submittedTheme) return
+    request?.abort(); clearTimeout(timer); clearTimeout(userSearchTimer)
+    filterGroup.value = ''; filterModel.value = ''; filterStatus.value = ''; filterUser.value = ''; page.value = 1
+    if (!runs.value.some(run => run.id === saved.id)) {
+      runs.value = [saved, ...runs.value]
+      total.value += 1
     }
+    await nextTick()
+    if (disposed) return
+    resultsSection.value?.querySelector<HTMLElement>(`[data-run-id="${saved.id}"]`)?.scrollIntoView?.({ block: 'start', behavior: 'smooth' })
+    void loadResults()
+  } catch (cause) {
     if (!disposed) {
-      await loadResults()
-      if (historyFailed) error.value = t('modelQuality.historyUnavailable')
-      submitting.value = false
+      const status = (cause as {status?: number}).status
+      const uncertain = !status || status >= 500
+      const key = status === 429 ? 'busyError' : status === 404 ? 'notDeployed' : uncertain ? 'submitUnknown' : 'createError'
+      submitError.value = t('modelQuality.' + key)
+      if (uncertain) void loadResults()
     }
-  }
+  } finally { submitting.value = false }
 }
 async function loadOfficial() {
   try { official.value = await modelQualityAPI.official(); officialIntervalMinutes.value = Math.round((official.value.interval_seconds || 3600) / 60); officialReady.value = true; if (theme.value === 'official') selectOfficialKey() }
@@ -313,7 +256,7 @@ watch(expanded, async (value) => { await nextTick(); if (value && !previewDialog
 function closePreview() { previewDialog.value?.close(); expanded.value = null }
 function closeOutside(event: MouseEvent) { if (event.target === previewDialog.value) closePreview() }
 onMounted(() => { void loadKeys(); void loadResults(); if (auth.isAdmin) void loadOfficial() })
-onBeforeUnmount(() => { disposed = true; lifecycle.abort(); generation?.abort(); request?.abort(); clearTimeout(timer); clearTimeout(userSearchTimer) })
+onBeforeUnmount(() => { disposed = true; lifecycle.abort(); request?.abort(); clearTimeout(timer); clearTimeout(userSearchTimer) })
 </script>
 
 <style scoped>

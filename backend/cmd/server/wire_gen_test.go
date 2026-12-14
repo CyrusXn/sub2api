@@ -109,6 +109,7 @@ func TestProvideCleanup_WithMinimalDependencies_NoPanic(t *testing.T) {
 		nil, // promptAudit
 		nil, // pluginManager
 		nil, // modelQualityOfficial
+		nil, // modelQuality
 	)
 
 	require.NotPanics(t, func() {

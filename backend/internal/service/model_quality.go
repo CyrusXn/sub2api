@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/mail"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 )
@@ -124,6 +125,7 @@ type ModelQualityRun struct {
 	AccountName  string     `json:"account_name,omitempty"`
 	CreatedAt    time.Time  `json:"created_at"`
 	OfficialSlot *time.Time `json:"-"`
+	Background   bool       `json:"-"`
 }
 
 func MaskModelQualityAuthor(author string) string {
@@ -172,16 +174,25 @@ type ModelQualityUserFilter struct {
 type ModelQualityRepository interface {
 	Create(context.Context, *ModelQualityRun) error
 	Update(context.Context, int64, int64, string, string, string) error
+	UpdateBackground(ctx context.Context, id, userID int64, status, content, message string) error
 	Delete(context.Context, int64) error
 	BatchDelete(context.Context, []int64) (int64, error)
 	List(context.Context, int, string, string, string, string, ModelQualityUserFilter) ([]ModelQualityRun, int64, error)
 	FilterOptions(context.Context, string, bool) (ModelQualityFilterOptions, error)
 }
 
-type ModelQualityService struct{ repo ModelQualityRepository }
+type ModelQualityService struct {
+	repo   ModelQualityRepository
+	ctx    context.Context
+	cancel context.CancelFunc
+	mu     sync.Mutex
+	active map[int64]struct{}
+	wg     sync.WaitGroup
+}
 
 func NewModelQualityService(repo ModelQualityRepository) *ModelQualityService {
-	return &ModelQualityService{repo: repo}
+	ctx, cancel := context.WithCancel(context.Background())
+	return &ModelQualityService{repo: repo, ctx: ctx, cancel: cancel, active: make(map[int64]struct{})}
 }
 func (s *ModelQualityService) Create(ctx context.Context, run *ModelQualityRun) error {
 	return s.repo.Create(ctx, run)

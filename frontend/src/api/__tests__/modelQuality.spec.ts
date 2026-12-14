@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
-import { extractModelQualityHTML, modelQualityAPI, modelQualityPrompt, safeModelQualityHTML } from '../modelQuality'
+import { extractModelQualityHTML, modelQualityAPI, safeModelQualityHTML } from '../modelQuality'
 import { apiClient } from '../client'
-vi.mock('../client', () => ({ apiClient: { get: vi.fn() } }))
+vi.mock('../client', () => ({ apiClient: { get: vi.fn(), post: vi.fn() } }))
 describe('智检用户搜索协议', () => {
  it('旧后端忽略用户筛选时提示升级，不能将全部记录当作搜索结果', async () => {
   const params = { page: 1, theme: 'candy' as const, status: '', group: '', model: '', user: 'ad***' }
@@ -11,12 +11,14 @@ describe('智检用户搜索协议', () => {
   await expect(modelQualityAPI.list(params)).resolves.toMatchObject({ items: [], total: 0 })
  })
 })
-describe('智检默认提示词', () => {
- it('官 key 默认探测内容为 hi', () => {
-  expect(modelQualityPrompt('official', '')).toBe('hi')
- })
- it('鹈鹕测试使用用户指定的简短提示词', () => {
-  expect(modelQualityPrompt('pelican', '')).toBe('画一个鹈鹕骑自行车的svg 用h5展示')
+describe('智检后台提交协议', () => {
+ it('只发送密钥 ID、模型、主题和提示词，校验后台接收响应', async () => {
+  const input = { api_key_id: 1, model: 'gpt-test', theme: 'candy' as const, prompt: '' }
+  vi.mocked(apiClient.post).mockResolvedValueOnce({ data: '<html>旧版页面</html>' })
+  await expect(modelQualityAPI.submit(input)).rejects.toMatchObject({ status: 404 })
+  vi.mocked(apiClient.post).mockResolvedValueOnce({ data: { id: 42, status: 'running' } })
+  await expect(modelQualityAPI.submit(input)).resolves.toMatchObject({ id: 42, status: 'running' })
+  expect(apiClient.post).toHaveBeenLastCalledWith('/model-quality/runs', input)
  })
 })
 describe('智检 HTML 隔离', () => {

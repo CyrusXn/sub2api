@@ -27,6 +27,10 @@ func (r *modelQualityRepository) Create(ctx context.Context, run *service.ModelQ
 		}
 		return err
 	}
+	if run.Background {
+		return r.db.QueryRowContext(ctx, `INSERT INTO model_quality_runs (user_id,api_key_id,author,group_name,model,theme,prompt,status,request_id,background)
+			VALUES ($1,$2,$3,$4,$5,$6,$7,'running',$8,TRUE) RETURNING id,created_at`, run.UserID, run.APIKeyID, run.Author, run.GroupName, run.Model, run.Theme, run.Prompt, run.RequestID).Scan(&run.ID, &run.CreatedAt)
+	}
 	err := r.db.QueryRowContext(ctx, `INSERT INTO model_quality_runs (user_id, api_key_id, author, group_name, model, theme, prompt, status, content, error, account_id, created_at, request_id)
 		SELECT $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,COALESCE(u.account_id,e.account_id),COALESCE(u.created_at,NOW()),NULLIF($11,'')
 		FROM (SELECT 1) seed LEFT JOIN LATERAL (
@@ -49,7 +53,18 @@ func (r *modelQualityRepository) Update(ctx context.Context, id, userID int64, s
 	result, err := r.db.ExecContext(ctx, `UPDATE model_quality_runs SET status=$3::varchar,content=$4,request_id=COALESCE(NULLIF($5,''),request_id),
 		finished_at=CASE WHEN $3='running' THEN NULL ELSE NOW() END,
 		error=CASE WHEN $3='failed' THEN '模型请求失败或已中断，请检查密钥、额度或上游账号状态' ELSE '' END
-		WHERE id=$1 AND user_id=$2 AND status='running' AND deleted_at IS NULL`, id, userID, status, content, requestID)
+		WHERE id=$1 AND user_id=$2 AND status='running' AND deleted_at IS NULL AND NOT background`, id, userID, status, content, requestID)
+	return modelQualityUpdateResult(result, err)
+}
+
+func (r *modelQualityRepository) UpdateBackground(ctx context.Context, id, userID int64, status, content, message string) error {
+	result, err := r.db.ExecContext(ctx, `UPDATE model_quality_runs SET status=$3::varchar,content=$4,error=$5,
+		finished_at=CASE WHEN $3='running' THEN NULL ELSE NOW() END
+		WHERE id=$1 AND user_id=$2 AND status='running' AND deleted_at IS NULL AND background`, id, userID, status, content, message)
+	return modelQualityUpdateResult(result, err)
+}
+
+func modelQualityUpdateResult(result sql.Result, err error) error {
 	if err != nil {
 		return err
 	}

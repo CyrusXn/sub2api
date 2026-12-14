@@ -22,6 +22,7 @@ type ModelQualityHandler struct {
 	service  *service.ModelQualityService
 	keys     modelQualityKeyReader
 	official *service.ModelQualityOfficialService
+	gateway  http.Handler
 }
 
 func NewModelQualityHandler(svc *service.ModelQualityService, keys *service.APIKeyService, official *service.ModelQualityOfficialService) *ModelQualityHandler {
@@ -72,12 +73,24 @@ func (h *ModelQualityHandler) List(c *gin.Context) {
 }
 
 func (h *ModelQualityHandler) Create(c *gin.Context) {
+	h.create(c, false)
+}
+
+func (h *ModelQualityHandler) Submit(c *gin.Context) {
+	h.create(c, true)
+}
+
+func (h *ModelQualityHandler) create(c *gin.Context, background bool) {
 	subject, ok := middleware.GetAuthSubjectFromContext(c)
 	if !ok {
 		response.Unauthorized(c, "请先登录")
 		return
 	}
-	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, service.ModelQualityMaxOutput+16*1024)
+	limit := int64(service.ModelQualityMaxOutput + 16*1024)
+	if background {
+		limit = 16 * 1024
+	}
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, limit)
 	var input struct {
 		APIKeyID  int64  `json:"api_key_id"`
 		Model     string `json:"model"`
@@ -87,7 +100,17 @@ func (h *ModelQualityHandler) Create(c *gin.Context) {
 		Status    string `json:"status"`
 		RequestID string `json:"request_id"`
 	}
-	if err := c.ShouldBindJSON(&input); err != nil || input.APIKeyID <= 0 || !modelQualityTextModel(input.Model) || (input.Status != "running" && input.Status != "completed" && input.Status != "failed") || len(input.RequestID) > 100 {
+	if err := c.ShouldBindJSON(&input); err != nil || input.APIKeyID <= 0 || !modelQualityTextModel(input.Model) || len(input.RequestID) > 100 {
+		response.BadRequest(c, "检测结果信息无效")
+		return
+	}
+	if background {
+		if input.Content != "" || input.Status != "" || input.RequestID != "" {
+			response.BadRequest(c, "后台检测不接收客户端结果")
+			return
+		}
+		input.Status = "running"
+	} else if input.Status != "running" && input.Status != "completed" && input.Status != "failed" {
 		response.BadRequest(c, "检测结果信息无效")
 		return
 	}
@@ -117,7 +140,8 @@ func (h *ModelQualityHandler) Create(c *gin.Context) {
 		response.Forbidden(c, "仅可使用本人的密钥")
 		return
 	}
-	if !key.IsActive() || key.IsExpired() || key.IsQuotaExhausted() || key.Group == nil || key.GroupID == nil || !key.Group.ModelAllowlist.Allows(input.Model) {
+	model := strings.TrimSpace(input.Model)
+	if !key.IsActive() || key.IsExpired() || key.IsQuotaExhausted() || key.Group == nil || key.GroupID == nil || !key.Group.ModelAllowlist.Allows(model) {
 		response.BadRequest(c, "密钥不可用或未绑定分组")
 		return
 	}
@@ -133,9 +157,26 @@ func (h *ModelQualityHandler) Create(c *gin.Context) {
 	if input.RequestID != "" {
 		requestID = input.RequestID
 	}
-	run := service.ModelQualityRun{UserID: subject.UserID, APIKeyID: key.ID, RequestID: requestID, Author: author, GroupName: key.Group.Name, Model: strings.TrimSpace(input.Model), Theme: input.Theme, Prompt: prompt, Content: content, Status: input.Status, Error: message}
-	if err = h.service.Create(c.Request.Context(), &run); err != nil {
+	run := service.ModelQualityRun{UserID: subject.UserID, APIKeyID: key.ID, RequestID: requestID, Author: author, GroupName: key.Group.Name, Model: model, Theme: input.Theme, Prompt: prompt, Content: content, Status: input.Status, Error: message}
+	if background {
+		if h.gateway == nil {
+			response.Error(c, http.StatusServiceUnavailable, "后台检测暂不可用")
+			return
+		}
+		err = h.service.Submit(c.Request.Context(), &run, h.backgroundGeneration(run, key.Key, middleware.SecurityClientIP(c)))
+	} else {
+		err = h.service.Create(c.Request.Context(), &run)
+	}
+	if errors.Is(err, service.ErrModelQualityBusy) {
+		response.Error(c, http.StatusTooManyRequests, err.Error())
+		return
+	}
+	if err != nil {
 		response.InternalError(c, "创建检测记录失败")
+		return
+	}
+	if background {
+		response.Accepted(c, run.Visible(role == service.RoleAdmin))
 		return
 	}
 	response.Success(c, run.Visible(role == service.RoleAdmin))

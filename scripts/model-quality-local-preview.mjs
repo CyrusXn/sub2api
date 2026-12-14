@@ -41,7 +41,7 @@ const modules = {
   entry: "import {createApp} from 'vue';import Page from '/src/views/user/ModelQualityView.vue';import i18n,{initI18n} from '/src/i18n/index.ts';import '/src/style.css';await initI18n();createApp(Page).use(i18n).mount('#app');"
 }
 const html = '<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>模型智检 · 本地模拟验收</title><body><aside style="padding:14px 24px;background:#ffefc9;color:#725117;font:13px/1.7 system-ui"><strong>本地模拟验收</strong> · 数据、密钥和回答均为模拟；不连接生产、不真实计费、不开启线上轮询。 <a href="/?role=admin">管理员视角</a> / <a href="/?role=user">用户视角</a></aside><div id="app"></div><script type="module" src="/preview-entry.js"></script></body></html>'
-function json(res, data, status = 200) { res.writeHead(status, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ code: status === 200 ? 0 : status, data })) }
+function json(res, data, status = 200) { res.writeHead(status, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ code: status < 300 ? 0 : status, data })) }
 async function body(req) { let text = ''; for await (const part of req) { text += part; if (text.length > 600000) throw Error('too large') }; return JSON.parse(text || '{}') }
 async function handle(req, res, next) {
   const url = new URL(req.url, 'http://127.0.0.1')
@@ -57,35 +57,20 @@ async function handle(req, res, next) {
     const page = Number(url.searchParams.get('page') || 1)
     json(res, { items: filtered.slice((page-1)*12, page*12), total: filtered.length, page, page_size: 12 }); return
   }
-  if (path === '/api/v1/model-quality' && req.method === 'POST') {
+  if (path === '/api/v1/model-quality/runs' && req.method === 'POST') {
     const input = await body(req)
-    const row = { ...input, id: ++sequence, author: 'ad***@example.com', group_name: '【GPT】真官key · 模拟', account_name: '本地模拟上游账号', created_at: new Date().toISOString() }
-    rows.unshift(row); json(res, row); return
-  }
-  if (/^\/api\/v1\/model-quality\/\d+$/.test(path) && req.method === 'PATCH') {
-    const row = rows.find(item => item.id === Number(path.split('/').pop()))
-    if (row) Object.assign(row, await body(req))
-    json(res, { updated: Boolean(row) }); return
-  }
-  if ((path === '/v1/chat/completions' || path.includes(':streamGenerateContent')) && req.method === 'POST') {
-    const input = await body(req)
-    const prompt = input.messages?.[0]?.content || input.contents?.[0]?.parts?.[0]?.text || ''
-    const content = prompt.includes('糖果') ? candy : prompt === 'hi' ? identity : picture
-    res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache', 'X-Client-Request-ID': 'local-preview-' + sequence })
-    res.flushHeaders()
-    let offset = 0
-    const gemini = path.includes(':streamGenerateContent')
-    const send = () => {
-      if (res.destroyed) return
-      const delta = content.slice(offset, offset+16); offset += 16
-      const final = offset >= content.length
-      const payload = gemini ? { candidates: [{ content: { parts: [{ text: delta }] }, ...(final ? { finishReason: 'STOP' } : {}) }] } : { choices: [{ delta: { content: delta }, finish_reason: final ? 'stop' : null }] }
-      res.write('data: ' + JSON.stringify(payload) + '\n\n')
-      if (final) { if (!gemini) res.write('data: [DONE]\n\n'); res.end() }
-      else timer = setTimeout(send, 90)
+    if (rows.some(row => row.status === 'running')) { json(res, {}, 429); return }
+    const content = input.theme === 'candy' ? candy : input.theme === 'official' ? identity : picture
+    const row = { ...input, id: ++sequence, author: 'ad***@example.com', group_name: '【GPT】真官key · 模拟', account_name: '本地模拟上游账号', created_at: new Date().toISOString(), status: 'running', content: '' }
+    rows.unshift(row)
+    json(res, row, 202)
+    const advance = () => {
+      row.content = content.slice(0, row.content.length + 32)
+      if (row.content === content) row.status = 'completed'
+      else setTimeout(advance, 180)
     }
-    let timer = setTimeout(send, 1600)
-    res.on('close', () => clearTimeout(timer)); return
+    setTimeout(advance, 1600)
+    return
   }
   json(res, {}, 404)
 }

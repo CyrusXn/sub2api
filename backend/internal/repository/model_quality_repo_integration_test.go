@@ -55,6 +55,34 @@ func TestModelQualityRepositoryPersistsProgressAndTerminalState(t *testing.T) {
 	}
 }
 
+func TestModelQualityRepositorySeparatesBackgroundAndLegacyWrites(t *testing.T) {
+	ctx := context.Background()
+	user := mustCreateUser(t, integrationEntClient, &service.User{})
+	t.Cleanup(func() {
+		_, err := integrationDB.ExecContext(ctx, "DELETE FROM users WHERE id=$1", user.ID)
+		require.NoError(t, err)
+	})
+	repo := NewModelQualityRepository(integrationDB)
+	background := &service.ModelQualityRun{UserID: user.ID, Model: "gpt-test", Theme: "candy", Prompt: "测试问题", Background: true, RequestID: "background-run-id"}
+	require.NoError(t, repo.Create(ctx, background))
+	require.ErrorIs(t, repo.Update(ctx, background.ID, user.ID, "completed", "来自旧页面", "other-id"), service.ErrModelQualityNotRunning)
+	require.NoError(t, repo.UpdateBackground(ctx, background.ID, user.ID, "running", "部分回答", ""))
+	require.NoError(t, repo.UpdateBackground(ctx, background.ID, user.ID, "failed", "部分回答", "网关或上游模型服务异常（HTTP 502）"))
+	require.ErrorIs(t, repo.UpdateBackground(ctx, background.ID, user.ID, "running", "迟到的回答", ""), service.ErrModelQualityNotRunning)
+	var status, content, requestID, message string
+	var finished sql.NullTime
+	require.NoError(t, integrationDB.QueryRowContext(ctx, `SELECT status,content,request_id,error,finished_at FROM model_quality_runs WHERE id=$1`, background.ID).Scan(&status, &content, &requestID, &message, &finished))
+	require.Equal(t, "failed", status)
+	require.Equal(t, "部分回答", content)
+	require.Equal(t, background.RequestID, requestID)
+	require.Contains(t, message, "HTTP 502")
+	require.True(t, finished.Valid)
+	legacy := &service.ModelQualityRun{UserID: user.ID, Model: "gpt-test", Theme: "candy", Prompt: "测试问题", Status: "running"}
+	require.NoError(t, repo.Create(ctx, legacy))
+	require.ErrorIs(t, repo.UpdateBackground(ctx, legacy.ID, user.ID, "completed", "来自后台", ""), service.ErrModelQualityNotRunning)
+	require.NoError(t, repo.Update(ctx, legacy.ID, user.ID, "completed", "来自旧页面", ""))
+}
+
 func TestModelQualityDeleteHidesResultWithoutReleasingOfficialSlot(t *testing.T) {
 	ctx := context.Background()
 	user := mustCreateUser(t, integrationEntClient, &service.User{})
