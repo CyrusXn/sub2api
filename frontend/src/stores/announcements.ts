@@ -1,6 +1,7 @@
 import { defineStore } from 'pinia'
 import { ref, computed } from 'vue'
 import { announcementsAPI } from '@/api'
+import { isMonitorAlertAnnouncement } from '@/utils/announcement'
 import type { UserAnnouncement } from '@/types'
 
 const THROTTLE_MS = 20 * 60 * 1000 // 20 minutes
@@ -37,7 +38,8 @@ export const useAnnouncementStore = defineStore('announcements', () => {
       loading.value = true
       const all = await announcementsAPI.list(false)
       if (generation !== fetchGeneration) return
-      announcements.value = [...all].sort((a, b) =>
+      // 兼容旧版 API：历史告警不进入用户通知、未读计数或桌面提醒。
+      announcements.value = all.filter((item) => !isMonitorAlertAnnouncement(item)).sort((a, b) =>
         Date.parse(b.created_at) - Date.parse(a.created_at) || b.id - a.id
       )
       enqueueNewPopups()

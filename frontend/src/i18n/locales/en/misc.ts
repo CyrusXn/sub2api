@@ -92,10 +92,6 @@ export default {
   announcements: {
     title: 'Announcements',
     centerTitle: 'Notification Center',
-    tabAnnouncements: 'Announcements',
-    tabMonitor: 'Monitor Alerts',
-    monitorEmpty: 'No monitoring alerts',
-    monitorEmptyDescription: 'Alerts appear here when a monitored group has an issue',
     description: 'View system announcements',
     unreadOnly: 'Show unread only',
     markRead: 'Mark as read',

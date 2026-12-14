@@ -337,7 +337,7 @@ func (s *AnnouncementService) MarkRead(ctx context.Context, userID, announcement
 	}
 
 	now := time.Now()
-	if !a.IsActiveAt(now) {
+	if strings.HasPrefix(a.Title, MonitorAlertAnnouncementTitlePrefix) || !a.IsActiveAt(now) {
 		return ErrAnnouncementNotFound
 	}
 

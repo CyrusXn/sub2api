@@ -16,8 +16,9 @@ const (
 )
 
 const (
-	AnnouncementNotifyModeSilent = domain.AnnouncementNotifyModeSilent
-	AnnouncementNotifyModePopup  = domain.AnnouncementNotifyModePopup
+	AnnouncementNotifyModeSilent        = domain.AnnouncementNotifyModeSilent
+	AnnouncementNotifyModePopup         = domain.AnnouncementNotifyModePopup
+	MonitorAlertAnnouncementTitlePrefix = "渠道监控告警："
 )
 
 const (
@@ -74,6 +75,7 @@ type AnnouncementRepository interface {
 	Delete(ctx context.Context, id int64) error
 
 	List(ctx context.Context, params pagination.PaginationParams, filters AnnouncementListFilters) ([]Announcement, *pagination.PaginationResult, error)
+	// ListActive 返回通知中心可用的普通公告，不包含历史监控告警。
 	ListActive(ctx context.Context, now time.Time) ([]Announcement, error)
 	ListActivePublic(ctx context.Context, now time.Time, limit int) ([]Announcement, error)
 }

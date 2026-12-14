@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
 import { useAnnouncementStore } from '../announcements'
+import { deliverAnnouncementNotices, type DesktopNoticeState } from '@/components/common/desktopNotices'
 import type { UserAnnouncement } from '@/types'
 
 const { list, markRead } = vi.hoisted(() => ({ list: vi.fn(), markRead: vi.fn() }))
@@ -117,6 +118,26 @@ describe('announcement fetch ownership', () => {
     expect(store.announcements).toHaveLength(25)
     expect(store.announcements[0].id).toBe(25)
     expect(store.announcements[store.announcements.length - 1]?.id).toBe(1)
+  })
+
+  it('excludes monitoring alerts from popup, unread and desktop notification inputs', async () => {
+    const ordinary = { ...notice(1), title: '关于渠道监控告警：说明' }
+    const alert = { ...notice(2), title: '渠道监控告警：文本分组' }
+    list.mockResolvedValueOnce([alert]).mockResolvedValueOnce([ordinary, alert])
+    const store = useAnnouncementStore()
+    const state: DesktopNoticeState = { stage: 0, epoch: null, rejections: 0, announcements: [] }
+    const show = vi.fn().mockResolvedValue(true)
+
+    await store.fetchAnnouncements()
+    expect(store.announcements).toEqual([])
+    expect(store.unreadCount).toBe(0)
+    expect(store.currentPopup).toBeNull()
+
+    await store.fetchAnnouncements(true)
+    await deliverAnnouncementNotices(state, store.announcements, show)
+    expect(store.unreadCount).toBe(1)
+    expect(store.currentPopup?.id).toBe(ordinary.id)
+    expect(show.mock.calls).toEqual([['announcement', '1', ordinary.title]])
   })
 
   it('marks displayed popup notices read together and clears their queued popups', async () => {

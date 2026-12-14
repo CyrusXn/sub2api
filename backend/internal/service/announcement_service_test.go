@@ -47,6 +47,20 @@ func (s *announcementRepoStub) ListActivePublic(context.Context, time.Time, int)
 	return s.active, nil
 }
 
+type announcementUserRepoStub struct{ UserRepository }
+
+func (announcementUserRepoStub) GetByID(context.Context, int64) (*User, error) {
+	return &User{ID: 1}, nil
+}
+
+func TestAnnouncementServiceMarkReadRejectsHiddenMonitoringAlert(t *testing.T) {
+	repo := &announcementRepoStub{item: &Announcement{
+		ID: 1, Title: MonitorAlertAnnouncementTitlePrefix + "测试分组", Status: AnnouncementStatusActive,
+	}}
+	svc := NewAnnouncementService(repo, nil, announcementUserRepoStub{}, nil)
+	require.ErrorIs(t, svc.MarkRead(context.Background(), 1, 1), ErrAnnouncementNotFound)
+}
+
 func TestAnnouncementServiceListPublicOnlyExplicitActiveUndirected(t *testing.T) {
 	now := time.Now()
 	future := now.Add(time.Hour)
