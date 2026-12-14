@@ -210,14 +210,22 @@ func (r *announcementRepository) activeQuery(now time.Time) *dbent.AnnouncementQ
 		Order(dbent.Desc(announcement.FieldID))
 }
 
-func (r *announcementRepository) ListActive(ctx context.Context, now time.Time) ([]service.Announcement, error) {
+func (r *announcementRepository) ListActive(ctx context.Context, now time.Time, includeAlerts bool) ([]service.Announcement, error) {
 	// 先排除告警再限量，保留仍然有效的普通公告。
 	alertTitle := announcement.TitleHasPrefix(service.MonitorAlertAnnouncementTitlePrefix)
 	notices, err := r.activeQuery(now).Where(announcement.Not(alertTitle)).Limit(activeAnnouncementLimit).All(ctx)
 	if err != nil {
 		return nil, err
 	}
-	return announcementEntitiesToService(notices), nil
+	if !includeAlerts {
+		return announcementEntitiesToService(notices), nil
+	}
+	// 告警单独限量，不挤掉仍有效的普通公告。
+	alerts, err := r.activeQuery(now).Where(alertTitle).Limit(activeAnnouncementLimit).All(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return announcementEntitiesToService(append(notices, alerts...)), nil
 }
 
 func (r *announcementRepository) ListActivePublic(ctx context.Context, now time.Time, limit int) ([]service.Announcement, error) {

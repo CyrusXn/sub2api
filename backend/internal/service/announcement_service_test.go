@@ -39,7 +39,7 @@ func (*announcementRepoStub) List(context.Context, pagination.PaginationParams, 
 	return nil, nil, nil
 }
 
-func (s *announcementRepoStub) ListActive(context.Context, time.Time) ([]Announcement, error) {
+func (s *announcementRepoStub) ListActive(context.Context, time.Time, bool) ([]Announcement, error) {
 	return s.active, nil
 }
 

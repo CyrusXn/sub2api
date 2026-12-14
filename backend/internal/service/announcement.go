@@ -76,7 +76,7 @@ type AnnouncementRepository interface {
 
 	List(ctx context.Context, params pagination.PaginationParams, filters AnnouncementListFilters) ([]Announcement, *pagination.PaginationResult, error)
 	// ListActive 返回通知中心可用的普通公告，不包含历史监控告警。
-	ListActive(ctx context.Context, now time.Time) ([]Announcement, error)
+	ListActive(ctx context.Context, now time.Time, includeAlerts bool) ([]Announcement, error)
 	ListActivePublic(ctx context.Context, now time.Time, limit int) ([]Announcement, error)
 }
 

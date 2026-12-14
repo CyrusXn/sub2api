@@ -239,7 +239,7 @@ func (s *AnnouncementService) ListPublic(ctx context.Context, all bool) ([]Annou
 	}
 	visible := make([]Announcement, 0, len(items))
 	for _, item := range items {
-		if item.Targeting.AdminOnly || !item.Targeting.PublicOnHome || len(item.Targeting.AnyOf) != 0 || !item.IsActiveAt(now) {
+		if strings.HasPrefix(item.Title, MonitorAlertAnnouncementTitlePrefix) || item.Targeting.AdminOnly || !item.Targeting.PublicOnHome || len(item.Targeting.AnyOf) != 0 || !item.IsActiveAt(now) {
 			continue
 		}
 		visible = append(visible, item)
@@ -266,7 +266,7 @@ func (s *AnnouncementService) ListForUser(ctx context.Context, userID int64, unr
 	}
 
 	now := time.Now()
-	anns, err := s.announcementRepo.ListActive(ctx, now)
+	anns, err := s.announcementRepo.ListActive(ctx, now, user.IsAdmin())
 	if err != nil {
 		return nil, fmt.Errorf("list active announcements: %w", err)
 	}
@@ -275,7 +275,7 @@ func (s *AnnouncementService) ListForUser(ctx context.Context, userID int64, unr
 	ids := make([]int64, 0, len(anns))
 	for i := range anns {
 		a := anns[i]
-		if !a.IsActiveAt(now) {
+		if !a.IsActiveAt(now) || (!user.IsAdmin() && strings.HasPrefix(a.Title, MonitorAlertAnnouncementTitlePrefix)) {
 			continue
 		}
 		if !a.Targeting.MatchesUser(user.IsAdmin(), user.Balance, activeGroupIDs) {
@@ -337,7 +337,7 @@ func (s *AnnouncementService) MarkRead(ctx context.Context, userID, announcement
 	}
 
 	now := time.Now()
-	if strings.HasPrefix(a.Title, MonitorAlertAnnouncementTitlePrefix) || !a.IsActiveAt(now) {
+	if !a.IsActiveAt(now) || (!user.IsAdmin() && strings.HasPrefix(a.Title, MonitorAlertAnnouncementTitlePrefix)) {
 		return ErrAnnouncementNotFound
 	}
 

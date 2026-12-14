@@ -27,6 +27,27 @@ func TestPublicGroupMonitorStatusSelection(t *testing.T) {
 	require.Nil(t, selectPublicGroupHealth(points[:2]))
 }
 
+func TestPublicGroupMonitorLunaModels(t *testing.T) {
+	require.False(t, publicMonitorAllowsModel("【GPT】请神", "GPT-6-LUNA-high"))
+	require.False(t, publicMonitorAllowsModel("有 Luna 但不是专线", "gpt-5.6-luna"))
+	require.True(t, publicMonitorAllowsModel("【GPT】luna专用", "gpt-6-luna"))
+	require.True(t, publicMonitorAllowsModel("GPT Luna-only", "gpt-6-luna"))
+	require.True(t, publicMonitorAllowsModel("【GPT】请神", "gpt-6.2"))
+}
+
+func TestPublicGroupMonitorOnlyShowsValidQuizResultsPublicly(t *testing.T) {
+	for _, point := range []PublicGroupMonitorPoint{
+		{Status: MonitorStatusError, ResultText: "20"},
+		{Status: MonitorStatusError},
+		{Status: MonitorStatusOperational, ResultText: "20"},
+		{Status: MonitorStatusOperational},
+	} {
+		require.False(t, visiblePublicQuiz(point, false))
+		require.True(t, visiblePublicQuiz(point, true))
+	}
+	require.True(t, visiblePublicQuiz(PublicGroupMonitorPoint{Status: MonitorStatusOperational, ResultText: " 21\n"}, false))
+}
+
 func TestPublicGroupMonitorDomesticProvider(t *testing.T) {
 	for _, name := range []string{"【国模】", "专线 GLM-5", "DeepSeek V4", "Kimi K2", "MiniMax-M2"} {
 		require.Equal(t, "domestic", publicGroupMonitorProvider(name, "openai", nil))

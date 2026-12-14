@@ -13,12 +13,21 @@ import (
 )
 
 func (h *ChannelMonitorV2Handler) PublicGroupCards(c *gin.Context) {
+	h.publicGroupCards(c, false)
+}
+
+func (h *ChannelMonitorV2Handler) AdminPublicGroupCards(c *gin.Context) {
+	c.Header("Cache-Control", "no-store")
+	h.publicGroupCards(c, true)
+}
+
+func (h *ChannelMonitorV2Handler) publicGroupCards(c *gin.Context, includeQuizFailures bool) {
 	hours, ok := map[string]int{"3h": 3, "24h": 24, "3d": 72, "7d": 168}[c.DefaultQuery("range", "3h")]
 	if !ok {
 		response.BadRequest(c, "无效的监控时间范围")
 		return
 	}
-	cards, err := h.service.PublicGroupMonitorCards(c.Request.Context(), hours)
+	cards, err := h.service.PublicGroupMonitorCards(c.Request.Context(), hours, includeQuizFailures)
 	if err != nil {
 		response.ErrorFrom(c, err)
 		return

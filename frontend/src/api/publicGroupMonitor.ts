@@ -54,8 +54,9 @@ export interface GroupMonitorConfigRow extends GroupMonitorConfig {
   models: { model: string; platform: string; available: boolean; unit_price: number | null }[]
 }
 
-export async function listPublicGroupMonitor(range: MonitorRange, signal: AbortSignal) {
-  const { data } = await apiClient.get<{ items: PublicGroupMonitorCard[] }>('/public-group-monitor', { params: { range }, signal })
+export async function listPublicGroupMonitor(range: MonitorRange, signal: AbortSignal, admin = false) {
+  const endpoint = admin ? '/admin/public-group-monitor/cards' : '/public-group-monitor'
+  const { data } = await apiClient.get<{ items: PublicGroupMonitorCard[] }>(endpoint, { params: { range }, signal })
   return data.items
 }
 export async function getPublicGroupMonitorDetail(groupId: number, point: GroupMonitorPoint, signal: AbortSignal) {

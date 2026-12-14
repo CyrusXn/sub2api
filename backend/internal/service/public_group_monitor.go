@@ -21,6 +21,17 @@ const publicGroupQuiz = `不使用任何外部工具回答以下问题：在一�
 
 var ErrPublicGroupMonitorConfig = errors.New("分组、文字模型或检测时长无效")
 
+// 与监控采集 SQL 使用同一命名规则；普通账号名不参与识别。
+const PublicMonitorLunaGroupPattern = `(^|[^a-z0-9])luna[[:space:]_-]*(专用|only([^a-z0-9]|$))`
+const PublicMonitorLunaModelPattern = `(^|[^a-z0-9])luna([^a-z0-9]|$)`
+
+var publicMonitorLunaGroup = regexp.MustCompile(`(?i)` + PublicMonitorLunaGroupPattern)
+var publicMonitorLunaModel = regexp.MustCompile(`(?i)` + PublicMonitorLunaModelPattern)
+
+func publicMonitorAllowsModel(group, model string) bool {
+	return publicMonitorLunaGroup.MatchString(group) || !publicMonitorLunaModel.MatchString(model)
+}
+
 type PublicGroupMonitorConfig struct {
 	GroupID      int64  `json:"group_id"`
 	Enabled      bool   `json:"enabled"`
@@ -119,7 +130,7 @@ func (s *ChannelMonitorV2Service) PublicGroupMonitorConfig(ctx context.Context) 
 	for _, group := range groups {
 		row := PublicGroupMonitorGroup{Name: group.Name, Provider: group.Platform, RateMultiplier: group.RateMultiplier, Models: make([]PublicGroupMonitorModel, 0, len(group.Models))}
 		for _, m := range group.Models {
-			if !s.publicMonitorFactory.isPublicMonitorText(m.Name) {
+			if !publicMonitorAllowsModel(group.Name, m.Name) || !s.publicMonitorFactory.isPublicMonitorText(m.Name) {
 				continue
 			}
 			model := PublicGroupMonitorModel{Model: m.Name, Platform: m.Platform, Available: m.Availability == modelSchedulable}
@@ -272,7 +283,7 @@ func selectPublicGroupHealth(points []PublicGroupMonitorPoint) *PublicGroupMonit
 	return nil
 }
 
-func (s *ChannelMonitorV2Service) PublicGroupMonitorCards(ctx context.Context, hours int) ([]PublicGroupMonitorCard, error) {
+func (s *ChannelMonitorV2Service) PublicGroupMonitorCards(ctx context.Context, hours int, includeQuizFailures bool) ([]PublicGroupMonitorCard, error) {
 	// 公开状态只认分组的启用配置，旧渠道监控开关不控制该页面。
 	groups, err := s.PublicGroupMonitorConfig(ctx)
 	if err != nil {
@@ -298,10 +309,13 @@ func (s *ChannelMonitorV2Service) PublicGroupMonitorCards(ctx context.Context, h
 		from := now.Add(-time.Duration(hours) * time.Hour)
 		anchored := false
 		for _, p := range history[g.GroupID] {
+			if !publicMonitorAllowsModel(g.Name, p.Model) {
+				continue
+			}
 			if p.Source == "probe" && !s.publicMonitorFactory.isPublicMonitorText(p.Model) {
 				continue // 老版目录误纳入的视觉探针不代表文字渠道状态。
 			}
-			if p.Source == "quiz" && (card.Quiz == nil || p.Model != quiz.Model || p.Platform != quiz.Platform) {
+			if p.Source == "quiz" && (card.Quiz == nil || p.Model != quiz.Model || p.Platform != quiz.Platform || !visiblePublicQuiz(p, includeQuizFailures)) {
 				continue
 			}
 			points = append(points, p)
@@ -350,6 +364,10 @@ func (s *ChannelMonitorV2Service) PublicGroupMonitorDetail(ctx context.Context, 
 }
 
 func publicGroupQuizCorrect(text string) bool { return strings.TrimSpace(text) == "21" }
+
+func visiblePublicQuiz(point PublicGroupMonitorPoint, includeFailures bool) bool {
+	return includeFailures || point.Status == MonitorStatusOperational && publicGroupQuizCorrect(point.ResultText)
+}
 
 func publicGroupProbeStatus(success bool, firstMs int64) string {
 	if !success {
@@ -428,7 +446,7 @@ func (s *ChannelMonitorV2Service) probePublicGroup(ctx context.Context, g Public
 			continue
 		}
 		mapped := account.GetMappedModel(model.Model)
-		if mapped != model.Model && !s.publicMonitorFactory.isPublicMonitorText(mapped) {
+		if !publicMonitorAllowsModel(group.Name, mapped) || (mapped != model.Model && !s.publicMonitorFactory.isPublicMonitorText(mapped)) {
 			continue
 		}
 		return s.publicMonitorProbe.runPublicGroupProbe(ctx, account, point, s.publicMonitorFactory.plaza.billingService)

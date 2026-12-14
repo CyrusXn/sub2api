@@ -1,6 +1,7 @@
 import { defineStore } from 'pinia'
 import { ref, computed } from 'vue'
 import { announcementsAPI } from '@/api'
+import { useAuthStore } from '@/stores/auth'
 import { isMonitorAlertAnnouncement } from '@/utils/announcement'
 import type { UserAnnouncement } from '@/types'
 
@@ -38,8 +39,9 @@ export const useAnnouncementStore = defineStore('announcements', () => {
       loading.value = true
       const all = await announcementsAPI.list(false)
       if (generation !== fetchGeneration) return
-      // 兼容旧版 API：历史告警不进入用户通知、未读计数或桌面提醒。
-      announcements.value = all.filter((item) => !isMonitorAlertAnnouncement(item)).sort((a, b) =>
+      // 兼容旧版 API：普通用户的通知、未读计数和桌面提醒始终排除告警。
+      const isAdmin = useAuthStore().isAdmin
+      announcements.value = all.filter((item) => isAdmin || !isMonitorAlertAnnouncement(item)).sort((a, b) =>
         Date.parse(b.created_at) - Date.parse(a.created_at) || b.id - a.id
       )
       enqueueNewPopups()

@@ -165,6 +165,9 @@ function closeDetail() {
   detailOpen.value = false
   detail.value = undefined
 }
+function handleEscape(event: KeyboardEvent) {
+  if (detailOpen.value && event.key === 'Escape') closeDetail()
+}
 
 async function load() {
   request?.abort()
@@ -173,7 +176,7 @@ async function load() {
   request = current
   loading.value = true
   try {
-    const items = await listPublicGroupMonitor(selectedRange, current.signal)
+    const items = await listPublicGroupMonitor(selectedRange, current.signal, auth.isAdmin)
     if (current.signal.aborted) return
     cards.value = items
     through.value = Date.now()
@@ -190,12 +193,23 @@ async function load() {
   }
 }
 watch(range, load)
+watch(() => auth.isAdmin, () => {
+  closeDetail()
+  cards.value = []
+  void load()
+})
 onMounted(() => {
   void app.fetchPublicSettings()
   void load()
+  document.addEventListener('keydown', handleEscape)
   timer = window.setInterval(() => { if (!loading.value && !document.hidden) void load() }, 60_000)
 })
-onUnmounted(() => { request?.abort(); detailRequest?.abort(); window.clearInterval(timer) })
+onUnmounted(() => {
+  request?.abort()
+  detailRequest?.abort()
+  document.removeEventListener('keydown', handleEscape)
+  window.clearInterval(timer)
+})
 </script>
 
 <style scoped>

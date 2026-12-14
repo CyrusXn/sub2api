@@ -4,14 +4,16 @@ import { createPinia, setActivePinia } from 'pinia'
 import AnnouncementBell from '../AnnouncementBell.vue'
 import { useAnnouncementStore } from '@/stores/announcements'
 
-const { list, markRead, showError, showSuccess } = vi.hoisted(() => ({ list: vi.fn(), markRead: vi.fn(), showError: vi.fn(), showSuccess: vi.fn() }))
+const { list, markRead, showError, showSuccess, auth } = vi.hoisted(() => ({ list: vi.fn(), markRead: vi.fn(), showError: vi.fn(), showSuccess: vi.fn(), auth: { isAdmin: false } }))
 vi.mock('@/api', () => ({ announcementsAPI: { list, markRead } }))
 vi.mock('@/stores/app', () => ({ useAppStore: () => ({ showError, showSuccess }) }))
+vi.mock('@/stores/auth', () => ({ useAuthStore: () => auth }))
 vi.mock('vue-i18n', () => ({ useI18n: () => ({ t: (key: string) => key }) }))
 vi.mock('@/utils/format', () => ({ formatRelativeTime: () => 'now', formatRelativeWithDateTime: () => 'now' }))
 enableAutoUnmount(afterEach)
 beforeEach(() => {
   setActivePinia(createPinia())
+  auth.isAdmin = false
   vi.clearAllMocks()
   vi.spyOn(console, 'error').mockImplementation(() => {})
   useAnnouncementStore().announcements = [{ id: 1, title: 'Notice', content: 'Details', notify_mode: 'silent', created_at: '2026-09-30', updated_at: '2026-09-30' }]
@@ -19,6 +21,26 @@ beforeEach(() => {
 afterEach(() => { vi.restoreAllMocks(); document.body.style.overflow = '' })
 
 describe('announcement read confirmation', () => {
+  it('shows monitoring alerts in a separate administrator tab', async () => {
+    auth.isAdmin = true
+    const store = useAnnouncementStore()
+    const notice = store.announcements[0]
+    const alert = { ...notice, id: 2, title: '渠道监控告警：文本分组' }
+    list.mockResolvedValueOnce([notice, alert])
+    markRead.mockResolvedValue(undefined)
+    await store.fetchAnnouncements()
+    const wrapper = mount(AnnouncementBell, { global: { stubs: { Teleport: true, Transition: true, Icon: true } } })
+    await wrapper.get('button').trigger('click')
+    expect(wrapper.get('[role="tabpanel"]').text()).toContain(notice.title)
+    expect(wrapper.get('[role="tabpanel"]').text()).not.toContain(alert.title)
+    await wrapper.get('[data-testid="notification-tab-monitor"]').trigger('click')
+    expect(wrapper.get('[role="tabpanel"]').text()).toContain(alert.title)
+    await wrapper.get('[data-testid="announcement-mark-all-read"]').trigger('click')
+    await flushPromises()
+    expect(markRead.mock.calls).toEqual([[alert.id]])
+    expect(store.unreadCount).toBe(1)
+  })
+
   it('does not render tabs or monitoring alerts and marks only ordinary notices as read', async () => {
     const store = useAnnouncementStore()
     const notice = store.announcements[0]

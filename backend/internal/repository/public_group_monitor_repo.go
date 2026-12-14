@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"strings"
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/service"
@@ -64,7 +65,8 @@ func (r *channelMonitorV2Repository) SavePublicGroupMonitorConfigs(ctx context.C
 // 只使用服务端实际 Flush 的首字（含空格），旧记录不以不同口径的上游首字冒充。
 const publicGroupMonitorTrafficCTEs = `
 WITH targets AS MATERIALIZED (
- SELECT DISTINCT i.group_id, i.model FROM unnest($3::bigint[], $4::text[]) i(group_id,model)
+ SELECT DISTINCT i.group_id, i.model, g.name ~* '` + service.PublicMonitorLunaGroupPattern + `' AS luna_group
+ FROM unnest($3::bigint[], $4::text[]) i(group_id,model)
  JOIN groups g ON g.id=i.group_id AND NOT g.is_exclusive AND g.deleted_at IS NULL AND g.status='active'
  LEFT JOIN public_group_monitor_config c ON c.group_id=g.id WHERE coalesce(c.enabled,true)
 ), errors AS MATERIALIZED (
@@ -72,6 +74,7 @@ WITH targets AS MATERIALIZED (
  e.group_id,e.user_id,e.request_id,e.created_at,t.model,e.account_id,e.status_code
  FROM ops_error_logs e JOIN targets t ON t.group_id=e.group_id AND t.model=coalesce(nullif(e.requested_model,''),e.model)
  WHERE e.created_at >= $1 AND e.created_at < $2 AND NOT e.is_count_tokens AND coalesce(e.request_type,0) IN (0,1,2,3)
+ AND (t.luna_group OR NOT (concat_ws(' ',e.requested_model,e.model,e.upstream_model) ~* '` + service.PublicMonitorLunaModelPattern + `'))
  AND e.error_phase IN ('upstream','routing','scheduler','account_auth','network','internal')
  AND (e.status_code >= 500 OR e.status_code=429 OR e.error_phase='account_auth' AND e.status_code IN (401,403))
  ORDER BY e.group_id,coalesce(e.user_id,0),coalesce(nullif(e.request_id,''),'error:'||e.id),e.created_at DESC
@@ -79,6 +82,7 @@ WITH targets AS MATERIALIZED (
  SELECT u.group_id,u.created_at,u.first_packet_ms AS first_ms,t.model,u.account_id,u.first_token_ms,u.client_first_packet_ms
  FROM usage_logs u JOIN targets t ON t.group_id=u.group_id AND t.model=coalesce(nullif(u.requested_model,''),u.model)
  WHERE u.created_at >= $1 AND u.created_at < $2 AND coalesce(u.request_type,0) IN (0,1,2,3)
+ AND (t.luna_group OR NOT (concat_ws(' ',u.requested_model,u.model,u.upstream_model,u.upstream_response_model,u.model_mapping_chain) ~* '` + service.PublicMonitorLunaModelPattern + `'))
  AND u.image_count=0 AND u.video_count=0
  AND NOT EXISTS (SELECT 1 FROM errors e WHERE e.group_id=u.group_id AND e.user_id=u.user_id AND e.request_id=nullif(u.request_id,''))
 )`
@@ -161,6 +165,10 @@ func (r *channelMonitorV2Repository) CollectPublicGroupMonitor(ctx context.Conte
 	if _, err := tx.ExecContext(ctx, `UPDATE public_group_monitor_collection SET collected_through=$1 WHERE singleton`, end); err != nil {
 		return err
 	}
+	// 每轮只重算一小时历史，不集中扫描使用记录，也不补发历史告警。
+	if err := repairPublicGroupMonitorTraffic(ctx, tx, ids, models, start, end); err != nil {
+		return err
+	}
 	if end.Minute() == 0 {
 		// 只保留一个过期的状态锚点；无流量也不把最近实测改为等待检测。
 		if _, err := tx.ExecContext(ctx, `DELETE FROM public_group_monitor_points p WHERE p.checked_at<$1
@@ -174,6 +182,46 @@ func (r *channelMonitorV2Repository) CollectPublicGroupMonitor(ctx context.Conte
 	return tx.Commit()
 }
 
+func repairPublicGroupMonitorTraffic(ctx context.Context, tx *sql.Tx, ids []int64, models []string, start, now time.Time) error {
+	var lower, upper sql.NullTime
+	if err := tx.QueryRowContext(ctx, `SELECT lower(luna_repair), upper(luna_repair) FROM public_group_monitor_collection WHERE singleton`).Scan(&lower, &upper); err != nil {
+		return err
+	}
+	if !lower.Valid || !upper.Valid {
+		return nil
+	}
+	floor := now.AddDate(0, 0, -8)
+	if !upper.Time.After(floor) {
+		_, err := tx.ExecContext(ctx, `UPDATE public_group_monitor_collection SET luna_repair=NULL WHERE singleton`)
+		return err
+	}
+	// 优先修复较近的历史。不覆盖本轮已采过的分钟，也不重建已过保留期的数据。
+	from := upper.Time.Add(-time.Hour)
+	if lower.Time.After(from) {
+		from = lower.Time
+	}
+	if floor.After(from) {
+		from = floor
+	}
+	to := upper.Time
+	if start.Before(to) {
+		to = start
+	}
+	if from.Before(to) {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM public_group_monitor_points WHERE source='traffic' AND checked_at>$1 AND checked_at<=$2 AND group_id=ANY($3)`, from, to, pq.Array(ids)); err != nil {
+			return err
+		}
+		if len(ids) > 0 {
+			if _, err := tx.ExecContext(ctx, publicGroupMonitorTrafficSQL, from, to, pq.Array(ids), pq.Array(models)); err != nil {
+				return err
+			}
+		}
+	}
+	_, err := tx.ExecContext(ctx, `UPDATE public_group_monitor_collection
+	 SET luna_repair = CASE WHEN lower(luna_repair) < $1 THEN tstzrange(lower(luna_repair),$1,'(]') END WHERE singleton`, from)
+	return err
+}
+
 func (r *channelMonitorV2Repository) ReadPublicGroupMonitor(ctx context.Context, groups []service.PublicGroupMonitorGroup, now time.Time, hours int) (map[int64][]service.PublicGroupMonitorPoint, error) {
 	ids := []int64{}
 	for _, g := range groups {
@@ -185,7 +233,8 @@ func (r *channelMonitorV2Repository) ReadPublicGroupMonitor(ctx context.Context,
 	if len(ids) == 0 {
 		return out, nil
 	}
-	rows, err := r.db.QueryContext(ctx, `SELECT p.group_id,p.source,p.status,p.latency_ms,p.checked_at,p.model,p.platform
+	rows, err := r.db.QueryContext(ctx, `SELECT p.group_id,p.source,p.status,p.latency_ms,p.checked_at,p.model,p.platform,
+ CASE WHEN p.source='quiz' AND p.status='operational' THEN p.result_text ELSE '' END AS result_text
  FROM public_group_monitor_points p JOIN groups g ON g.id=p.group_id AND NOT g.is_exclusive AND g.status='active' AND g.deleted_at IS NULL
  LEFT JOIN public_group_monitor_config c ON c.group_id=g.id
  WHERE p.group_id=ANY($1) AND p.status IS NOT NULL AND coalesce(c.enabled,true)
@@ -193,7 +242,7 @@ func (r *channelMonitorV2Repository) ReadPublicGroupMonitor(ctx context.Context,
  UNION ALL
  SELECT * FROM (
    SELECT DISTINCT ON (p.group_id,p.source,p.model,p.platform)
-     p.group_id,p.source,p.status,p.latency_ms,p.checked_at,p.model,p.platform
+     p.group_id,p.source,p.status,p.latency_ms,p.checked_at,p.model,p.platform,''::text AS result_text
    FROM public_group_monitor_points p JOIN groups g ON g.id=p.group_id AND NOT g.is_exclusive AND g.status='active' AND g.deleted_at IS NULL
    LEFT JOIN public_group_monitor_config c ON c.group_id=g.id
    WHERE p.group_id=ANY($1) AND p.source IN ('traffic','probe') AND p.status IN ('operational','degraded','error')
@@ -207,7 +256,7 @@ func (r *channelMonitorV2Repository) ReadPublicGroupMonitor(ctx context.Context,
 	defer rows.Close()
 	for rows.Next() {
 		var p service.PublicGroupMonitorPoint
-		if err := rows.Scan(&p.GroupID, &p.Source, &p.Status, &p.LatencyMs, &p.CheckedAt, &p.Model, &p.Platform); err != nil {
+		if err := rows.Scan(&p.GroupID, &p.Source, &p.Status, &p.LatencyMs, &p.CheckedAt, &p.Model, &p.Platform, &p.ResultText); err != nil {
 			return nil, err
 		}
 		out[p.GroupID] = append(out[p.GroupID], p)
@@ -300,7 +349,7 @@ AND coalesce(c.enabled,true) AND NOT g.is_exclusive AND g.status='active' AND g.
 		point.AccountID = pointAccountID.Int64
 	}
 	detail.Point = service.PublicGroupMonitorRequestDetail{Source: source, CreatedAt: point.CheckedAt, Status: point.Status, Model: point.Model, AccountName: point.AccountName, AccountID: point.AccountID, ResultText: point.ResultText, FirstPacketMs: point.LatencyMs}
-	detail.CorrectAnswer = source == "quiz" && point.Status == "operational"
+	detail.CorrectAnswer = source == "quiz" && point.Status == "operational" && strings.TrimSpace(point.ResultText) == "21"
 	if source != "traffic" || len(models) == 0 {
 		return detail, nil
 	}

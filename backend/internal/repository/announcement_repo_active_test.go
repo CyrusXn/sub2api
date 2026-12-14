@@ -49,13 +49,17 @@ func TestAnnouncementRepositoryListActive_OnlyReturnsUserNotices(t *testing.T) {
 	insert("未生效", service.AnnouncementStatusActive, &future, nil)
 	insert("已过期", service.AnnouncementStatusActive, nil, &now)
 
-	items, err := repo.ListActive(ctx, now)
+	items, err := repo.ListActive(ctx, now, false)
 	require.NoError(t, err)
 	got := make([]int64, 0, len(items))
 	for _, item := range items {
 		got = append(got, item.ID)
 	}
 	require.Equal(t, []int64{newNotice, oldNotice}, got)
+	adminItems, err := repo.ListActive(ctx, now, true)
+	require.NoError(t, err)
+	require.Len(t, adminItems, activeAnnouncementLimit+2)
+	require.Equal(t, newAlert, adminItems[2].ID)
 	// 过滤仅作用于用户端查询，不删除历史记录或影响管理员读取。
 	alert, err := repo.GetByID(ctx, newAlert)
 	require.NoError(t, err)
