@@ -47,8 +47,8 @@ func TestReadPublicGroupQuizDetailIncludesAccountAndAnswer(t *testing.T) {
 	checkedAt := time.Date(2026, 12, 11, 6, 30, 0, 0, time.UTC)
 	mock.ExpectQuery(`SELECT p\.group_id,p\.source,p\.status,p\.latency_ms,p\.checked_at,p\.model,p\.platform,p\.account_id,p\.account_name,p\.result_text`).
 		WithArgs(int64(9), "quiz", checkedAt).
-		WillReturnRows(sqlmock.NewRows([]string{"group_id", "source", "status", "latency_ms", "checked_at", "model", "platform", "account_id", "account_name", "result_text"}).
-			AddRow(int64(9), "quiz", "operational", int64(420), checkedAt, "reasoner", "openai", int64(123), "account-a", "21"))
+		WillReturnRows(sqlmock.NewRows([]string{"group_id", "source", "status", "latency_ms", "checked_at", "model", "platform", "account_id", "account_name", "result_text", "probe_message", "attempts"}).
+			AddRow(int64(9), "quiz", "operational", int64(420), checkedAt, "reasoner", "openai", int64(123), "account-a", "21", "", `[]`))
 
 	detail, err := (&channelMonitorV2Repository{db: db}).ReadPublicGroupMonitorDetail(context.Background(), 9, "quiz", checkedAt, nil)
 	require.NoError(t, err)
@@ -67,12 +67,12 @@ func TestReadPublicGroupTrafficDetailIncludesBothFirstPacketTimings(t *testing.T
 	checkedAt := time.Date(2026, 12, 11, 6, 30, 0, 0, time.UTC)
 	mock.ExpectQuery(`SELECT p\.group_id,p\.source,p\.status,p\.latency_ms,p\.checked_at,p\.model,p\.platform,p\.account_id,p\.account_name,p\.result_text`).
 		WithArgs(int64(9), "traffic", checkedAt).
-		WillReturnRows(sqlmock.NewRows([]string{"group_id", "source", "status", "latency_ms", "checked_at", "model", "platform", "account_id", "account_name", "result_text"}).
-			AddRow(int64(9), "traffic", "operational", int64(120), checkedAt, "model-a", "openai", nil, "", ""))
-	mock.ExpectQuery(`(?s)WITH targets.*SELECT u\.created_at,'operational'.*SELECT e\.created_at,'error'.*NULL::integer,NULL::integer,NULL::integer,'HTTP '\|\|e\.status_code`).WithArgs(checkedAt.Add(-time.Minute), checkedAt, "{9}", `{"model-a"}`).
-		WillReturnRows(sqlmock.NewRows([]string{"created_at", "status", "model", "account_name", "account_id", "first_packet_ms", "first_token_ms", "client_first_packet_ms", "message"}).
-			AddRow(checkedAt.Add(-30*time.Second), "operational", "model-a", "account-a", int64(123), int64(120), int64(100), int64(80), "").
-			AddRow(checkedAt.Add(-31*time.Second), "error", "model-a", "", nil, nil, nil, nil, "HTTP 503"))
+		WillReturnRows(sqlmock.NewRows([]string{"group_id", "source", "status", "latency_ms", "checked_at", "model", "platform", "account_id", "account_name", "result_text", "probe_message", "attempts"}).
+			AddRow(int64(9), "traffic", "operational", int64(120), checkedAt, "model-a", "openai", nil, "", "", "", `[]`))
+	mock.ExpectQuery(`(?s)WITH targets.*selected AS MATERIALIZED.*LEFT JOIN LATERAL.*log.request_id=nullif`).WithArgs(checkedAt.Add(-time.Minute), checkedAt, "{9}", `{"model-a"}`).
+		WillReturnRows(sqlmock.NewRows([]string{"created_at", "status", "model", "account_name", "account_id", "first_packet_ms", "first_token_ms", "client_first_packet_ms", "code", "upstream_code", "phase", "message", "upstream_message", "attempts"}).
+			AddRow(checkedAt.Add(-30*time.Second), "operational", "model-a", "龙元", int64(123), int64(120), int64(100), int64(80), 0, 0, "", "", "", `[{"account_id":456,"account_name":"派大星","upstream_status_code":429,"message":"rate limited"}]`).
+			AddRow(checkedAt.Add(-31*time.Second), "error", "model-a", "", nil, nil, nil, nil, 503, 429, "routing", "request failed", "upstream quota exhausted", `[{"account_id":456,"account_name":"派大星","upstream_status_code":429,"message":"quota exhausted; token=example-secret"}]`))
 
 	detail, err := (&channelMonitorV2Repository{db: db}).ReadPublicGroupMonitorDetail(context.Background(), 9, "traffic", checkedAt, []string{"model-a"})
 	require.NoError(t, err)
@@ -81,7 +81,11 @@ func TestReadPublicGroupTrafficDetailIncludesBothFirstPacketTimings(t *testing.T
 	require.Equal(t, int64(120), *detail.Records[0].FirstPacketMs)
 	require.Equal(t, int64(100), *detail.Records[0].FirstTokenMs)
 	require.Equal(t, int64(80), *detail.Records[0].ClientFirstPacketMs)
-	require.Equal(t, "HTTP 503", detail.Records[1].Message)
+	require.Equal(t, "派大星", detail.Records[0].Attempts[0].AccountName)
+	require.Equal(t, "HTTP 503 · HTTP 429 · upstream quota exhausted · request failed", detail.Records[1].Message)
+	require.Equal(t, "routing", detail.Records[1].Phase)
+	require.Equal(t, "派大星", detail.Records[1].Attempts[0].AccountName)
+	require.NotContains(t, detail.Records[1].Attempts[0].Message, "example-secret")
 	require.Zero(t, detail.Records[1].AccountID)
 	require.NoError(t, mock.ExpectationsWereMet())
 }

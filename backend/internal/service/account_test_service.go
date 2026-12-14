@@ -3532,7 +3532,10 @@ func (s *AccountTestService) sendEvent(c *gin.Context, event TestEvent) {
 
 // sendErrorAndEnd sends an error event and ends the stream
 func (s *AccountTestService) sendErrorAndEnd(c *gin.Context, errorMsg string) error {
-	if recoveryModelTest(c) != nil {
+	if result := recoveryModelTest(c); result != nil {
+		if result.captureError != nil {
+			result.captureError(errorMsg)
+		}
 		errorMsg = "恢复前的模型连接测试未通过"
 	}
 	logAccountTestError(c, errorMsg)

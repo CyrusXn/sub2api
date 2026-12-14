@@ -90,6 +90,10 @@ export default {
   announcements: {
     title: '公告',
     centerTitle: '通知中心',
+    tabAnnouncements: '公告',
+    tabMonitor: '监控告警',
+    monitorEmpty: '暂无监控告警',
+    monitorEmptyDescription: '目前没有渠道监控告警',
     description: '查看系统公告',
     unreadOnly: '仅显示未读',
     markRead: '标记已读',

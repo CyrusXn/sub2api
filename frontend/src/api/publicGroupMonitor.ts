@@ -20,6 +20,8 @@ export interface PublicGroupMonitorDetailRow {
   first_token_ms?: number | null
   client_first_packet_ms?: number | null
   message?: string
+  phase?: string
+  attempts?: PublicGroupMonitorDetailRow[]
 }
 export interface PublicGroupMonitorDetail {
   point: PublicGroupMonitorDetailRow
@@ -51,6 +53,7 @@ export interface GroupMonitorConfig {
 export interface GroupMonitorConfigRow extends GroupMonitorConfig {
   name: string
   provider: string
+  auto_probe?: { model: string; platform: string }
   models: { model: string; platform: string; available: boolean; unit_price: number | null }[]
 }
 
@@ -68,6 +71,15 @@ export async function getPublicGroupMonitorDetail(groupId: number, point: GroupM
 export async function listGroupMonitorConfig() {
   const { data } = await apiClient.get<{ items: GroupMonitorConfigRow[] }>('/admin/public-group-monitor')
   return data.items
+}
+
+export type GroupMonitorProbePriority = Record<string, string[]>
+export async function listGroupMonitorProbePriority() {
+  const { data } = await apiClient.get<{ items: GroupMonitorProbePriority }>('/admin/public-group-monitor/probe-priority')
+  return data.items
+}
+export async function saveGroupMonitorProbePriority(platform: string, models: string[]) {
+  await apiClient.put('/admin/public-group-monitor/probe-priority', { platform, models })
 }
 
 export type MonitorCostSource = 'probe' | 'quiz'

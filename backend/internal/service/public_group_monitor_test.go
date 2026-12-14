@@ -4,6 +4,8 @@ package service
 
 import (
 	"context"
+	"encoding/json"
+
 	"io"
 	"net/http"
 	"strings"
@@ -66,7 +68,6 @@ func TestPublicGroupMonitorQuizRequiresIndependentSelection(t *testing.T) {
 			{Model: "expensive", Platform: "anthropic", Available: true, UnitPrice: &expensive},
 		},
 	}
-	require.True(t, preferPublicMonitorModel(g.Models[0], g.Models[1]))
 	require.Equal(t, "cheap", g.SelectedMonitorModel("probe").Model)
 	require.Empty(t, g.SelectedMonitorModel("quiz").Model)
 	g.QuizModel, g.QuizPlatform = "expensive", "anthropic"
@@ -139,4 +140,92 @@ func TestPublicMonitorTextWithoutPrice(t *testing.T) {
 	require.True(t, factory.isPublicMonitorText("models/gemini-8-flash"))
 	require.False(t, factory.isPublicMonitorText("unclassified-model"))
 	require.False(t, factory.isPublicMonitorText("gemini-8-embedding"))
+}
+
+func TestPublicGroupProbeFailover(t *testing.T) {
+	accounts := []*Account{{ID: 1, Name: "派大星"}, {ID: 2, Name: "龙元"}, {ID: 3, Name: "备用"}}
+	for _, tc := range []struct {
+		name      string
+		states    []string
+		want      string
+		stopEarly bool
+	}{
+		{"首账号失败后切号成功", []string{MonitorStatusError, MonitorStatusOperational}, MonitorStatusOperational, false},
+		{"所有账号均失败", []string{MonitorStatusError, MonitorStatusError, MonitorStatusError}, MonitorStatusError, false},
+		{"有账号未能实际出站", []string{MonitorStatusError, "unknown", MonitorStatusError}, "unknown", false},
+		{"总时限耗尽未试完", []string{MonitorStatusError}, "unknown", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			point := PublicGroupMonitorPoint{Source: "probe", Status: "unknown", Model: "gpt-6.2-sol"}
+			now, cost := time.Now(), 0.01
+			calls := 0
+			got := runPublicGroupProbeAttempts(ctx, accounts, point, func(_ context.Context, a *Account, p PublicGroupMonitorPoint) PublicGroupMonitorPoint {
+				require.Equal(t, int64(calls+1), a.ID)
+				require.Empty(t, p.Attempts)
+				p.Status = tc.states[calls]
+				calls++
+				p.AccountID, p.AccountName = a.ID, a.Name
+				if p.Status != "unknown" {
+					p.AttemptedAt, p.EstimatedCost = &now, &cost
+				}
+				if p.Status != MonitorStatusOperational {
+					p.Message = "账号请求失败"
+				}
+				if tc.stopEarly {
+					cancel()
+				}
+				return p
+			})
+			require.Equal(t, tc.want, got.Status)
+			require.Equal(t, len(tc.states), calls)
+			require.Len(t, got.Attempts, calls)
+			require.Equal(t, "派大星", got.Attempts[0].AccountName)
+			require.Equal(t, "账号请求失败", got.Attempts[0].Message)
+			require.Equal(t, &cost, got.Attempts[0].EstimatedCost)
+			if got.Status == MonitorStatusOperational {
+				require.Equal(t, "龙元", got.AccountName)
+			}
+			public, err := json.Marshal(got)
+			require.NoError(t, err)
+			require.NotContains(t, string(public), "派大星")
+			require.NotContains(t, string(public), "账号请求失败")
+		})
+	}
+}
+
+func TestPublicGroupMonitorProbePriorityAndLatestPricedDefault(t *testing.T) {
+	cheap, regular, costly := 1.0, 5.0, 10.0
+	g := PublicGroupMonitorGroup{RoutingPlatform: "openai", Models: []PublicGroupMonitorModel{
+		{Model: "gpt-4o-2024-08-06", Platform: "openai", Available: true, UnitPrice: &cheap},
+		{Model: "gpt-6.2-sol", Platform: "openai", Available: false, UnitPrice: &costly},
+		{Model: "gpt-6.1-sol", Platform: "openai", Available: true, UnitPrice: &costly},
+		{Model: "gpt-6.1-terra", Platform: "openai", Available: true, UnitPrice: &regular},
+		{Model: "gpt-6.1-unknown-price", Platform: "openai", Available: true},
+		{Model: "claude-haiku-5-5", Platform: "anthropic", Available: true, UnitPrice: &cheap},
+	}}
+	require.Equal(t, "gpt-6.1-terra", g.SelectedMonitorModel("probe").Model)
+	g.probePriority = PublicGroupMonitorProbePriority{"openai": {"gpt-6.2-sol", "gpt-6.1-sol", "gpt-6.1-terra"}}
+	require.Equal(t, "gpt-6.1-sol", g.SelectedMonitorModel("probe").Model)
+	g.Models[1].Available = true
+	require.Equal(t, "gpt-6.2-sol", g.SelectedMonitorModel("probe").Model)
+	g.Model, g.Platform = "gpt-4o-2024-08-06", "openai"
+	require.Equal(t, g.Model, g.SelectedMonitorModel("probe").Model)
+	g.QuizModel, g.QuizPlatform, g.QuizMinutes = "claude-haiku-5-5", "anthropic", 60
+	require.Equal(t, g.QuizModel, g.SelectedMonitorModel("quiz").Model)
+}
+
+func TestPublicGroupMonitorDefaultsCompareClaudeTiersAndIgnoreSnapshotDates(t *testing.T) {
+	cheap, costly := 1.0, 5.0
+	g := PublicGroupMonitorGroup{Models: []PublicGroupMonitorModel{
+		{Model: "claude-haiku-4-5-20250901", Platform: "anthropic", Available: true, UnitPrice: &cheap},
+		{Model: "claude-opus-5-5-20261201", Platform: "anthropic", Available: true, UnitPrice: &costly},
+		{Model: "claude-haiku-5-5", Platform: "anthropic", Available: true, UnitPrice: &cheap},
+	}}
+	require.Equal(t, "claude-haiku-5-5", g.SelectedMonitorModel("probe").Model)
+	g.Models[2].UnitPrice = nil
+	require.Equal(t, "claude-opus-5-5-20261201", g.SelectedMonitorModel("probe").Model)
+	g.Models[1].UnitPrice = nil
+	require.Empty(t, g.SelectedMonitorModel("probe").Model, "新版无已知价格不应偷偷发旧型号探针")
 }

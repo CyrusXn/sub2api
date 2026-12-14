@@ -72,6 +72,35 @@ func (h *ChannelMonitorV2Handler) ListPublicGroupConfig(c *gin.Context) {
 	response.Success(c, gin.H{"items": configs})
 }
 
+func (h *ChannelMonitorV2Handler) ListPublicGroupProbePriority(c *gin.Context) {
+	priority, err := h.service.PublicGroupMonitorProbePriority(c.Request.Context())
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	response.Success(c, gin.H{"items": priority})
+}
+
+func (h *ChannelMonitorV2Handler) SavePublicGroupProbePriority(c *gin.Context) {
+	var input struct {
+		Platform string   `json:"platform"`
+		Models   []string `json:"models" binding:"required"`
+	}
+	if err := c.ShouldBindJSON(&input); err != nil {
+		response.BadRequest(c, "无效的探针模型优先级配置")
+		return
+	}
+	if err := h.service.SavePublicGroupMonitorProbePriority(c.Request.Context(), input.Platform, input.Models); err != nil {
+		if errors.Is(err, service.ErrPublicGroupMonitorConfig) {
+			response.BadRequest(c, "请选择该平台的文字模型，且不要重复添加")
+			return
+		}
+		response.ErrorFrom(c, err)
+		return
+	}
+	response.Success(c, nil)
+}
+
 func (h *ChannelMonitorV2Handler) PublicGroupCost(c *gin.Context) {
 	start, startErr := time.Parse(time.RFC3339, c.Query("start"))
 	end, endErr := time.Parse(time.RFC3339, c.Query("end"))

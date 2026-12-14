@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"fmt"
 	"strings"
 	"time"
 
@@ -71,15 +72,15 @@ WITH targets AS MATERIALIZED (
  LEFT JOIN public_group_monitor_config c ON c.group_id=g.id WHERE coalesce(c.enabled,true)
 ), errors AS MATERIALIZED (
  SELECT DISTINCT ON (e.group_id,coalesce(e.user_id,0),coalesce(nullif(e.request_id,''),'error:'||e.id))
- e.group_id,e.user_id,e.request_id,e.created_at,t.model,e.account_id,e.status_code
+ e.id,e.group_id,e.user_id,e.request_id,e.created_at,t.model,e.account_id,e.status_code
  FROM ops_error_logs e JOIN targets t ON t.group_id=e.group_id AND t.model=coalesce(nullif(e.requested_model,''),e.model)
  WHERE e.created_at >= $1 AND e.created_at < $2 AND NOT e.is_count_tokens AND coalesce(e.request_type,0) IN (0,1,2,3)
  AND (t.luna_group OR NOT (concat_ws(' ',e.requested_model,e.model,e.upstream_model) ~* '` + service.PublicMonitorLunaModelPattern + `'))
  AND e.error_phase IN ('upstream','routing','scheduler','account_auth','network','internal')
  AND (e.status_code >= 500 OR e.status_code=429 OR e.error_phase='account_auth' AND e.status_code IN (401,403))
- ORDER BY e.group_id,coalesce(e.user_id,0),coalesce(nullif(e.request_id,''),'error:'||e.id),e.created_at DESC
+ ORDER BY e.group_id,coalesce(e.user_id,0),coalesce(nullif(e.request_id,''),'error:'||e.id),e.created_at DESC,e.id DESC
 ), successes AS (
- SELECT u.group_id,u.created_at,u.first_packet_ms AS first_ms,t.model,u.account_id,u.first_token_ms,u.client_first_packet_ms
+ SELECT u.group_id,u.user_id,u.api_key_id,u.request_id,u.created_at,u.first_packet_ms AS first_ms,t.model,u.account_id,u.first_token_ms,u.client_first_packet_ms
  FROM usage_logs u JOIN targets t ON t.group_id=u.group_id AND t.model=coalesce(nullif(u.requested_model,''),u.model)
  WHERE u.created_at >= $1 AND u.created_at < $2 AND coalesce(u.request_type,0) IN (0,1,2,3)
  AND (t.luna_group OR NOT (concat_ws(' ',u.requested_model,u.model,u.upstream_model,u.upstream_response_model,u.model_mapping_chain) ~* '` + service.PublicMonitorLunaModelPattern + `'))
@@ -300,15 +301,35 @@ func (r *channelMonitorV2Repository) ClaimPublicGroupMonitor(ctx context.Context
 }
 
 func (r *channelMonitorV2Repository) FinishPublicGroupMonitor(ctx context.Context, p service.PublicGroupMonitorPoint) error {
-	_, err := r.db.ExecContext(ctx, `UPDATE public_group_monitor_points SET status=$4, latency_ms=$5, account_id=$6, account_name=$7, result_text=$8, attempted_at=$9, estimated_cost=$10 WHERE group_id=$1 AND source=$2 AND checked_at=$3 AND status IS NULL`, p.GroupID, p.Source, p.CheckedAt, p.Status, p.LatencyMs, nullableMonitorAccountID(p.AccountID), p.AccountName, p.ResultText, p.AttemptedAt, p.EstimatedCost)
+	attempts := "[]"
+	if len(p.Attempts) > 0 {
+		data, err := json.Marshal(p.Attempts)
+		if err != nil {
+			return err
+		}
+		attempts = string(data)
+		// 兼容老点位和单账号智力检测，不重复计入探针最后一次的成本。
+		p.AttemptedAt, p.EstimatedCost = nil, nil
+	}
+	_, err := r.db.ExecContext(ctx, `WITH finished AS (
+UPDATE public_group_monitor_points SET status=$4, latency_ms=$5, account_id=$6, account_name=$7, result_text=$8, attempted_at=$9, estimated_cost=$10, probe_message=$11
+WHERE group_id=$1 AND source=$2 AND checked_at=$3 AND status IS NULL RETURNING group_id,source,checked_at
+)
+INSERT INTO public_group_monitor_probe_attempts(group_id,source,checked_at,ordinal,attempted_at,estimated_cost,detail)
+SELECT f.group_id,f.source,f.checked_at,a.ordinal,(a.detail->>'attempted_at')::timestamptz,(a.detail->>'estimated_cost')::double precision,
+ a.detail-'attempted_at'-'estimated_cost'
+FROM finished f CROSS JOIN jsonb_array_elements($12::jsonb) WITH ORDINALITY AS a(detail,ordinal)`, p.GroupID, p.Source, p.CheckedAt, p.Status, p.LatencyMs, nullableMonitorAccountID(p.AccountID), p.AccountName, p.ResultText, p.AttemptedAt, p.EstimatedCost, p.Message, attempts)
 	return err
 }
 
 func (r *channelMonitorV2Repository) ReadPublicGroupMonitorCost(ctx context.Context, start, end time.Time, sources []string) ([]service.PublicGroupMonitorCostSource, error) {
-	rows, err := r.db.QueryContext(ctx, `SELECT source, count(*), count(estimated_cost), sum(estimated_cost)
-FROM public_group_monitor_points
-WHERE source IN ('probe','quiz') AND source=ANY($3::text[])
-AND attempted_at >= $1 AND attempted_at < $2
+	rows, err := r.db.QueryContext(ctx, `SELECT source, count(*), count(estimated_cost), sum(estimated_cost) FROM (
+ SELECT source,estimated_cost FROM public_group_monitor_points
+ WHERE source IN ('probe','quiz') AND source=ANY($3::text[]) AND attempted_at >= $1 AND attempted_at < $2
+ UNION ALL
+ SELECT source,estimated_cost FROM public_group_monitor_probe_attempts
+ WHERE 'probe'=ANY($3::text[]) AND attempted_at >= $1 AND attempted_at < $2
+) attempts
 GROUP BY source`, start, end, pq.Array(sources))
 	if err != nil {
 		return nil, err
@@ -336,20 +357,29 @@ func (r *channelMonitorV2Repository) ReadPublicGroupMonitorDetail(ctx context.Co
 	detail := &service.PublicGroupMonitorDetail{Records: []service.PublicGroupMonitorRequestDetail{}}
 	var point service.PublicGroupMonitorPoint
 	var pointAccountID sql.NullInt64
-	err := r.db.QueryRowContext(ctx, `SELECT p.group_id,p.source,p.status,p.latency_ms,p.checked_at,p.model,p.platform,p.account_id,p.account_name,p.result_text
+	var probeAttempts []byte
+	err := r.db.QueryRowContext(ctx, `SELECT p.group_id,p.source,p.status,p.latency_ms,p.checked_at,p.model,p.platform,p.account_id,p.account_name,p.result_text,p.probe_message,
+ coalesce((SELECT jsonb_agg(a.detail ORDER BY a.ordinal) FROM public_group_monitor_probe_attempts a
+   WHERE a.group_id=p.group_id AND a.source=p.source AND a.checked_at=p.checked_at),'[]'::jsonb)
 FROM public_group_monitor_points p JOIN groups g ON g.id=p.group_id
 LEFT JOIN public_group_monitor_config c ON c.group_id=g.id
-WHERE p.group_id=$1 AND p.source=$2 AND p.checked_at=$3 AND p.status IN ('operational','degraded','error')
+WHERE p.group_id=$1 AND p.source=$2 AND p.checked_at=$3 AND (p.status IN ('operational','degraded','error') OR p.source='probe' AND p.status='unknown')
 AND coalesce(c.enabled,true) AND NOT g.is_exclusive AND g.status='active' AND g.deleted_at IS NULL`, groupID, source, checkedAt).Scan(
-		&point.GroupID, &point.Source, &point.Status, &point.LatencyMs, &point.CheckedAt, &point.Model, &point.Platform, &pointAccountID, &point.AccountName, &point.ResultText)
+		&point.GroupID, &point.Source, &point.Status, &point.LatencyMs, &point.CheckedAt, &point.Model, &point.Platform, &pointAccountID, &point.AccountName, &point.ResultText, &point.Message, &probeAttempts)
 	if err != nil {
 		return nil, err
 	}
 	if pointAccountID.Valid {
 		point.AccountID = pointAccountID.Int64
 	}
-	detail.Point = service.PublicGroupMonitorRequestDetail{Source: source, CreatedAt: point.CheckedAt, Status: point.Status, Model: point.Model, AccountName: point.AccountName, AccountID: point.AccountID, ResultText: point.ResultText, FirstPacketMs: point.LatencyMs}
+	detail.Point = service.PublicGroupMonitorRequestDetail{Source: source, CreatedAt: point.CheckedAt, Status: point.Status, Model: point.Model, AccountName: point.AccountName, AccountID: point.AccountID, ResultText: point.ResultText, FirstPacketMs: point.LatencyMs, Message: point.Message}
 	detail.CorrectAnswer = source == "quiz" && point.Status == "operational" && strings.TrimSpace(point.ResultText) == "21"
+	if source == "probe" {
+		if err := json.Unmarshal(probeAttempts, &detail.Records); err != nil {
+			return nil, err
+		}
+		return detail, nil
+	}
 	if source != "traffic" || len(models) == 0 {
 		return detail, nil
 	}
@@ -357,13 +387,33 @@ AND coalesce(c.enabled,true) AND NOT g.is_exclusive AND g.status='active' AND g.
 	for i := range ids {
 		ids[i] = groupID
 	}
-	rows, err := r.db.QueryContext(ctx, publicGroupMonitorTrafficCTEs+`
-SELECT u.created_at,'operational',u.model,coalesce(a.name,''),u.account_id,u.first_ms,u.first_token_ms,u.client_first_packet_ms,''
-FROM successes u LEFT JOIN accounts a ON a.id=u.account_id
-UNION ALL
-SELECT e.created_at,'error',e.model,coalesce(a.name,''),e.account_id,NULL::integer,NULL::integer,NULL::integer,'HTTP '||e.status_code
-FROM errors e LEFT JOIN accounts a ON a.id=e.account_id
-ORDER BY 1 DESC LIMIT 201`, checkedAt.Add(-time.Minute), checkedAt, pq.Array(ids), pq.Array(models))
+	rows, err := r.db.QueryContext(ctx, publicGroupMonitorTrafficCTEs+`, selected AS MATERIALIZED (
+ SELECT u.created_at,'operational' AS status,u.model,u.account_id,u.first_ms,u.first_token_ms,u.client_first_packet_ms,
+   NULL::bigint AS error_id,u.group_id,u.user_id,u.api_key_id,u.request_id FROM successes u
+ UNION ALL
+ SELECT e.created_at,'error',e.model,e.account_id,NULL,NULL,NULL,e.id,e.group_id,e.user_id,NULL,e.request_id FROM errors e
+ ORDER BY 1 DESC LIMIT 201
+)
+SELECT s.created_at,s.status,s.model,coalesce(a.name,''),s.account_id,s.first_ms,s.first_token_ms,s.client_first_packet_ms,
+ coalesce(e.status_code,0),coalesce(e.upstream_status_code,0),coalesce(e.error_phase,''),coalesce(e.error_message,''),
+ coalesce(e.upstream_error_message,''),coalesce(e.upstream_errors,recovered.attempts,'[]'::jsonb)
+FROM selected s LEFT JOIN accounts a ON a.id=s.account_id LEFT JOIN ops_error_logs e ON e.id=s.error_id
+LEFT JOIN LATERAL (
+ SELECT coalesce(nullif(nullif(log.upstream_errors,'null'::jsonb),'[]'::jsonb),
+   CASE WHEN log.account_id IS NOT NULL AND log.account_id<>s.account_id THEN jsonb_build_array(jsonb_build_object(
+    'account_id',log.account_id,'account_name',coalesce(ra.name,''),'stage',log.error_phase,
+    'upstream_status_code',coalesce(log.upstream_status_code,0),'message',coalesce(log.upstream_error_message,log.error_message,''))) END) AS attempts
+ FROM ops_error_logs log LEFT JOIN accounts ra ON ra.id=log.account_id
+ WHERE s.error_id IS NULL AND log.group_id=s.group_id AND log.user_id=s.user_id AND log.api_key_id=s.api_key_id
+   AND (log.request_id=nullif(s.request_id,'') OR
+     left(s.request_id,6)='local:' AND log.request_id=nullif(substr(s.request_id,7),'') OR
+     left(s.request_id,7)='client:' AND log.client_request_id=nullif(substr(s.request_id,8),''))
+   AND log.status_code BETWEEN 200 AND 299
+   AND NOT log.is_count_tokens AND coalesce(log.request_type,0) IN (0,1,2,3)
+   AND coalesce(nullif(log.requested_model,''),log.model)=s.model
+   AND log.created_at >= $1::timestamptz-interval '2 minutes' AND log.created_at < $2::timestamptz+interval '2 minutes'
+ ORDER BY log.created_at DESC,log.id DESC LIMIT 1
+) recovered ON true ORDER BY s.created_at DESC`, checkedAt.Add(-time.Minute), checkedAt, pq.Array(ids), pq.Array(models))
 	if err != nil {
 		return nil, err
 	}
@@ -376,7 +426,11 @@ ORDER BY 1 DESC LIMIT 201`, checkedAt.Add(-time.Minute), checkedAt, pq.Array(ids
 		var row service.PublicGroupMonitorRequestDetail
 		var accountID sql.NullInt64
 		var firstPacket, firstToken, clientFirst sql.NullInt64
-		if err := rows.Scan(&row.CreatedAt, &row.Status, &row.Model, &row.AccountName, &accountID, &firstPacket, &firstToken, &clientFirst, &row.Message); err != nil {
+		var statusCode, upstreamStatusCode int
+		var message, upstreamMessage string
+		var attempts []byte
+		if err := rows.Scan(&row.CreatedAt, &row.Status, &row.Model, &row.AccountName, &accountID, &firstPacket, &firstToken, &clientFirst,
+			&statusCode, &upstreamStatusCode, &row.Phase, &message, &upstreamMessage, &attempts); err != nil {
 			return nil, err
 		}
 		row.Source = source
@@ -395,10 +449,84 @@ ORDER BY 1 DESC LIMIT 201`, checkedAt.Add(-time.Minute), checkedAt, pq.Array(ids
 			v := clientFirst.Int64
 			row.ClientFirstPacketMs = &v
 		}
+		addPublicMonitorTrafficDiagnostics(&row, statusCode, upstreamStatusCode, message, upstreamMessage, attempts)
 		detail.Records = append(detail.Records, row)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
 	return detail, nil
+}
+
+func addPublicMonitorTrafficDiagnostics(row *service.PublicGroupMonitorRequestDetail, code, upstreamCode int, message, upstreamMessage string, raw []byte) {
+	if row.Status == service.MonitorStatusError {
+		if upstreamCode > 0 && upstreamCode != code {
+			message = formatPublicMonitorHTTP(upstreamCode, upstreamMessage) + " · " + message
+		} else if upstreamMessage != "" && upstreamMessage != message {
+			message = strings.Trim(strings.Join([]string{upstreamMessage, message}, " · "), " ·")
+		}
+		row.Message = formatPublicMonitorHTTP(code, message)
+	}
+	var events []*service.OpsUpstreamErrorEvent
+	if json.Unmarshal(raw, &events) != nil {
+		return // 历史损坏的尝试数组不影响监控请求本身的详情。
+	}
+	for _, event := range events {
+		if event == nil || event.AccountID <= 0 {
+			continue
+		}
+		createdAt := row.CreatedAt
+		if event.AtUnixMs > 0 {
+			createdAt = time.UnixMilli(event.AtUnixMs)
+		}
+		message := event.Message
+		if message == "" {
+			message = event.Reason
+		}
+		row.Attempts = append(row.Attempts, service.PublicGroupMonitorRequestDetail{
+			Source: "traffic", CreatedAt: createdAt, Status: service.MonitorStatusError, Model: row.Model,
+			AccountID: event.AccountID, AccountName: event.AccountName, Phase: event.Stage,
+			Message: formatPublicMonitorHTTP(event.UpstreamStatusCode, message),
+		})
+	}
+}
+
+func formatPublicMonitorHTTP(code int, message string) string {
+	message = service.RedactPublicGroupMonitorMessage(message)
+	if code <= 0 {
+		return message
+	}
+	status := fmt.Sprintf("HTTP %d", code)
+	if message == "" || message == status {
+		return status
+	}
+	return status + " · " + message
+}
+
+func (r *channelMonitorV2Repository) ReadPublicGroupMonitorProbePriority(ctx context.Context) (service.PublicGroupMonitorProbePriority, error) {
+	rows, err := r.db.QueryContext(ctx, `SELECT platform,models FROM public_group_monitor_probe_priority`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	result := make(service.PublicGroupMonitorProbePriority)
+	for rows.Next() {
+		var platform string
+		var models []string
+		if err := rows.Scan(&platform, pq.Array(&models)); err != nil {
+			return nil, err
+		}
+		result[platform] = models
+	}
+	return result, rows.Err()
+}
+
+func (r *channelMonitorV2Repository) SavePublicGroupMonitorProbePriority(ctx context.Context, platform string, models []string) error {
+	if len(models) == 0 {
+		_, err := r.db.ExecContext(ctx, `DELETE FROM public_group_monitor_probe_priority WHERE platform=$1`, platform)
+		return err
+	}
+	_, err := r.db.ExecContext(ctx, `INSERT INTO public_group_monitor_probe_priority(platform,models) VALUES($1,$2)
+ON CONFLICT(platform) DO UPDATE SET models=EXCLUDED.models`, platform, pq.Array(models))
+	return err
 }

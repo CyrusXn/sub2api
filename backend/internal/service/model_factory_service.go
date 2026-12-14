@@ -24,6 +24,10 @@ func NewModelFactoryService(accountRepo AccountRepository, groupRepo GroupReposi
 }
 
 func (s *ModelFactoryService) ListGroups(ctx context.Context) ([]PlazaGroup, error) {
+	return s.listGroups(ctx, false)
+}
+
+func (s *ModelFactoryService) listGroups(ctx context.Context, monitor bool) ([]PlazaGroup, error) {
 	groups, err := s.groupRepo.ListActive(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("list public groups: %w", err)
@@ -67,14 +71,17 @@ func (s *ModelFactoryService) ListGroups(ctx context.Context) ([]PlazaGroup, err
 					continue
 				}
 				key := platform + "\x00" + name
+				canProbe := monitor && account.Platform == platform && s.isPublicMonitorText(name) &&
+					s.canProbePublicMonitorAccount(g.Name, name, account) && account.IsSchedulableForModelWithContext(ctx, name)
 				if index, exists := modelIndexes[key]; exists {
+					pg.Models[index].monitorProbeAvailable = pg.Models[index].monitorProbeAvailable || canProbe
 					if pg.Models[index].Availability != modelSchedulable && account.IsSchedulableForModelWithContext(ctx, name) {
 						pg.Models[index].Availability = modelSchedulable
 					}
 					continue
 				}
 				modelIndexes[key] = len(pg.Models)
-				m := PlazaModel{Name: name, Platform: platform, Availability: modelUnavailable}
+				m := PlazaModel{Name: name, Platform: platform, Availability: modelUnavailable, monitorProbeAvailable: canProbe}
 				if account.IsSchedulableForModelWithContext(ctx, name) {
 					m.Availability = modelSchedulable
 				}

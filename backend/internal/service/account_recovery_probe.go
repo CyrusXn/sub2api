@@ -24,6 +24,7 @@ type recoveryModelTestResult struct {
 	text                       string
 	model                      string
 	cost                       publicMonitorCostCapture
+	captureError               func(string)
 }
 
 func recoveryModelTest(c *gin.Context) *recoveryModelTestResult {

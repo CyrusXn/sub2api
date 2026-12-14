@@ -4,11 +4,10 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"regexp"
-	"sort"
-	"strconv"
 	"strings"
 	"time"
 
@@ -44,47 +43,61 @@ type PublicGroupMonitorConfig struct {
 }
 
 type PublicGroupMonitorModel struct {
-	Model     string   `json:"model"`
-	Platform  string   `json:"platform"`
-	Available bool     `json:"available"`
-	UnitPrice *float64 `json:"unit_price"`
+	Model            string   `json:"model"`
+	Platform         string   `json:"platform"`
+	Available        bool     `json:"available"`
+	UnitPrice        *float64 `json:"unit_price"`
+	probeUnsupported bool
 }
 
 type PublicGroupMonitorGroup struct {
 	PublicGroupMonitorConfig
-	Name           string                    `json:"name"`
-	Provider       string                    `json:"provider"`
-	RateMultiplier float64                   `json:"rate_multiplier"`
-	Models         []PublicGroupMonitorModel `json:"models"`
+	Name            string                    `json:"name"`
+	Provider        string                    `json:"provider"`
+	RateMultiplier  float64                   `json:"rate_multiplier"`
+	Models          []PublicGroupMonitorModel `json:"models"`
+	AutoProbe       PublicGroupMonitorModel   `json:"auto_probe"`
+	RoutingPlatform string                    `json:"-"`
+	probePriority   PublicGroupMonitorProbePriority
 }
 
 type PublicGroupMonitorPoint struct {
-	GroupID       int64      `json:"group_id"`
-	Source        string     `json:"source"`
-	Status        string     `json:"status"`
-	LatencyMs     *int64     `json:"latency_ms"`
-	CheckedAt     time.Time  `json:"checked_at"`
-	Model         string     `json:"model,omitempty"`
-	Platform      string     `json:"platform,omitempty"`
-	AccountID     int64      `json:"-"`
-	AccountName   string     `json:"-"`
-	ResultText    string     `json:"-"`
-	AttemptedAt   *time.Time `json:"-"`
-	EstimatedCost *float64   `json:"-"`
+	GroupID       int64                            `json:"group_id"`
+	Source        string                           `json:"source"`
+	Status        string                           `json:"status"`
+	LatencyMs     *int64                           `json:"latency_ms"`
+	CheckedAt     time.Time                        `json:"checked_at"`
+	Model         string                           `json:"model,omitempty"`
+	Platform      string                           `json:"platform,omitempty"`
+	AccountID     int64                            `json:"-"`
+	AccountName   string                           `json:"-"`
+	ResultText    string                           `json:"-"`
+	AttemptedAt   *time.Time                       `json:"-"`
+	EstimatedCost *float64                         `json:"-"`
+	Message       string                           `json:"-"`
+	Attempts      []PublicGroupMonitorProbeAttempt `json:"-"`
 }
 
 type PublicGroupMonitorRequestDetail struct {
-	Source              string    `json:"source"`
-	CreatedAt           time.Time `json:"created_at"`
-	Status              string    `json:"status"`
-	Model               string    `json:"model"`
-	AccountName         string    `json:"account_name,omitempty"`
-	AccountID           int64     `json:"account_id,omitempty"`
-	ResultText          string    `json:"result_text,omitempty"`
-	FirstPacketMs       *int64    `json:"first_packet_ms,omitempty"`
-	FirstTokenMs        *int64    `json:"first_token_ms,omitempty"`
-	ClientFirstPacketMs *int64    `json:"client_first_packet_ms,omitempty"`
-	Message             string    `json:"message,omitempty"`
+	Source              string                            `json:"source"`
+	CreatedAt           time.Time                         `json:"created_at"`
+	Status              string                            `json:"status"`
+	Model               string                            `json:"model"`
+	AccountName         string                            `json:"account_name,omitempty"`
+	AccountID           int64                             `json:"account_id,omitempty"`
+	ResultText          string                            `json:"result_text,omitempty"`
+	FirstPacketMs       *int64                            `json:"first_packet_ms,omitempty"`
+	FirstTokenMs        *int64                            `json:"first_token_ms,omitempty"`
+	ClientFirstPacketMs *int64                            `json:"client_first_packet_ms,omitempty"`
+	Message             string                            `json:"message,omitempty"`
+	Phase               string                            `json:"phase,omitempty"`
+	Attempts            []PublicGroupMonitorRequestDetail `json:"attempts,omitempty"`
+}
+
+type PublicGroupMonitorProbeAttempt struct {
+	PublicGroupMonitorRequestDetail
+	AttemptedAt   *time.Time `json:"attempted_at,omitempty"`
+	EstimatedCost *float64   `json:"estimated_cost,omitempty"`
 }
 
 type PublicGroupMonitorDetail struct {
@@ -115,10 +128,12 @@ type PublicGroupMonitorRepository interface {
 	FinishPublicGroupMonitor(context.Context, PublicGroupMonitorPoint) error
 	ReadPublicGroupMonitorDetail(context.Context, int64, string, time.Time, []string) (*PublicGroupMonitorDetail, error)
 	ReadPublicGroupMonitorCost(context.Context, time.Time, time.Time, []string) ([]PublicGroupMonitorCostSource, error)
+	ReadPublicGroupMonitorProbePriority(context.Context) (PublicGroupMonitorProbePriority, error)
+	SavePublicGroupMonitorProbePriority(context.Context, string, []string) error
 }
 
 func (s *ChannelMonitorV2Service) PublicGroupMonitorConfig(ctx context.Context) ([]PublicGroupMonitorGroup, error) {
-	groups, err := s.publicMonitorFactory.ListGroups(ctx)
+	groups, err := s.publicMonitorFactory.listGroups(ctx, true)
 	if err != nil {
 		return nil, err
 	}
@@ -126,17 +141,23 @@ func (s *ChannelMonitorV2Service) PublicGroupMonitorConfig(ctx context.Context) 
 	if err != nil {
 		return nil, err
 	}
+	priority, err := s.repo.ReadPublicGroupMonitorProbePriority(ctx)
+	if err != nil {
+		return nil, err
+	}
 	out := make([]PublicGroupMonitorGroup, 0, len(groups))
 	for _, group := range groups {
-		row := PublicGroupMonitorGroup{Name: group.Name, Provider: group.Platform, RateMultiplier: group.RateMultiplier, Models: make([]PublicGroupMonitorModel, 0, len(group.Models))}
+		row := PublicGroupMonitorGroup{Name: group.Name, Provider: group.Platform, RoutingPlatform: group.Platform, probePriority: priority, RateMultiplier: group.RateMultiplier, Models: make([]PublicGroupMonitorModel, 0, len(group.Models))}
 		for _, m := range group.Models {
 			if !publicMonitorAllowsModel(group.Name, m.Name) || !s.publicMonitorFactory.isPublicMonitorText(m.Name) {
 				continue
 			}
-			model := PublicGroupMonitorModel{Model: m.Name, Platform: m.Platform, Available: m.Availability == modelSchedulable}
+			model := PublicGroupMonitorModel{Model: m.Name, Platform: m.Platform, Available: m.Availability == modelSchedulable, probeUnsupported: !m.monitorProbeAvailable}
 			if m.Pricing != nil && (m.Pricing.BillingMode == BillingModeToken || m.Pricing.BillingMode == "") && m.Pricing.InputPrice != nil && m.Pricing.OutputPrice != nil {
 				price := (*m.Pricing.InputPrice + *m.Pricing.OutputPrice) * group.RateMultiplier * 1_000_000
-				model.UnitPrice = &price
+				if price >= 0 && !math.IsInf(price, 0) {
+					model.UnitPrice = &price
+				}
 			}
 			row.Models = append(row.Models, model)
 		}
@@ -144,11 +165,11 @@ func (s *ChannelMonitorV2Service) PublicGroupMonitorConfig(ctx context.Context) 
 			continue
 		}
 		row.Provider = publicGroupMonitorProvider(row.Name, row.Provider, row.Models)
-		sort.SliceStable(row.Models, func(i, j int) bool { return preferPublicMonitorModel(row.Models[i], row.Models[j]) })
 		row.PublicGroupMonitorConfig = PublicGroupMonitorConfig{GroupID: group.ID, Enabled: true, IdleMinutes: 60}
 		if c, ok := configured[group.ID]; ok {
 			row.PublicGroupMonitorConfig = c
 		}
+		row.AutoProbe = row.automaticProbeModel()
 		out = append(out, row)
 	}
 	return out, nil
@@ -187,35 +208,6 @@ func (s *ModelFactoryService) isPublicMonitorText(name string) bool {
 	return p != nil && (p.Mode == "chat" || p.Mode == "completion" || p.Mode == "responses")
 }
 
-var publicMonitorVersion = regexp.MustCompile(`\d+`)
-
-func preferPublicMonitorModel(a, b PublicGroupMonitorModel) bool {
-	if a.Available != b.Available {
-		return a.Available
-	}
-	if (a.UnitPrice == nil) != (b.UnitPrice == nil) {
-		return a.UnitPrice != nil
-	}
-	if a.UnitPrice != nil && *a.UnitPrice != *b.UnitPrice {
-		return *a.UnitPrice < *b.UnitPrice
-	}
-	// 模型目录没有统一发布日期，以模型 ID 的数字版本作为同价时的排序依据。
-	av, bv := publicMonitorVersion.FindAllString(a.Model, -1), publicMonitorVersion.FindAllString(b.Model, -1)
-	for i := 0; i < len(av) || i < len(bv); i++ {
-		var x, y int
-		if i < len(av) {
-			x, _ = strconv.Atoi(av[i])
-		}
-		if i < len(bv) {
-			y, _ = strconv.Atoi(bv[i])
-		}
-		if x != y {
-			return x > y
-		}
-	}
-	return a.Model < b.Model
-}
-
 func (g PublicGroupMonitorGroup) monitorModel(model, platform string) PublicGroupMonitorModel {
 	for _, option := range g.Models {
 		if option.Model == model && option.Platform == platform {
@@ -235,11 +227,7 @@ func (g PublicGroupMonitorGroup) SelectedMonitorModel(source string) PublicGroup
 	if model := g.monitorModel(g.Model, g.Platform); model.Model != "" {
 		return model
 	}
-	// 旧配置可能指向已移出文字目录的模型，与自动选型使用同一安全兜底。
-	if len(g.Models) > 0 && g.Models[0].Available && g.Models[0].UnitPrice != nil {
-		return g.Models[0]
-	}
-	return PublicGroupMonitorModel{}
+	return g.automaticProbeModel()
 }
 
 func (s *ChannelMonitorV2Service) SavePublicGroupMonitorConfigs(ctx context.Context, inputs []PublicGroupMonitorConfig) error {
@@ -387,7 +375,7 @@ func (s *ChannelMonitorV2Service) runPublicGroupMonitor(ctx context.Context, end
 	if err := s.repo.CollectPublicGroupMonitor(ctx, groups, end); err != nil {
 		return err
 	}
-	// 每轮最多测试四个分组类型，单次只请求一个绑定账号，控制无人使用时的费用。
+	// 每轮最多领取四个分组检测；探针只在失败时切号，首个成功即停止。
 	budget := 4
 	for _, g := range groups {
 		if ctx.Err() != nil || budget == 0 {
@@ -401,7 +389,7 @@ func (s *ChannelMonitorV2Service) runPublicGroupMonitor(ctx context.Context, end
 				break
 			}
 			model := g.SelectedMonitorModel(source)
-			if model.Model == "" || !model.Available || (source == "probe" && g.Model == "" && model.UnitPrice == nil) {
+			if model.Model == "" || !model.Available {
 				continue
 			}
 			claimed, err := s.repo.ClaimPublicGroupMonitor(ctx, g, end, source)
@@ -437,21 +425,88 @@ func (s *ChannelMonitorV2Service) probePublicGroup(ctx context.Context, g Public
 	}
 	accounts, err := s.publicMonitorFactory.accountRepo.ListSchedulableByGroupIDAndPlatform(ctx, g.GroupID, model.Platform)
 	if err != nil {
+		point.Message = "未能读取分组的可调度账号"
 		return point
 	}
+	eligible := make([]*Account, 0, len(accounts))
 	for i := range accounts {
 		account := &accounts[i]
-		if !supportsPublicGroupProbe(account) ||
-			!account.IsModelSupported(model.Model) || !account.IsSchedulableForModelWithContext(ctx, model.Model) {
+		if !s.publicMonitorFactory.canProbePublicMonitorAccount(group.Name, model.Model, account) ||
+			!account.IsSchedulableForModelWithContext(ctx, model.Model) {
 			continue
 		}
-		mapped := account.GetMappedModel(model.Model)
-		if !publicMonitorAllowsModel(group.Name, mapped) || (mapped != model.Model && !s.publicMonitorFactory.isPublicMonitorText(mapped)) {
-			continue
+		eligible = append(eligible, account)
+		if source == "quiz" {
+			break // 智力检测保留独立单账号判分，不因回答错误换号。
 		}
-		return s.publicMonitorProbe.runPublicGroupProbe(ctx, account, point, s.publicMonitorFactory.plaza.billingService)
 	}
-	return point
+	billing := s.publicMonitorFactory.plaza.billingService
+	if source == "quiz" {
+		if len(eligible) == 0 {
+			return point
+		}
+		return s.publicMonitorProbe.runPublicGroupProbe(ctx, eligible[0], point, billing)
+	}
+	return runPublicGroupProbeAttempts(ctx, eligible, point, func(ctx context.Context, a *Account, p PublicGroupMonitorPoint) PublicGroupMonitorPoint {
+		return s.publicMonitorProbe.runPublicGroupProbe(ctx, a, p, billing)
+	})
+}
+
+// 同一个模型按分组账号优先级切号；未完成的采样不能证明整个分组不可用。
+func runPublicGroupProbeAttempts(ctx context.Context, accounts []*Account, point PublicGroupMonitorPoint, run func(context.Context, *Account, PublicGroupMonitorPoint) PublicGroupMonitorPoint) PublicGroupMonitorPoint {
+	if len(accounts) == 0 {
+		point.Message = "未找到该分组中支持此模型的可调度探针账号"
+		return point
+	}
+	attempts := make([]PublicGroupMonitorProbeAttempt, 0, len(accounts))
+	allFailed := true
+	result := point
+	for i, account := range accounts {
+		if ctx.Err() != nil {
+			allFailed = false
+			break
+		}
+		// 别让一个慢账号用完全部时间，保证后面的候选也能得到出站机会。
+		attemptCtx := ctx
+		cancel := func() {}
+		if deadline, ok := ctx.Deadline(); ok {
+			budget := time.Until(deadline) / time.Duration(len(accounts)-i)
+			// 首字已以 10 秒为慢响应阈值，不人为缩短到该阈值以下。
+			if budget < 12*time.Second {
+				budget = 12 * time.Second
+			}
+			attemptCtx, cancel = context.WithTimeout(ctx, budget)
+		}
+		started := time.Now().UTC()
+		attempt := run(attemptCtx, account, point)
+		cancel()
+		attempts = append(attempts, PublicGroupMonitorProbeAttempt{
+			PublicGroupMonitorRequestDetail: PublicGroupMonitorRequestDetail{
+				Source: point.Source, Model: point.Model, CreatedAt: started, Status: attempt.Status,
+				AccountID: attempt.AccountID, AccountName: attempt.AccountName, Message: attempt.Message, FirstPacketMs: attempt.LatencyMs,
+			}, AttemptedAt: attempt.AttemptedAt, EstimatedCost: attempt.EstimatedCost,
+		})
+		if attempt.Status == MonitorStatusOperational || attempt.Status == MonitorStatusDegraded {
+			result = attempt
+			break
+		}
+		result = attempt
+		allFailed = allFailed && attempt.Status == MonitorStatusError
+	}
+	if result.Status != MonitorStatusOperational && result.Status != MonitorStatusDegraded && (!allFailed || len(attempts) != len(accounts)) {
+		result = point
+		result.Message = "未能完成全部候选账号的探针请求，未判定分组故障。"
+	}
+	result.Attempts = attempts
+	return result
+}
+
+func (s *ModelFactoryService) canProbePublicMonitorAccount(groupName, model string, account *Account) bool {
+	if !supportsPublicGroupProbe(account) || !account.IsModelSupported(model) {
+		return false
+	}
+	mapped := account.GetMappedModel(model)
+	return publicMonitorAllowsModel(groupName, mapped) && (mapped == model || s.isPublicMonitorText(mapped))
 }
 
 func supportsPublicGroupProbe(account *Account) bool {
@@ -502,6 +557,9 @@ func (s *AccountTestService) runPublicGroupProbe(ctx context.Context, account *A
 	c.Set(accountTestBackgroundKey, true)
 	c.Set(textStreamTimingDisabledKey, true)
 	result := &recoveryModelTestResult{started: time.Now(), captureText: point.Source == "quiz", captureCost: true}
+	if point.Source == "probe" {
+		result.captureError = func(message string) { point.Message = publicGroupMonitorProbeError(message, account) }
+	}
 	c.Set(recoveryModelTestKey, result)
 	prompt := "只回复 OK。"
 	if result.captureText {
@@ -520,6 +578,9 @@ func (s *AccountTestService) runPublicGroupProbe(ctx context.Context, account *A
 		point.EstimatedCost = estimatePublicMonitorCost(billing, account, result.model, attemptedAt, result.cost)
 	} else {
 		point.Status = "unknown"
+		if point.Source == "probe" && point.Message == "" {
+			point.Message = "未发出上游请求"
+		}
 		return point
 	}
 	success := err == nil && result.completed && result.hasText && !result.failed
@@ -537,8 +598,15 @@ func (s *AccountTestService) runPublicGroupProbe(ctx context.Context, account *A
 		}
 	default:
 		point.Status = publicGroupProbeStatus(success, result.firstTextMs)
+		if !success && point.Message == "" {
+			point.Message = "上游未返回完整有效的文本响应"
+		}
 	}
 	if ctx.Err() != nil {
+		if point.Source == "probe" && !success {
+			point.Status = "unknown" // 监控自己的时限不是分组不可用证据。
+			point.Message = "探针请求超时或已取消：" + point.Message
+		}
 		slog.Debug("分组监控探针已到时限", "group_id", point.GroupID)
 	}
 	return point

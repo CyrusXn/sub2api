@@ -92,6 +92,10 @@ export default {
   announcements: {
     title: 'Announcements',
     centerTitle: 'Notification Center',
+    tabAnnouncements: 'Announcements',
+    tabMonitor: 'Monitoring alerts',
+    monitorEmpty: 'No monitoring alerts',
+    monitorEmptyDescription: 'There are no channel monitoring alerts at this time',
     description: 'View system announcements',
     unreadOnly: 'Show unread only',
     markRead: 'Mark as read',

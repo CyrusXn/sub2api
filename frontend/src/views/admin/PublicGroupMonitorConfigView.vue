@@ -20,6 +20,38 @@
         </div>
         <p v-if="batchMessage && !batchOpen" class="mt-3 text-sm" role="status" :class="batchError ? 'text-red-600 dark:text-red-300' : 'text-indigo-700 dark:text-indigo-300'">{{ batchMessage }}</p>
       </header>
+      <section v-if="priorityPlatforms.length || priorityLoadError" class="card p-5" :aria-label="tr('平台探针模型优先级', 'Probe model priority by platform')">
+        <h2 class="font-bold text-slate-900 dark:text-white">{{ tr('平台探针模型优先级', 'Probe model priority by platform') }}</h2>
+        <p class="mt-1 text-sm text-slate-600 dark:text-slate-300">{{ tr('探针使用自动选型时，按顺序选择分组可用的第一个模型。不支持就顺延；都不匹配时，从可用的最新代文字模型中选低单价。不影响手动指定的探针或智力检测。', 'Automatic probes select the first available group model in order. If none match, they choose a lower-priced model among available latest-generation text models. Manual probes and reasoning checks are unchanged.') }}</p>
+        <p v-if="priorityLoadError" class="mt-3 text-sm text-red-600" role="alert">{{ tr('无法读取平台探针优先级，请刷新后重试。', 'Could not load probe model priorities. Refresh to retry.') }}</p>
+        <template v-else>
+          <div class="mt-3 grid gap-3 sm:grid-cols-2">
+            <div>
+              <span class="mb-1 block text-sm font-medium">{{ tr('路由平台', 'Routing platform') }}</span>
+              <Select v-model="priorityPlatform" :options="priorityPlatforms" :searchable="true" :disabled="prioritySaving || priorityDirty" :aria-label="tr('选择探针平台', 'Select probe platform')" />
+            </div>
+            <div>
+              <span class="mb-1 block text-sm font-medium">{{ tr('添加优先模型', 'Add a preferred model') }}</span>
+              <Select :model-value="''" :options="priorityModelOptions" :placeholder="tr('搜索并添加模型', 'Search and add model')" :searchable="true" :disabled="prioritySaving || currentPriority.length >= 100 || !priorityModelOptions.length" :aria-label="tr('添加优先模型', 'Add a preferred model')" @update:model-value="addPriorityModel" />
+            </div>
+          </div>
+          <ol v-if="currentPriority.length" class="mt-3 space-y-1.5">
+            <li v-for="(id, index) in currentPriority" :key="id" class="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-slate-50 px-3 py-2 dark:bg-dark-800">
+              <span class="break-all text-sm"><span class="mr-2 font-semibold text-indigo-700 dark:text-indigo-300">{{ index + 1 }}.</span>{{ id }}</span>
+              <div class="flex flex-wrap gap-1.5">
+                <button type="button" class="btn btn-secondary px-2 py-1 text-xs" :disabled="prioritySaving || index === 0" :aria-label="tr(`上移 ${id}`, `Move ${id} up`)" @click="movePriorityModel(index, -1)">{{ tr('上移', 'Up') }}</button>
+                <button type="button" class="btn btn-secondary px-2 py-1 text-xs" :disabled="prioritySaving || index === currentPriority.length - 1" :aria-label="tr(`下移 ${id}`, `Move ${id} down`)" @click="movePriorityModel(index, 1)">{{ tr('下移', 'Down') }}</button>
+                <button type="button" class="btn btn-secondary px-2 py-1 text-xs" :disabled="prioritySaving" :aria-label="tr(`移除 ${id}`, `Remove ${id}`)" @click="setPriority(currentPriority.filter(model => model !== id))">{{ tr('移除', 'Remove') }}</button>
+              </div>
+            </li>
+          </ol>
+          <p v-else class="mt-3 text-sm text-slate-500">{{ tr('未设置优先顺序，使用默认选型。', 'No priority configured. Using default selection.') }}</p>
+          <div v-if="prioritySaving || priorityMessage" class="mt-3 flex flex-wrap items-center gap-2 text-sm" role="status">
+            <span :class="priorityDirty ? 'text-red-600' : 'text-slate-600 dark:text-slate-300'">{{ prioritySaving ? tr('正在保存优先顺序…', 'Saving priorities…') : priorityMessage }}</span>
+            <button v-if="priorityDirty && !prioritySaving" type="button" class="btn btn-secondary" @click="persistPriority">{{ tr('重试保存', 'Retry save') }}</button>
+          </div>
+        </template>
+      </section>
       <p v-if="loading || failed || !rows.length" class="card p-4 text-sm text-slate-600 dark:text-slate-300" role="status">{{ loading ? tr('正在读取配置…', 'Loading configuration…') : failed ? tr('无法读取监控配置。', 'Configuration is unavailable.') : tr('没有符合条件的公开文字分组。', 'No eligible public text groups.') }} <button v-if="failed" type="button" class="font-semibold text-teal-700 dark:text-teal-300" @click="load">{{ tr('重试', 'Retry') }}</button></p>
       <p v-if="rows.length && !filteredRows.length" class="card p-4 text-sm" role="status">{{ tr('没有匹配的分组。', 'No matching groups.') }}</p>
       <article v-for="row in filteredRows" :key="row.group_id" class="card space-y-4 p-4 sm:p-5">
@@ -61,13 +93,13 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { onBeforeRouteLeave } from 'vue-router'
 import BaseDialog from '@/components/common/BaseDialog.vue'
 import { useI18n } from 'vue-i18n'
 import Select from '@/components/common/Select.vue'
 import AppLayout from '@/components/layout/AppLayout.vue'
-import { listGroupMonitorConfig, saveGroupMonitorConfig, saveGroupMonitorConfigs, type GroupMonitorConfig, type GroupMonitorConfigRow } from '@/api/publicGroupMonitor'
+import { listGroupMonitorConfig, listGroupMonitorProbePriority, saveGroupMonitorConfig, saveGroupMonitorConfigs, saveGroupMonitorProbePriority, type GroupMonitorConfig, type GroupMonitorConfigRow, type GroupMonitorProbePriority } from '@/api/publicGroupMonitor'
 
 const { locale, t } = useI18n()
 const tr = (zh: string, en: string) => locale.value.startsWith('zh') ? zh : en
@@ -81,6 +113,62 @@ const batchOpen = ref(false)
 const nameFilter = ref('')
 const providerFilter = ref('')
 const selectedIds = ref<number[]>([])
+const priority = ref<GroupMonitorProbePriority>({})
+const priorityPlatform = ref('')
+const prioritySaving = ref(false)
+const priorityDirty = ref(false)
+const priorityLoadError = ref(false)
+const priorityMessage = ref('')
+let activePriority: Promise<void> | undefined
+const priorityPlatforms = computed(() => [...new Set([
+  ...Object.keys(priority.value), ...rows.value.flatMap(row => row.models.map(model => model.platform)),
+])].sort().map(value => ({ value, label: value })))
+const currentPriority = computed(() => priority.value[priorityPlatform.value] ?? [])
+const priorityModelOptions = computed(() => [...new Set(rows.value.flatMap(row => row.models
+  .filter(model => model.platform === priorityPlatform.value && !currentPriority.value.includes(model.model)).map(model => model.model)),
+)].sort().map(value => ({ value, label: value })))
+watch(priorityPlatform, () => { priorityMessage.value = '' })
+
+function addPriorityModel(value: string | number | null) {
+  if (typeof value === 'string' && priorityModelOptions.value.some(option => option.value === value)) {
+    setPriority([...currentPriority.value, value])
+  }
+}
+function movePriorityModel(index: number, offset: number) {
+  const updated = [...currentPriority.value]
+  const to = index + offset
+  if (to < 0 || to >= updated.length) return
+  ;[updated[index], updated[to]] = [updated[to], updated[index]]
+  setPriority(updated)
+}
+function setPriority(models: string[]) {
+  if (!priorityPlatform.value || prioritySaving.value) return
+  priority.value = { ...priority.value, [priorityPlatform.value]: models }
+  priorityDirty.value = true
+  persistPriority()
+}
+function persistPriority() {
+  if (activePriority || !priorityDirty.value) return
+  const platform = priorityPlatform.value
+  const models = [...currentPriority.value]
+  prioritySaving.value = true
+  activePriority = (async () => {
+    try {
+      await saveGroupMonitorProbePriority(platform, models)
+      priorityDirty.value = false
+      priorityMessage.value = tr('优先顺序已保存', 'Priorities saved')
+    } catch {
+      priorityMessage.value = saveFailure()
+      return
+    }
+    try {
+      const fresh = new Map((await listGroupMonitorConfig()).map(row => [row.group_id, row.auto_probe]))
+      for (const row of rows.value) if (fresh.has(row.group_id)) row.auto_probe = fresh.get(row.group_id)
+    } catch {
+      priorityMessage.value = tr('优先顺序已保存，刷新后查看各分组的自动选型。', 'Priorities saved. Refresh to see the automatic choice for each group.')
+    }
+  })().finally(() => { prioritySaving.value = false; activePriority = undefined })
+}
 const keep = '__keep__'
 const batchProbe = ref(keep)
 const batchQuiz = ref(keep)
@@ -107,10 +195,10 @@ const modelKey = (platform: string, model: string) => model ? `${platform}/${mod
 const modelValue = (row: Row, quiz = false) => quiz ? modelKey(row.quiz_platform, row.quiz_model) : modelKey(row.platform, row.model)
 function options(row: Row, quiz = false) {
   const selected = modelValue(row, quiz)
-  const auto = row.models.find(model => model.available && model.unit_price != null)?.model ?? ''
+  const auto = row.auto_probe?.model
   const unavailable = selected && !row.models.some(model => modelKey(model.platform, model.model) === selected)
   return [
-    { value: '', label: quiz ? tr('不选择 · 不检测', 'None · disabled') : `${tr('自动选型 · 优先低单价', 'Auto · lowest unit price first')}${auto ? ` (${auto})` : ''}` },
+    { value: '', label: quiz ? tr('不选择 · 不检测', 'None · disabled') : `${tr('自动选型', 'Automatic selection')} · ${auto || tr('暂无可用模型', 'No model available')}` },
     ...(unavailable ? [{ value: selected, label: `${quiz ? row.quiz_model : row.model} · ${tr('已移出目录', 'Removed from catalog')}` }] : []),
     ...row.models.map(model => ({ value: modelKey(model.platform, model.model), label: `${model.model} · ${model.platform}${model.available ? '' : ` · ${tr('暂不可调度', 'Unavailable')}`}` })),
   ]
@@ -131,7 +219,10 @@ async function load() {
   failed.value = false
   loading.value = true
   try {
-    rows.value = (await listGroupMonitorConfig()).map(row => ({ ...row, idleMinutes: row.idle_minutes, quizInterval: row.quiz_minutes || '' }))
+    const [configs, priorities] = await Promise.all([listGroupMonitorConfig(), listGroupMonitorProbePriority().catch(() => { priorityLoadError.value = true; return {} })])
+    rows.value = configs.map(row => ({ ...row, idleMinutes: row.idle_minutes, quizInterval: row.quiz_minutes || '' }))
+    priority.value = priorities
+    priorityPlatform.value = priorityPlatforms.value[0]?.value ?? ''
     for (const row of rows.value) saved.set(row.group_id, JSON.stringify(snapshot(row)))
   }
   catch { failed.value = true }
@@ -247,11 +338,12 @@ async function saveBatch() {
 }
 
 function warnOnUnload(event: BeforeUnloadEvent) {
-  if (batchSaving.value || rows.value.some(isDirty)) { event.preventDefault(); event.returnValue = '' }
+  if (batchSaving.value || priorityDirty.value || rows.value.some(isDirty)) { event.preventDefault(); event.returnValue = '' }
 }
 onBeforeRouteLeave(async () => {
   await activeBatch
-  if (await flush()) return true
+  await activePriority
+  if (await flush() && !priorityDirty.value) return true
   return window.confirm(tr('有配置未保存，确定离开吗？', 'Some configuration did not save. Leave anyway?'))
 })
 onMounted(() => { window.addEventListener('beforeunload', warnOnUnload); void load() })

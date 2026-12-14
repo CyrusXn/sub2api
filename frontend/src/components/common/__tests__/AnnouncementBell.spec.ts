@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
+import { i18n, loadLocaleMessages } from '@/i18n'
 import AnnouncementBell from '../AnnouncementBell.vue'
 import { useAnnouncementStore } from '@/stores/announcements'
 
@@ -8,10 +9,11 @@ const { list, markRead, showError, showSuccess, auth } = vi.hoisted(() => ({ lis
 vi.mock('@/api', () => ({ announcementsAPI: { list, markRead } }))
 vi.mock('@/stores/app', () => ({ useAppStore: () => ({ showError, showSuccess }) }))
 vi.mock('@/stores/auth', () => ({ useAuthStore: () => auth }))
-vi.mock('vue-i18n', () => ({ useI18n: () => ({ t: (key: string) => key }) }))
 vi.mock('@/utils/format', () => ({ formatRelativeTime: () => 'now', formatRelativeWithDateTime: () => 'now' }))
 enableAutoUnmount(afterEach)
-beforeEach(() => {
+beforeEach(async () => {
+  await loadLocaleMessages('zh')
+  i18n.global.locale.value = 'zh'
   setActivePinia(createPinia())
   auth.isAdmin = false
   vi.clearAllMocks()
@@ -20,7 +22,29 @@ beforeEach(() => {
 })
 afterEach(() => { vi.restoreAllMocks(); document.body.style.overflow = '' })
 
+function mountBell() {
+  return mount(AnnouncementBell, { global: { plugins: [i18n], stubs: { Teleport: true, Transition: true, Icon: true } } })
+}
+
 describe('announcement read confirmation', () => {
+  it.each([
+    ['zh', '公告', '监控告警', '暂无监控告警', '目前没有渠道监控告警'],
+    ['en', 'Announcements', 'Monitoring alerts', 'No monitoring alerts', 'There are no channel monitoring alerts at this time'],
+  ] as const)('renders actual %s notification labels and empty state', async (locale, notices, alerts, empty, description) => {
+    auth.isAdmin = true
+    await loadLocaleMessages(locale)
+    i18n.global.locale.value = locale
+    useAnnouncementStore().announcements = []
+    const wrapper = mountBell()
+    await wrapper.get('button').trigger('click')
+    expect(wrapper.findAll('[role="tab"]').map(tab => tab.text())).toEqual([notices, alerts])
+    await wrapper.get('[data-testid="notification-tab-monitor"]').trigger('click')
+    const panel = wrapper.get('[role="tabpanel"]')
+    expect(panel.text()).toContain(empty)
+    expect(panel.text()).toContain(description)
+    expect(panel.text()).not.toContain('announcements.')
+  })
+
   it('shows monitoring alerts in a separate administrator tab', async () => {
     auth.isAdmin = true
     const store = useAnnouncementStore()
@@ -29,7 +53,7 @@ describe('announcement read confirmation', () => {
     list.mockResolvedValueOnce([notice, alert])
     markRead.mockResolvedValue(undefined)
     await store.fetchAnnouncements()
-    const wrapper = mount(AnnouncementBell, { global: { stubs: { Teleport: true, Transition: true, Icon: true } } })
+    const wrapper = mountBell()
     await wrapper.get('button').trigger('click')
     expect(wrapper.get('[role="tabpanel"]').text()).toContain(notice.title)
     expect(wrapper.get('[role="tabpanel"]').text()).not.toContain(alert.title)
@@ -48,7 +72,7 @@ describe('announcement read confirmation', () => {
     list.mockResolvedValueOnce([notice, alert])
     markRead.mockResolvedValue(undefined)
     await store.fetchAnnouncements()
-    const wrapper = mount(AnnouncementBell, { global: { stubs: { Teleport: true, Transition: true, Icon: true } } })
+    const wrapper = mountBell()
     const titles = () => wrapper.findAll('[data-testid="announcement-timeline-item"] h3').map(item => item.text())
 
     await wrapper.get('button').trigger('click')
@@ -69,7 +93,7 @@ describe('announcement read confirmation', () => {
       { id: 2, title: 'Newer notice', content: 'Newer content', notify_mode: 'silent', created_at: '2026-09-30T00:00:00Z', updated_at: '2026-09-30T00:00:00Z' },
     ])
     await store.fetchAnnouncements()
-    const wrapper = mount(AnnouncementBell, { global: { stubs: { Teleport: true, Transition: true, Icon: true } } })
+    const wrapper = mountBell()
 
     await wrapper.get('button').trigger('click')
 
@@ -82,11 +106,11 @@ describe('announcement read confirmation', () => {
 
   it('keeps a failed read confirmation open and only reports success after retry', async () => {
     markRead.mockRejectedValue(new Error('offline'))
-    const wrapper = mount(AnnouncementBell, { global: { stubs: { Teleport: true, Transition: true, Icon: true } } })
+    const wrapper = mountBell()
     await wrapper.get('button').trigger('click')
     await wrapper.get('.group.relative').trigger('click')
     await flushPromises()
-    const confirm = () => wrapper.findAll('button').find(button => button.text() === 'announcements.markRead')!
+    const confirm = () => wrapper.findAll('button').find(button => button.text() === '标记已读')!
     await confirm().trigger('click')
     await flushPromises()
     expect(markRead).toHaveBeenCalledTimes(2)
@@ -96,7 +120,7 @@ describe('announcement read confirmation', () => {
     markRead.mockResolvedValue(undefined)
     await confirm().trigger('click')
     await flushPromises()
-    expect(showSuccess).toHaveBeenCalledWith('announcements.markedAsRead')
+    expect(showSuccess).toHaveBeenCalledWith('已标记为已读')
     expect(wrapper.find('[data-testid="announcement-detail-dialog"]').exists()).toBe(false)
     expect(useAnnouncementStore().unreadCount).toBe(0)
   })
