@@ -97,7 +97,7 @@ SELECT group_id,'traffic',bucket+interval '1 minute',CASE WHEN NOT succeeded THE
 // 留两分钟给异步记账。仅在新故障开始时通知，历史回填与连续失败不重复通知。
 const publicGroupMonitorNotifySQL = `
 INSERT INTO announcements(title,content,status,notify_mode,targeting,ends_at)
-SELECT left('渠道监控告警：'||g.name,200),
+SELECT left('` + monitorAlertAnnouncementTitlePrefix + `'||g.name,200),
  '公开文字分组「'||g.name||'」在北京时间 '||to_char((p.checked_at-interval '1 minute') AT TIME ZONE 'Asia/Shanghai','YYYY-MM-DD HH24:MI')||
  ' 的请求全部失败，请检查该分组下的账号与上游状态。',
  'active','silent','{"admin_only":true,"any_of":[{}]}'::jsonb,now()+interval '7 days'

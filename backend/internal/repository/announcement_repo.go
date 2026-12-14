@@ -2,6 +2,7 @@ package repository
 
 import (
 	"context"
+	"sort"
 	"strings"
 	"time"
 
@@ -12,6 +13,11 @@ import (
 
 	entsql "entgo.io/ent/dialect/sql"
 	"entgo.io/ent/dialect/sql/sqljson"
+)
+
+const (
+	monitorAlertAnnouncementTitlePrefix = "渠道监控告警："
+	activeAnnouncementLimit             = 200
 )
 
 type announcementRepository struct {
@@ -209,10 +215,18 @@ func (r *announcementRepository) activeQuery(now time.Time) *dbent.AnnouncementQ
 }
 
 func (r *announcementRepository) ListActive(ctx context.Context, now time.Time) ([]service.Announcement, error) {
-	items, err := r.activeQuery(now).Limit(200).All(ctx)
+	// 通知中心分栏展示，分别限量，避免监控告警挤掉仍然有效的普通公告。
+	alertTitle := announcement.TitleHasPrefix(monitorAlertAnnouncementTitlePrefix)
+	notices, err := r.activeQuery(now).Where(announcement.Not(alertTitle)).Limit(activeAnnouncementLimit).All(ctx)
 	if err != nil {
 		return nil, err
 	}
+	alerts, err := r.activeQuery(now).Where(alertTitle).Limit(activeAnnouncementLimit).All(ctx)
+	if err != nil {
+		return nil, err
+	}
+	items := append(notices, alerts...)
+	sort.Slice(items, func(i, j int) bool { return items[i].ID > items[j].ID })
 	return announcementEntitiesToService(items), nil
 }
 
