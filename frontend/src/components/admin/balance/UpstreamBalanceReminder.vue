@@ -30,7 +30,7 @@
         aria-hidden="true"
       >
         <span class="review-dot-orbit"></span>
-        <span class="review-dot-face relative grid h-full w-full place-items-center rounded-full bg-amber-600">
+        <span class="review-dot-face review-count-jelly relative grid h-full w-full place-items-center rounded-full bg-amber-600">
           {{ total > 99 ? '99+' : total }}
         </span>
       </span>
@@ -39,7 +39,7 @@
           <span aria-hidden="true">!</span>
           <span class="truncate">{{ t('admin.balanceCenter.reminder.title') }}</span>
         </span>
-        <span class="shrink-0 rounded-full bg-amber-600 px-2.5 py-1 text-xs font-bold text-white">{{ total }}</span>
+        <span class="review-count-jelly shrink-0 rounded-full bg-amber-600 px-2.5 py-1 text-xs font-bold text-white">{{ total }}</span>
       </template>
     </button>
 
@@ -220,6 +220,8 @@ async function loadReviews() {
       const draft = amounts.value[item.id]
       return [item.id, draft !== undefined && Number(draft) !== previous.get(item.id) ? draft : item.amount]
     }))
+    // 只在待审列表从无到有时自动打开，保留管理员手动收起的状态。
+    if (result.items.length && !items.value.length) collapsed.value = false
     items.value = result.items
     total.value = result.total
     if (!result.items.length) collapsed.value = true
@@ -312,7 +314,11 @@ onBeforeUnmount(() => {
 /* 动效只作用于视觉层，保持按钮的拖拽坐标和点击区域稳定。 */
 .review-dot-face {
   box-shadow: 0 0 9px rgb(245 158 11 / 65%);
-  animation: review-dot-breathe 1.8s ease-in-out infinite;
+}
+
+.review-count-jelly {
+  transform-origin: center bottom;
+  animation: review-count-jelly 3s ease-in-out infinite;
 }
 
 .review-dot-orbit {
@@ -346,14 +352,17 @@ onBeforeUnmount(() => {
   opacity: 0.7;
 }
 
-.review-dot-held .review-dot-face,
+.review-dot-held .review-count-jelly,
 .review-dot-held .review-dot-orbit {
   animation-play-state: paused;
 }
 
-@keyframes review-dot-breathe {
-  0%, 100% { transform: scale(1); }
-  50% { transform: scale(1.2); }
+@keyframes review-count-jelly {
+  0%, 24%, 100% { transform: none; }
+  4% { transform: scale(1.15, 0.84); }
+  9% { transform: translateY(-5px) scale(0.91, 1.13); }
+  14% { transform: scale(1.09, 0.91); }
+  19% { transform: translateY(-1px) scale(0.98, 1.03); }
 }
 
 @keyframes review-dot-spin {
@@ -361,7 +370,7 @@ onBeforeUnmount(() => {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .review-dot-face,
+  .review-count-jelly,
   .review-dot-orbit {
     animation: none;
   }
