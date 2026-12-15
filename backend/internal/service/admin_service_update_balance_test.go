@@ -143,6 +143,47 @@ func TestAdminService_UpdateUserBalance_RejectsNegativeResult(t *testing.T) {
 	require.Equal(t, 3.0, repo.userRepoStub.user.Balance)
 }
 
+func TestAdminService_UpdateUserBalance_ManualRechargeThreshold(t *testing.T) {
+	for _, tt := range []struct {
+		name      string
+		operation string
+		amount    float64
+		wantDelta float64
+		recorded  bool
+	}{
+		{name: "trial credit", operation: "add", amount: 2, wantDelta: 2},
+		{name: "below threshold", operation: "add", amount: 4.99, wantDelta: 4.99},
+		{name: "exact threshold", operation: "add", amount: 5, wantDelta: 5, recorded: true},
+		{name: "above threshold", operation: "add", amount: 6, wantDelta: 6, recorded: true},
+		{name: "subtract", operation: "subtract", amount: 2, wantDelta: -2, recorded: true},
+		{name: "set increase", operation: "set", amount: 12, wantDelta: 2, recorded: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			const old = 3.03
+			repo := &balanceUserRepoStub{userRepoStub: &userRepoStub{user: &User{ID: 7, Balance: old}}}
+			redeemRepo := &balanceRedeemRepoStub{redeemRepoStub: &redeemRepoStub{}}
+			invalidator := &authCacheInvalidatorStub{}
+			svc := &adminServiceImpl{userRepo: repo, redeemCodeRepo: redeemRepo, authCacheInvalidator: invalidator}
+
+			user, err := svc.UpdateUserBalance(context.Background(), 7, tt.amount, tt.operation, "")
+			require.NoError(t, err)
+			wantBalance := old + tt.wantDelta
+			if tt.operation == "set" {
+				wantBalance = tt.amount
+			}
+			require.Equal(t, wantBalance, user.Balance)
+			require.Equal(t, []int64{7}, invalidator.userIDs)
+			if !tt.recorded {
+				require.Empty(t, redeemRepo.created)
+				return
+			}
+			require.Len(t, redeemRepo.created, 1)
+			require.Equal(t, AdjustmentTypeAdminBalance, redeemRepo.created[0].Type)
+			require.InDelta(t, wantBalance-old, redeemRepo.created[0].Value, 1e-8)
+		})
+	}
+}
+
 func TestAdminService_UpdateUserBalance_RejectsUnknownOperation(t *testing.T) {
 	repo := &balanceUserRepoStub{userRepoStub: &userRepoStub{user: &User{ID: 7, Balance: 10}}}
 	svc := &adminServiceImpl{
@@ -203,11 +244,17 @@ func TestAdminService_UpdateUserBalance_AdminRechargeAffiliateRebate(t *testing.
 			amount:    5,
 		},
 		{
-			name:      "enabled add",
+			name:      "enabled paid add",
 			enabled:   true,
 			operation: "add",
-			amount:    0.1,
-			wantCalls: []adminRechargeAffiliateAccrual{{userID: 7, amount: 0.1}},
+			amount:    5,
+			wantCalls: []adminRechargeAffiliateAccrual{{userID: 7, amount: 5}},
+		},
+		{
+			name:      "enabled trial credit",
+			enabled:   true,
+			operation: "add",
+			amount:    4.99,
 		},
 		{
 			name:      "enabled set increase",

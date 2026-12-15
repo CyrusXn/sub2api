@@ -579,7 +579,12 @@ func (s *adminServiceImpl) UpdateUserBalance(ctx context.Context, userID int64, 
 	if s.authCacheInvalidator != nil && balanceDiff != 0 {
 		s.authCacheInvalidator.InvalidateAuthCacheByUserID(ctx, userID)
 	}
-	s.tryAccrueAffiliateRebateForAdminRecharge(ctx, userID, operation, balance)
+	// 按手动充值的提交金额判断，避免余额相减的浮点误差影响 $5 边界。
+	const minPaidManualRecharge = 5
+	isTrialCredit := operation == "add" && balance > 0 && balance < minPaidManualRecharge
+	if !isTrialCredit {
+		s.tryAccrueAffiliateRebateForAdminRecharge(ctx, userID, operation, balance)
+	}
 
 	if s.billingCacheService != nil {
 		go func() {
@@ -591,7 +596,7 @@ func (s *adminServiceImpl) UpdateUserBalance(ctx context.Context, userID int64, 
 		}()
 	}
 
-	if balanceDiff != 0 {
+	if balanceDiff != 0 && !isTrialCredit {
 		code, err := GenerateRedeemCode()
 		if err != nil {
 			logger.LegacyPrintf("service.admin", "failed to generate adjustment redeem code: %v", err)
