@@ -103,3 +103,12 @@ describe('AppSidebar 模型智检入口', () => {
     expect(componentSource).toMatch(/path: '\/model-quality', label: t\('modelQuality\.title'\)/)
   })
 })
+
+describe('自定义菜单备注', () => {
+  it('在用户和管理员菜单中保留备注，展开时显示在名称下方', () => {
+    expect(componentSource).toContain('remark: item.remark')
+    expect(componentSource.match(/remark: cm\.remark/g)).toHaveLength(2)
+    expect(componentSource.match(/v-if="item\.remark && !sidebarCollapsed"/g)).toHaveLength(3)
+    expect(componentSource).toContain('{{ item.remark }}')
+  })
+})

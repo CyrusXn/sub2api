@@ -96,7 +96,10 @@
             >
               <span v-if="item.iconSvg" class="h-5 w-5 flex-shrink-0 sidebar-svg-icon" v-html="sanitizeSvg(item.iconSvg)"></span>
               <component v-else :is="item.icon" class="h-5 w-5 flex-shrink-0" />
-              <span class="sidebar-label" :class="{ 'sidebar-label-collapsed': sidebarCollapsed }" :aria-hidden="sidebarCollapsed ? 'true' : 'false'">{{ item.label }}</span>
+              <span class="sidebar-label" :class="{ 'sidebar-label-collapsed': sidebarCollapsed }" :aria-hidden="sidebarCollapsed ? 'true' : 'false'">
+                <span class="block truncate">{{ item.label }}</span>
+                <span v-if="item.remark && !sidebarCollapsed" class="sidebar-remark" :title="item.remark">{{ item.remark }}</span>
+              </span>
             </router-link>
           </template>
         </div>
@@ -121,7 +124,10 @@
           >
             <span v-if="item.iconSvg" class="h-5 w-5 flex-shrink-0 sidebar-svg-icon" v-html="sanitizeSvg(item.iconSvg)"></span>
             <component v-else :is="item.icon" class="h-5 w-5 flex-shrink-0" />
-            <span class="sidebar-label" :class="{ 'sidebar-label-collapsed': sidebarCollapsed }" :aria-hidden="sidebarCollapsed ? 'true' : 'false'">{{ item.label }}</span>
+            <span class="sidebar-label" :class="{ 'sidebar-label-collapsed': sidebarCollapsed }" :aria-hidden="sidebarCollapsed ? 'true' : 'false'">
+                <span class="block truncate">{{ item.label }}</span>
+                <span v-if="item.remark && !sidebarCollapsed" class="sidebar-remark" :title="item.remark">{{ item.remark }}</span>
+              </span>
           </router-link>
         </div>
       </template>
@@ -141,7 +147,10 @@
           >
             <span v-if="item.iconSvg" class="h-5 w-5 flex-shrink-0 sidebar-svg-icon" v-html="sanitizeSvg(item.iconSvg)"></span>
             <component v-else :is="item.icon" class="h-5 w-5 flex-shrink-0" />
-            <span class="sidebar-label" :class="{ 'sidebar-label-collapsed': sidebarCollapsed }" :aria-hidden="sidebarCollapsed ? 'true' : 'false'">{{ item.label }}</span>
+            <span class="sidebar-label" :class="{ 'sidebar-label-collapsed': sidebarCollapsed }" :aria-hidden="sidebarCollapsed ? 'true' : 'false'">
+                <span class="block truncate">{{ item.label }}</span>
+                <span v-if="item.remark && !sidebarCollapsed" class="sidebar-remark" :title="item.remark">{{ item.remark }}</span>
+              </span>
           </router-link>
         </div>
       </template>
@@ -207,6 +216,7 @@ const props = defineProps<{ menuPreferences?: SidebarMenus }>()
 interface NavItem {
   path: string
   label: string
+  remark?: string
   icon: unknown
   iconSvg?: string
   hideInSimpleMode?: boolean
@@ -711,6 +721,7 @@ function buildSelfNavItems(withDashboard: boolean): NavItem[] {
     ...customMenuItemsForUser.value.map((item): NavItem => ({
       path: `/custom/${item.id}`,
       label: item.label,
+      remark: item.remark,
       icon: null,
       iconSvg: item.icon_svg,
     })),
@@ -837,14 +848,14 @@ const defaultAdminNavItems = computed((): NavItem[] => {
     if (flagMCP()) filtered.push({ path: '/settings/mcp', label: t('mcp.title'), icon: MCPIcon })
     filtered.push({ path: '/admin/settings', label: t('nav.settings'), icon: CogIcon })
     for (const cm of customMenuItemsForAdmin.value) {
-      filtered.push({ path: `/custom/${cm.id}`, label: cm.label, icon: null, iconSvg: cm.icon_svg })
+      filtered.push({ path: `/custom/${cm.id}`, label: cm.label, remark: cm.remark, icon: null, iconSvg: cm.icon_svg })
     }
     return filtered
   }
 
   visible.push({ path: '/admin/settings', label: t('nav.settings'), icon: CogIcon })
   for (const cm of customMenuItemsForAdmin.value) {
-    visible.push({ path: `/custom/${cm.id}`, label: cm.label, icon: null, iconSvg: cm.icon_svg })
+    visible.push({ path: `/custom/${cm.id}`, label: cm.label, remark: cm.remark, icon: null, iconSvg: cm.icon_svg })
   }
   return visible
 })
@@ -1084,6 +1095,20 @@ onBeforeUnmount(() => {
     opacity 0.12s ease,
     transform 0.12s ease;
   max-width: 12rem;
+}
+
+.sidebar-remark {
+  display: block;
+  overflow: hidden;
+  color: #6b7280;
+  font-size: 0.75rem;
+  line-height: 1.1rem;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.dark .sidebar-remark {
+  color: #9ca3af;
 }
 
 .sidebar-label-flex {

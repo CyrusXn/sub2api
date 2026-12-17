@@ -765,6 +765,8 @@ export default {
         itemLabel: 'Menu Item #{n}',
         name: 'Menu Name',
         namePlaceholder: 'e.g. Help Center',
+        remark: 'Note (optional)',
+        remarkPlaceholder: 'e.g. Contact support for fee-free recharge',
         url: 'Page URL',
         urlPlaceholder: 'https://example.com/page',
         hideOpenButton: 'Hide the “Open in new tab” button',

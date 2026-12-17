@@ -175,6 +175,7 @@ export interface AffiliateTransferResponse {
 export interface CustomMenuItem {
   id: string
   label: string
+  remark?: string
   icon_svg: string
   url: string
   page_slug?: string

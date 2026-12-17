@@ -6864,6 +6864,14 @@
                     </select>
                   </div>
 
+                  <div class="sm:col-span-2">
+                    <label class="mb-1 block text-xs font-medium text-gray-600 dark:text-gray-400">
+                      {{ t("admin.settings.customMenu.remark") }}
+                    </label>
+                    <input v-model="item.remark" type="text" class="input text-sm" maxlength="100"
+                      :placeholder="t('admin.settings.customMenu.remarkPlaceholder')" />
+                  </div>
+
                   <!-- URL (full width) -->
                   <div class="sm:col-span-2">
                     <label
@@ -9838,6 +9846,7 @@ const form = reactive<SettingsForm>({
   custom_menu_items: [] as Array<{
     id: string;
     label: string;
+    remark?: string;
     icon_svg: string;
     url: string;
     visibility: "user" | "admin";

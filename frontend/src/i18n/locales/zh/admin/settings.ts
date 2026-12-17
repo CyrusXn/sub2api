@@ -760,6 +760,8 @@ export default {
         itemLabel: '菜单项 #{n}',
         name: '菜单名称',
         namePlaceholder: '如：帮助中心',
+        remark: '备注（可选）',
+        remarkPlaceholder: '如：联系在线客服或微信，免手续费',
         url: '页面 URL',
         urlPlaceholder: 'https://example.com/page',
         hideOpenButton: '隐藏“新窗口打开”按钮',

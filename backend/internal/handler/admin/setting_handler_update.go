@@ -1284,6 +1284,7 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 	const (
 		maxCustomMenuItems    = 20
 		maxMenuItemLabelLen   = 50
+		maxMenuItemRemarkLen  = 100
 		maxMenuItemURLLen     = 2048
 		maxMenuItemIconSVGLen = 10 * 1024 // 10KB
 		maxMenuItemIDLen      = 32
@@ -1303,6 +1304,10 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 			}
 			if len(item.Label) > maxMenuItemLabelLen {
 				response.BadRequest(c, "Custom menu item label is too long (max 50 characters)")
+				return
+			}
+			if len([]rune(item.Remark)) > maxMenuItemRemarkLen {
+				response.BadRequest(c, "Custom menu item remark is too long (max 100 characters)")
 				return
 			}
 			urlTrimmed := strings.TrimSpace(item.URL)
