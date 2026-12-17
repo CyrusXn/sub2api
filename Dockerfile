@@ -41,7 +41,8 @@ RUN --mount=type=cache,id=sub2api-pnpm-store,target=/root/.local/share/pnpm/stor
 # Copy only that subtree to keep the build dependency minimal.
 COPY frontend/ ./
 COPY docs/legal/ /app/docs/legal/
-RUN pnpm run build
+# vue-tsc 已触及默认 2 GiB 堆上限，在 3 GiB 构建器内为非堆内存及其他进程留出空间。
+RUN NODE_OPTIONS=--max-old-space-size=2304 pnpm run build
 
 # -----------------------------------------------------------------------------
 # Stage 2: Backend Builder
