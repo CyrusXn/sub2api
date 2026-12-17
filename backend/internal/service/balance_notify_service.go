@@ -93,6 +93,7 @@ type balanceNotifyRelayEvent struct {
 	AccountID    int64                        `json:"account_id,omitempty"`
 	AccountName  string                       `json:"account_name,omitempty"`
 	Platform     string                       `json:"platform,omitempty"`
+	NewBalance   *float64                     `json:"new_balance,omitempty"`
 	OldBalance   float64                      `json:"old_balance,omitempty"`
 	Cost         float64                      `json:"cost,omitempty"`
 	DeductionKey string                       `json:"deduction_key,omitempty"`
@@ -344,6 +345,10 @@ func (s *BalanceNotifyService) handleRelayedBalanceLow(event *balanceNotifyRelay
 		return true
 	}
 	newBalance := event.OldBalance - event.Cost
+	// 旧中继事件只有扣款额，新事件直接使用已提交的余额，避免阈值边界舍入误差。
+	if event.NewBalance != nil {
+		newBalance = *event.NewBalance
+	}
 	if !crossedDownward(event.OldBalance, newBalance, effectiveThreshold) {
 		return true
 	}
@@ -452,6 +457,13 @@ func (s *BalanceNotifyService) CheckBalanceAfterDeduction(ctx context.Context, u
 // a later deduction that crosses the threshold again alerts even on the same
 // UTC day, while a replay of the same deduction stays deduplicated.
 func (s *BalanceNotifyService) CheckBalanceAfterDeductionWithKey(ctx context.Context, user *User, oldBalance, cost float64, deductionKey string) {
+	s.checkBalanceTransitionWithKey(ctx, user, oldBalance, oldBalance-cost, deductionKey)
+}
+
+// checkBalanceTransitionWithKey alerts when the balance moved from at-or-above
+// the threshold to below it. Usage billing passes the committed post-deduction
+// balance directly, so no float re-derivation can shift either side.
+func (s *BalanceNotifyService) checkBalanceTransitionWithKey(ctx context.Context, user *User, oldBalance, newBalance float64, deductionKey string) {
 	if s == nil || user == nil {
 		return
 	}
@@ -460,7 +472,8 @@ func (s *BalanceNotifyService) CheckBalanceAfterDeductionWithKey(ctx context.Con
 			Type:         "balance_low",
 			User:         balanceNotifyRelayUserFrom(user),
 			OldBalance:   oldBalance,
-			Cost:         cost,
+			Cost:         oldBalance - newBalance,
+			NewBalance:   &newBalance,
 			DeductionKey: deductionKey,
 		})
 		return
@@ -472,7 +485,6 @@ func (s *BalanceNotifyService) CheckBalanceAfterDeductionWithKey(ctx context.Con
 	if !ok {
 		return
 	}
-	newBalance := oldBalance - cost
 	if !crossedDownward(oldBalance, newBalance, effectiveThreshold) {
 		return
 	}

@@ -172,7 +172,8 @@
   <UsageExportProgress :show="exportProgress.show" :progress="exportProgress.progress" :current="exportProgress.current" :total="exportProgress.total" :estimated-time="exportProgress.estimatedTime" @cancel="cancelExport" />
   <UsageCleanupDialog
     :show="cleanupDialogVisible"
-    :filters="filters"
+    :model-options="modelNameOptions"
+    :filters="cleanupFilters"
     :start-date="startDate"
     :end-date="endDate"
     @close="cleanupDialogVisible = false"
@@ -640,7 +641,22 @@ const handleIpGeoBatchFailed = () => {
   appStore.showError(t('usage.ipGeo.batchFailed'))
 }
 const cancelExport = () => exportAbortController?.abort()
-const openCleanupDialog = () => { cleanupDialogVisible.value = true }
+// 清理 API 只接受单值，不可将列表多选静默扩大成不限制。
+const cleanupFilters = ref<AdminUsageQueryParams>({})
+const openCleanupDialog = () => {
+  const f = filters.value
+  if ([f.user_ids, f.api_key_ids, f.account_ids, f.group_ids, f.models, f.request_types, f.billing_types]
+    .some(values => values?.length > 1)) {
+    appStore.showError(t('admin.usage.cleanup.singleValueOnly'))
+    return
+  }
+  cleanupFilters.value = {
+    user_id: f.user_ids?.[0], api_key_id: f.api_key_ids?.[0], account_id: f.account_ids?.[0],
+    group_id: f.group_ids?.[0], model: f.models?.[0], request_type: f.request_types?.[0],
+    billing_type: f.billing_types?.[0]
+  }
+  cleanupDialogVisible.value = true
+}
 const getRequestTypeLabel = (log: AdminUsageLog): string => {
   const requestType = resolveUsageRequestType(log)
   if (requestType === 'cyber') return t('usage.cyber')

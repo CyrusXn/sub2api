@@ -581,6 +581,7 @@ export default {
         }
       },
       cleanup: {
+        singleValueOnly: '清理仅支持单选，请将每项筛选条件缩减到一个值后再试。',
         button: '清理',
         title: '清理使用记录',
         warning: '清理不可恢复，且会影响历史统计回看。',

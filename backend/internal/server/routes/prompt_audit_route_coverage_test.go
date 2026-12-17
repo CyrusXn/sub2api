@@ -59,6 +59,7 @@ func TestEveryGatewayPOSTRouteIsClassifiedForPromptAuditCoverage(t *testing.T) {
 		"/interactions/:interactionID/cancel": "取消已有任务的控制操作，不包含用户提示词",
 		"/stt":                                "speech transcription is not a text-generation prompt",
 		"/custom-voices":                      "voice profile management has no model prompt",
+		"/files":                              "temporary MP4 staging upload only; prompt inspection occurs on the referencing model request",
 	}
 
 	unclassified := make([]string, 0)

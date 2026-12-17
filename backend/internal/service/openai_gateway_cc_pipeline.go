@@ -303,7 +303,8 @@ type ccStreamScanState struct {
 	FirstTokenMs *int
 	// SawDone 表示上游发出了 [DONE] 哨兵。
 	SawDone bool
-	// Err 为 scanner 读错误（客户端 context 取消不属于此类，会原样带出）。
+	// Err 为 scanner 读错误或读间隔超时 errAnthropicNativeStreamIdle（客户端
+	// context 取消不属于此类，会原样带出）。
 	// 非 nil 时调用方必须跳过 finalize 并返回 usage-incomplete 错误，避免
 	// 把上游截断伪装成正常收尾。
 	Err error
@@ -339,7 +340,8 @@ func (s *OpenAIGatewayService) scanCCStream(
 	}
 
 	scanner := s.newUpstreamSSEScanner(resp.Body)
-	pump := newAnthropicNativeLinePump(scanner, 0, s.cfg)
+	streamInterval := anthropicNativeStreamInterval(s.cfg)
+	pump := newAnthropicNativeLinePump(scanner, streamInterval, s.cfg)
 	defer pump.stop()
 	placeholderTimer, placeholderCh := textStreamPlaceholderTimer(c)
 	if placeholderTimer != nil {
@@ -347,31 +349,33 @@ func (s *OpenAIGatewayService) scanCCStream(
 	}
 	eventName := ""
 	for {
-		var line string
-		select {
-		case <-candidateCanceled:
+		line, readErr := pump.nextOrPlaceholder(candidateCanceled, placeholderCh)
+		switch readErr {
+		case errAnthropicNativeClientGone:
 			st.Err = c.Request.Context().Err()
 			return st
-		case <-placeholderCh:
+		case errAnthropicNativePlaceholderTick:
 			writeTextStreamPlaceholder(c, c.Writer)
 			placeholderCh = nil
 			continue
-		case ev, ok := <-pump.events:
-			var readErr error
-			line, readErr = pump.deliver(ev, ok)
-			if readErr != nil {
-				st.RecoverableError = !errors.Is(readErr, context.Canceled)
-				if readErr != io.EOF {
-					st.Err = readErr
-					if !errors.Is(readErr, context.Canceled) && !errors.Is(readErr, context.DeadlineExceeded) {
-						logger.L().Warn(logPrefix+": stream read error", zap.Error(readErr), zap.String("request_id", requestID))
-					}
-				}
-				if needsOutput() && (readErr != io.EOF || !terminal.hasBillableInputOnly(resp.StatusCode, &st.Usage)) {
-					st.Err = newTextStreamReadFailoverError(readErr)
-				}
-				return st
+		case errAnthropicNativeStreamIdle:
+			_ = resp.Body.Close()
+			if s.rateLimitService != nil && c.Request != nil {
+				s.rateLimitService.HandleStreamTimeout(c.Request.Context(), account, upstreamModel)
 			}
+		}
+		if readErr != nil {
+			st.RecoverableError = !errors.Is(readErr, context.Canceled)
+			if readErr != io.EOF {
+				st.Err = readErr
+				if !errors.Is(readErr, context.Canceled) && !errors.Is(readErr, context.DeadlineExceeded) {
+					logger.L().Warn(logPrefix+": stream read error", zap.Error(readErr), zap.String("request_id", requestID))
+				}
+			}
+			if needsOutput() && (readErr != io.EOF || !terminal.hasBillableInputOnly(resp.StatusCode, &st.Usage)) {
+				st.Err = newTextStreamReadFailoverError(readErr)
+			}
+			return st
 		}
 		if strings.HasPrefix(line, "event:") {
 			eventName = strings.TrimSpace(strings.TrimPrefix(line, "event:"))

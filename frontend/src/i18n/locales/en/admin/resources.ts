@@ -584,6 +584,7 @@ export default {
         }
       },
       cleanup: {
+        singleValueOnly: 'Cleanup supports one value per filter. Narrow your selection and try again.',
         button: 'Cleanup',
         title: 'Cleanup Usage Records',
         warning: 'Cleanup is irreversible and will affect historical stats.',

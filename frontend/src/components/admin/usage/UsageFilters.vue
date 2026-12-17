@@ -20,11 +20,11 @@
             @focus="showUserDropdown = true"
           />
           <button
-            v-if="filters.user_ids?.length"
+            v-if="mode === 'cleanup' ? filters.user_id : filters.user_ids?.length"
             type="button"
             @click="clearUser"
             class="absolute right-2 top-9 text-gray-400"
-            aria-label="清除用户筛选"
+            :aria-label="mode === 'cleanup' ? 'Clear user filter' : '清除用户筛选'"
           >
             ✕
           </button>
@@ -72,7 +72,7 @@
             @focus="onApiKeyFocus"
           />
           <button
-            v-if="filters.api_key_ids?.length"
+            v-if="mode === 'cleanup' ? filters.api_key_id : filters.api_key_ids?.length"
             type="button"
             @click="onClearApiKey"
             class="absolute right-2 top-9 text-gray-400"
@@ -111,7 +111,8 @@
         <!-- Model Filter -->
         <div class="w-full sm:w-auto sm:min-w-[220px]">
           <label class="input-label">{{ t('usage.model') }}</label>
-          <Select v-model="filters.models" :options="modelOptions" multiple clearable searchable @change="emitChange" />
+          <Select v-if="mode === 'cleanup'" v-model="filters.model" :options="cleanupModels" :searchable="true" clearable @change="emitChange" />
+          <Select v-else v-model="filters.models" :options="modelOptions" multiple clearable :searchable="true" @change="emitChange" />
         </div>
 
         <!-- Account Filter -->
@@ -130,7 +131,7 @@
             @focus="showAccountDropdown = true"
           />
           <button
-            v-if="filters.account_ids?.length"
+            v-if="mode === 'cleanup' ? filters.account_id : filters.account_ids?.length"
             type="button"
             @click="clearAccount"
             class="absolute right-2 top-9 text-gray-400"
@@ -169,11 +170,12 @@
         <!-- Request Type Filter (usage only) -->
         <div v-if="mode !== 'errors'" class="w-full sm:w-auto sm:min-w-[180px]">
           <label class="input-label">{{ t('usage.type') }}</label>
-          <Select v-model="filters.request_types" :options="requestTypeOptions" multiple clearable @change="emitChange" />
+          <Select v-if="mode === 'cleanup'" v-model="filters.request_type" :options="requestTypeOptions" :searchable="true" clearable @change="filters.stream = undefined" />
+          <Select v-else v-model="filters.request_types" :options="requestTypeOptions" multiple clearable :searchable="true" @change="emitChange" />
         </div>
 
         <!-- Native compaction is independent of the transport request type. -->
-        <div v-if="mode !== 'errors'" class="w-full sm:w-auto sm:min-w-[180px]">
+        <div v-if="mode === 'usage' || mode === 'ranking'" class="w-full sm:w-auto sm:min-w-[180px]">
           <label class="input-label">{{ t('usage.compactionFilter') }}</label>
           <Select v-model="filters.native_compaction_v2" :options="compactionOptions" @change="emitChange" />
         </div>
@@ -181,7 +183,8 @@
         <!-- Billing Type Filter (usage only) -->
         <div v-if="mode !== 'errors'" class="w-full sm:w-auto sm:min-w-[200px]">
           <label class="input-label">{{ t('admin.usage.billingType') }}</label>
-          <Select v-model="filters.billing_types" :options="billingTypeOptions" multiple clearable @change="emitChange" />
+          <Select v-if="mode === 'cleanup'" v-model="filters.billing_type" :options="billingTypeOptions" :searchable="true" clearable @change="emitChange" />
+          <Select v-else v-model="filters.billing_types" :options="billingTypeOptions" multiple clearable :searchable="true" @change="emitChange" />
         </div>
 
         <!-- Billing Mode Filter (usage only；用户排行的 user-breakdown 接口不支持该维度) -->
@@ -216,7 +219,8 @@
         <!-- Group Filter -->
         <div class="w-full sm:w-auto sm:min-w-[200px]">
           <label class="input-label">{{ t('admin.usage.group') }}</label>
-          <Select v-model="filters.group_ids" :options="groupOptions" multiple clearable searchable @change="emitChange" />
+          <Select v-if="mode === 'cleanup'" v-model="filters.group_id" :options="groupOptions" :searchable="true" clearable @change="emitChange" />
+          <Select v-else v-model="filters.group_ids" :options="groupOptions" multiple clearable :searchable="true" @change="emitChange" />
         </div>
 
         <!-- 上游站点按站点绑定的账号集合过滤用量。 -->
@@ -276,8 +280,9 @@ interface Props {
   /**
    * errors 模式:隐藏用量专属字段/按钮,显示错误类型+状态码(错误请求 tab 用)
    * ranking 模式:同 usage 但隐藏计费模式筛选与清理/导出按钮(用户排行 tab 用)
+   * cleanup 模式:只显示清理接口支持的筛选项(清理弹窗用)
    */
-  mode?: 'usage' | 'errors' | 'ranking'
+  mode?: 'usage' | 'errors' | 'ranking' | 'cleanup'
   /** 嵌入统一卡片内使用：去掉自身卡片外观 */
   flat?: boolean
 }
@@ -356,6 +361,10 @@ let accountSearchTimeout: ReturnType<typeof setTimeout> | null = null
 const modelOptions = computed<SelectOption[]>(() =>
   (props.modelOptions ?? []).map((m) => ({ value: m, label: m }))
 )
+const cleanupModels = computed<SelectOption[]>(() => [
+  { value: null, label: t('admin.usage.allModels') },
+  ...modelOptions.value
+])
 const groupOptions = ref<SelectOption[]>([])
 const upstreamSites = ref<Array<{ host: string; account_ids: number[] }>>([])
 const upstreamSiteOptions = computed<SelectOption[]>(() =>
@@ -455,7 +464,7 @@ const debounceApiKeySearch = () => {
   apiKeySearchTimeout = setTimeout(async () => {
     try {
       apiKeyResults.value = await adminAPI.usage.searchApiKeys(
-        filters.value.user_ids?.length === 1 ? filters.value.user_ids[0] : undefined,
+        props.mode === 'cleanup' ? filters.value.user_id : filters.value.user_ids?.length === 1 ? filters.value.user_ids[0] : undefined,
         apiKeyKeyword.value || ''
       )
     } catch {
@@ -468,6 +477,12 @@ const selectUser = async (u: SimpleUser) => {
   clearPendingUserSearch()
   userKeyword.value = ''
   showUserDropdown.value = false
+  if (props.mode === 'cleanup') {
+    filters.value.user_id = u.id
+    clearApiKey()
+    emitChange()
+    return
+  }
   const userIds = Array.isArray(filters.value.user_ids) ? filters.value.user_ids : []
   if (!userIds.includes(u.id)) {
     filters.value.user_ids = [...userIds, u.id]
@@ -492,7 +507,12 @@ const clearUser = () => {
   userKeyword.value = ''
   userResults.value = []
   showUserDropdown.value = false
-  filters.value.user_ids = []
+  if (props.mode === 'cleanup') {
+    filters.value.user_id = undefined
+    clearApiKey()
+  } else {
+    filters.value.user_ids = []
+  }
   selectedUsers.value = []
   emitChange()
 }
@@ -506,6 +526,11 @@ const removeUser = (id: number) => {
 const selectApiKey = (k: SimpleApiKey) => {
   apiKeyKeyword.value = ''
   showApiKeyDropdown.value = false
+  if (props.mode === 'cleanup') {
+    filters.value.api_key_id = k.id
+    emitChange()
+    return
+  }
   const apiKeyIds = Array.isArray(filters.value.api_key_ids) ? filters.value.api_key_ids : []
   if (!apiKeyIds.includes(k.id)) {
     filters.value.api_key_ids = [...apiKeyIds, k.id]
@@ -518,7 +543,11 @@ const clearApiKey = () => {
   apiKeyKeyword.value = ''
   apiKeyResults.value = []
   showApiKeyDropdown.value = false
-  filters.value.api_key_ids = []
+  if (props.mode === 'cleanup') {
+    filters.value.api_key_id = undefined
+  } else {
+    filters.value.api_key_ids = []
+  }
   selectedApiKeys.value = []
 }
 
@@ -552,6 +581,11 @@ const debounceAccountSearch = () => {
 const selectAccount = (a: SimpleAccount) => {
   accountKeyword.value = ''
   showAccountDropdown.value = false
+  if (props.mode === 'cleanup') {
+    filters.value.account_id = a.id
+    emitChange()
+    return
+  }
   const accountIds = Array.isArray(filters.value.account_ids) ? filters.value.account_ids : []
   if (!accountIds.includes(a.id)) {
     filters.value.account_ids = [...accountIds, a.id]
@@ -564,7 +598,11 @@ const clearAccount = () => {
   accountKeyword.value = ''
   accountResults.value = []
   showAccountDropdown.value = false
-  filters.value.account_ids = []
+  if (props.mode === 'cleanup') {
+    filters.value.account_id = undefined
+  } else {
+    filters.value.account_ids = []
+  }
   selectedAccounts.value = []
   emitChange()
 }
