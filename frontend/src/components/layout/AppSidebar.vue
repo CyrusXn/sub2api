@@ -1099,12 +1099,11 @@ onBeforeUnmount(() => {
 
 .sidebar-remark {
   display: block;
-  overflow: hidden;
   color: #6b7280;
   font-size: 0.75rem;
   line-height: 1.1rem;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 
 .dark .sidebar-remark {

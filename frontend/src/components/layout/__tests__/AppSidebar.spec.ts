@@ -111,4 +111,12 @@ describe('自定义菜单备注', () => {
     expect(componentSource.match(/v-if="item\.remark && !sidebarCollapsed"/g)).toHaveLength(3)
     expect(componentSource).toContain('{{ item.remark }}')
   })
+
+  it('备注按可用宽度换行，连续长字符也能断行，菜单名称仍单行截断', () => {
+    const remark = componentSource.match(/^\.sidebar-remark\s*\{([^}]*)\}/m)?.[1]
+    expect(remark).toContain('white-space: normal')
+    expect(remark).toContain('overflow-wrap: anywhere')
+    expect(remark).not.toContain('text-overflow: ellipsis')
+    expect(componentSource).toContain('class="block truncate">{{ item.label }}')
+  })
 })
