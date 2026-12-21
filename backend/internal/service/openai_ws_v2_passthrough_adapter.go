@@ -363,6 +363,8 @@ func (l *openAIWSPassthroughTurnLifecycle) finishTerminalWrite(succeeded bool, o
 }
 
 type openAIWSPassthroughFirstOutputFrameConn struct {
+	beforeCreate      func([]byte)
+	writeFailed       func()
 	inner             openaiwsv2.FrameConn
 	resolveDeadline   func(payload []byte) openAIWSPassthroughFirstOutputDeadline
 	activeReadTimeout time.Duration
@@ -466,11 +468,18 @@ func (c *openAIWSPassthroughFirstOutputFrameConn) WriteFrame(ctx context.Context
 		return errOpenAIWSConnClosed
 	}
 	generation := uint64(0)
-	if msgType == coderws.MessageText && strings.TrimSpace(gjson.GetBytes(payload, "type").String()) == "response.create" {
+	create := (msgType == coderws.MessageText || msgType == coderws.MessageBinary) && strings.TrimSpace(gjson.GetBytes(payload, "type").String()) == "response.create"
+	if create && c.beforeCreate != nil {
+		c.beforeCreate(payload)
+	}
+	if msgType == coderws.MessageText && create {
 		generation = c.armDeadline(payload)
 	}
 	if err := c.inner.WriteFrame(ctx, msgType, payload); err != nil {
 		c.disarmDeadline(generation)
+		if create && c.writeFailed != nil {
+			c.writeFailed()
+		}
 		return err
 	}
 	return nil
@@ -948,6 +957,12 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 		return errors.New("openai ws passthrough upstream connection does not support frame relay")
 	}
 	relayUpstreamFrameConn := &openAIWSPassthroughFirstOutputFrameConn{
+		beforeCreate: func(body []byte) {
+			if d := openAIDiagnosticState(c); d != nil {
+				d.attempt(account, body, "ws", true, len(body), headers)
+			}
+		},
+		writeFailed:       func() { SetOpenAIDiagnosticDecision(c, "ws_write_failed", 0) },
 		inner:             upstreamFrameConn,
 		activeReadTimeout: s.openAIWSPassthroughIdleTimeout(),
 		deadlineChanged:   make(chan struct{}, 1),
@@ -1300,6 +1315,7 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 			},
 			AfterClientWrite: func(msgType coderws.MessageType, payload []byte, writeErr error) {
 				if msgType == coderws.MessageText && writeErr == nil {
+					observeOpenAIDiagnosticWrite(c, payload)
 					eventType, _, _ := parseOpenAIWSEventEnvelope(payload)
 					markOpenAIWSClientVisibleFailure(c, eventType, payload)
 				}
@@ -1327,6 +1343,7 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 					return nil
 				}
 				eventType, _, _ := parseOpenAIWSEventEnvelope(payload)
+				observeOpenAIDiagnosticFrame(c, eventType, payload)
 				if eventType == "response.created" {
 					failureAccountSideEffectsApplied = false
 				}

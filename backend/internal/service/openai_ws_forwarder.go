@@ -243,7 +243,9 @@ func (e *OpenAIWSClientCloseError) Reason() string {
 
 // OpenAIWSIngressHooks 定义入站 WS 每个 turn 的生命周期回调。
 type OpenAIWSIngressHooks struct {
-	BridgeHistory *ResponsesWSBridgeHistory
+	// 换号后的首次握手不能继承旧账号的私有回合状态，后续使用新连接自己的状态。
+	AccountSwitched bool
+	BridgeHistory   *ResponsesWSBridgeHistory
 	// ClientLifecycleContext is the request context before an ingress lease
 	// adds its independent cancellation signal. Downstream writes bind to it
 	// so shutdown and disconnect cancellation remain direct during lease loss.

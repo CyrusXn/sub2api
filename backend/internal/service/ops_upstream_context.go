@@ -255,6 +255,8 @@ type OpsStreamError struct {
 	CountTowardsSLA bool
 	// Turn identifies a WebSocket turn. HTTP/SSE requests leave it at zero.
 	Turn int
+	// 长连接结束后才会异步入队，须在当前轮结束前冻结已脱敏摘要。
+	FailoverDiagnostics string `json:"-"`
 	// SkipMonitoring snapshots the rule decision for this visible failure.
 	SkipMonitoring  bool
 	AccountID       int64
@@ -342,6 +344,9 @@ func markOpsStreamError(c *gin.Context, streamErr OpsStreamError) {
 		}
 		if len(errorsForRequest) > 0 && errorsForRequest[len(errorsForRequest)-1].Turn == streamErr.Turn {
 			return
+		}
+		if !streamErr.SkipMonitoring {
+			streamErr.FailoverDiagnostics = OpenAIErrorDiagnostics(c, streamErr.IntendedStatus, streamErr.Turn)
 		}
 		errorsForRequest = append(errorsForRequest, streamErr)
 		if len(errorsForRequest) > maxOpsStreamErrorsPerRequest {

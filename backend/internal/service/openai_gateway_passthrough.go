@@ -390,6 +390,7 @@ func (s *OpenAIGatewayService) forwardOpenAIPassthrough(
 			return nil, buildErr
 		}
 
+		recordOpenAIHTTPRequest(c, account, upstreamReq, body, "http", true)
 		upstreamStart := time.Now()
 		if reqStream && textStreamRequestEligible(openAIResponsesEndpoint, reqModel, body) {
 			ensureTextStreamTiming(c, startTime)
@@ -397,6 +398,7 @@ func (s *OpenAIGatewayService) forwardOpenAIPassthrough(
 		stopHeaderKeepalive := startOpenAIResponsesHeaderKeepalive(c, reqStream, account)
 		resp, err = s.doOpenAIUpstream(upstreamReq, proxyURL, account)
 		stopHeaderKeepalive()
+		recordOpenAIHTTPResult(c, resp, err)
 		SetOpsLatencyMs(c, OpsUpstreamLatencyMsKey, time.Since(upstreamStart).Milliseconds())
 		if err != nil {
 			// Transport-level failure (proxy/DNS/TCP/TLS — no HTTP response). Convert to
@@ -407,8 +409,13 @@ func (s *OpenAIGatewayService) forwardOpenAIPassthrough(
 			// Peek only to identify an invalid task. Restore the body so the existing
 			// passthrough error handling sees the same response after recovery fails.
 			probeBody := s.readUpstreamErrorBody(resp)
+			recordOpenAIDiagnosticError(c, probeBody)
 			_ = resp.Body.Close()
 			resp.Body = io.NopCloser(bytes.NewReader(probeBody))
+			if next, retry := recoverOpenAIHTTPContinuation(c, account, resp.StatusCode, body, probeBody, rejectedFieldRetryState); retry {
+				body = next
+				continue
+			}
 			if !invalidEncryptedContentRecoveryTried && resp.StatusCode == http.StatusBadRequest &&
 				isOpenAIInvalidEncryptedContentError(extractUpstreamErrorCode(probeBody), extractUpstreamErrorMessage(probeBody)) {
 				var decoded map[string]any
@@ -425,6 +432,7 @@ func (s *OpenAIGatewayService) forwardOpenAIPassthrough(
 					s.markOpenAIWSInvalidEncryptedContentLineage(lineageGroupID, lineageSessionHash, collectOpenAIEncryptedContentDigestsRaw(lineageEntryBody))
 					body = retryBody
 					invalidEncryptedContentRecoveryTried = true
+					SetOpenAIDiagnosticDecision(c, "invalid_encrypted_content", resp.StatusCode)
 					rejectedFieldRetryState.remember(body)
 					continue
 				}
@@ -432,6 +440,7 @@ func (s *OpenAIGatewayService) forwardOpenAIPassthrough(
 			if retryBody, reason, changed, retryErr := normalizeOpenAIResponsesRejectedFieldRetryBody(resp.StatusCode, body, probeBody); retryErr != nil {
 				return nil, fmt.Errorf("normalize passthrough rejected Responses field retry body: %w", retryErr)
 			} else if changed && rejectedFieldRetryState.Allow(retryBody) {
+				SetOpenAIDiagnosticDecision(c, "rejected_field", resp.StatusCode)
 				body = retryBody
 				logger.LegacyPrintf("service.openai_gateway", "[OpenAI] Retrying passthrough request after %s (account: %s)", reason, account.Name)
 				continue
@@ -453,6 +462,7 @@ func (s *OpenAIGatewayService) forwardOpenAIPassthrough(
 				body = retryBody
 				upstreamPassthroughModel = fallbackModel
 				compactModelFallbackRetried = true
+				SetOpenAIDiagnosticDecision(c, "compact_fallback", 0)
 				SetOpsUpstreamModel(c, fallbackModel)
 				logger.LegacyPrintf(
 					"service.openai_gateway",
@@ -490,6 +500,7 @@ func (s *OpenAIGatewayService) forwardOpenAIPassthrough(
 			result, handleErr := s.handleStreamingResponsePassthrough(ctx, resp, c, account, startTime, reqModel, actualModel, gjson.GetBytes(body, "reasoning.effort").String())
 			if handleErr != nil {
 				if retryBody, retry, recoveryErr := s.recoverOpenAIEncryptedContentStreamError(c, account, handleErr, body, lineageEntryBody, &invalidEncryptedContentRecoveryTried); retry {
+					SetOpenAIDiagnosticDecision(c, "invalid_encrypted_content", 0)
 					_ = resp.Body.Close()
 					body = retryBody
 					rejectedFieldRetryState.remember(body)
@@ -503,6 +514,7 @@ func (s *OpenAIGatewayService) forwardOpenAIPassthrough(
 					body = retryBody
 					upstreamPassthroughModel = fallbackModel
 					compactModelFallbackRetried = true
+					SetOpenAIDiagnosticDecision(c, "compact_fallback", 0)
 					continue
 				}
 				if signal, ok := asOpenAICompactFallbackSignal(handleErr); ok {
@@ -525,6 +537,7 @@ func (s *OpenAIGatewayService) forwardOpenAIPassthrough(
 			result, handleErr := s.handleNonStreamingResponsePassthrough(ctx, resp, c, account, reqModel, actualModel)
 			if handleErr != nil {
 				if retryBody, retry, recoveryErr := s.recoverOpenAIEncryptedContentStreamError(c, account, handleErr, body, lineageEntryBody, &invalidEncryptedContentRecoveryTried); retry {
+					SetOpenAIDiagnosticDecision(c, "invalid_encrypted_content", 0)
 					_ = resp.Body.Close()
 					body = retryBody
 					rejectedFieldRetryState.remember(body)
@@ -538,6 +551,7 @@ func (s *OpenAIGatewayService) forwardOpenAIPassthrough(
 					body = retryBody
 					upstreamPassthroughModel = fallbackModel
 					compactModelFallbackRetried = true
+					SetOpenAIDiagnosticDecision(c, "compact_fallback", 0)
 					continue
 				}
 				if signal, ok := asOpenAICompactFallbackSignal(handleErr); ok {
@@ -2590,6 +2604,7 @@ func (s *OpenAIGatewayService) handleStreamingResponsePassthrough(
 	defer stopDeadline()
 	// flushPending 表示已写入但未到 SSE 空行边界的脏状态；defer 兜底函数退出前的残留，断连后不再 Flush。
 	flushPending := false
+	diagnosticVisiblePending := false
 	pendingSSEEventType := ""
 	pendingSSEEventLine := ""
 	flushPendingOutput := func() {
@@ -2598,6 +2613,10 @@ func (s *OpenAIGatewayService) handleStreamingResponsePassthrough(
 		}
 		flusher.Flush()
 		flushPending = false
+		if diagnosticVisiblePending {
+			markOpenAIDiagnosticWritten(c)
+			diagnosticVisiblePending = false
+		}
 		if semanticOutputSeen {
 			markTextStreamRealOutput(c)
 		}
@@ -2732,6 +2751,7 @@ func (s *OpenAIGatewayService) handleStreamingResponsePassthrough(
 				}
 			}
 			eventType := effectiveOpenAISSEEventType(dataBytes, rawEventType)
+			observeOpenAIDiagnosticFrame(c, eventType, dataBytes)
 			if openAIStreamDataIsPlaceholder(trimmedData, eventType) {
 				placeholderSeen = true
 			}
@@ -2899,6 +2919,9 @@ func (s *OpenAIGatewayService) handleStreamingResponsePassthrough(
 				line = "data: " + string(sanitizedData)
 			}
 			lineStartsClientOutput = forceFlushFailedEvent || openAIStreamDataStartsClientOutput(trimmedData, eventType)
+			if !suppressCurrentEvent && !failureDelivered && !clientDisconnected && !diagnosticVisiblePending && openAIDiagnosticState(c) != nil && openAIStreamDataStartsVisibleOutput(trimmedData, eventType) {
+				diagnosticVisiblePending = true
+			}
 			if lineStartsClientOutput && trimmedData != "[DONE]" && !openAIStreamEventTypeIsTerminal(eventType) {
 				semanticOutputSeen = true
 			}
@@ -3121,9 +3144,13 @@ func (s *OpenAIGatewayService) handleNonStreamingResponsePassthrough(
 		observer = beginUpstreamResponseModelObservation(c)
 	}
 	if bodyHasSSEFraming(body) {
-		observeOpenAISSEBody(observer, string(body))
+		forEachOpenAISSEFrame(string(body), func(event string, payload []byte) {
+			observer.ObserveOpenAI(payload, event)
+			observeOpenAIDiagnosticFrame(c, event, payload)
+		})
 	} else {
 		observer.ObserveOpenAI(body, strings.TrimSpace(gjson.GetBytes(body, "type").String()))
+		observeOpenAIDiagnosticJSON(c, body, false)
 	}
 
 	// Detect SSE responses from upstream and convert to JSON.
@@ -3191,6 +3218,9 @@ func (s *OpenAIGatewayService) handleNonStreamingResponsePassthrough(
 	}
 	if !writeOpenAICompactSSEBridge(c, resp.StatusCode, body) {
 		c.Data(resp.StatusCode, contentType, body)
+		if !c.IsAborted() {
+			observeOpenAIDiagnosticJSON(c, body, true)
+		}
 	}
 	return &openaiNonStreamingResultPassthrough{
 		OpenAIUsage:      usage,
@@ -3287,6 +3317,9 @@ func (s *OpenAIGatewayService) handlePassthroughSSEToJSON(resp *http.Response, c
 		// 不会覆盖已存在的 Content-Type，这里需显式设置为聚合后的类型。
 		c.Writer.Header().Set("Content-Type", contentType)
 		c.Data(resp.StatusCode, contentType, body)
+		if !c.IsAborted() {
+			observeOpenAIDiagnosticJSON(c, body, true)
+		}
 	}
 
 	return &openaiNonStreamingResultPassthrough{

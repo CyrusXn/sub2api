@@ -42,7 +42,18 @@ func (h *OpsHandler) GetErrorLogByID(c *gin.Context) {
 		return
 	}
 
-	response.Success(c, detail)
+	c.Header("Cache-Control", "private, no-store")
+	// 请求上下文只向交互登录的管理员开放；具有错误查询权限的机器密钥也不返回。
+	role, ok := middleware.GetUserRoleFromContext(c)
+	if detail == nil || detail.FailoverDiagnostics == "" || !ok || role != service.RoleAdmin || c.GetString("auth_method") != service.AuditAuthMethodJWT {
+		response.Success(c, detail)
+		return
+	}
+	// 该摘要只在管理员打开单条详情时显式放行，不复用对客的错误正文。
+	response.Success(c, struct {
+		*service.OpsErrorLogDetail
+		Diagnostics string `json:"failover_diagnostics"`
+	}{detail, detail.FailoverDiagnostics})
 }
 
 const (

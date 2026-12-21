@@ -1013,6 +1013,9 @@ export interface OpsErrorLog {
 export interface OpsErrorDetail extends OpsErrorLog {
   error_body: string
 
+  // 管理端排查专用的请求与切号诊断 JSON，不用于用户详情或客户端响应
+  failover_diagnostics?: string
+
   // Upstream context (optional; enriched by gateway services)
   upstream_status_code?: number | null
   upstream_error_message?: string

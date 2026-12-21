@@ -92,6 +92,12 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 	if account == nil {
 		return errors.New("account is nil")
 	}
+	// 透传握手和 HTTP 桥都可能直接读取该值；桥还会写回上一轮的状态。
+	switched := hooks != nil && hooks.AccountSwitched
+	if switched && c.Request != nil {
+		noteOpenAITurnStateIsolation(c)
+		c.Request.Header.Del(openAIWSTurnStateHeader)
+	}
 	// A handler may reuse the same gin context across account failover attempts.
 	// Never let an OAuth attempt's response aliases leak into the next account.
 	setCodexToolNameReverse(c, nil)
@@ -623,7 +629,8 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 			// inherit another connection's native WS turn state or socket binding.
 			return
 		}
-		if turnState == "" && stateStore != nil && sessionHash != "" {
+		// 缓存仅按会话分区，切号后不能把刚剥离的旧状态再补回来。
+		if !switched && turnState == "" && stateStore != nil && sessionHash != "" {
 			if savedTurnState, ok := stateStore.GetSessionTurnState(groupID, sessionHash); ok {
 				turnState = savedTurnState
 			}
@@ -1188,7 +1195,9 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 				upstreamPayload = listPayload
 			}
 		}
+		recordOpenAIAttempt(c, account, upstreamPayload, "ws", false)
 		if err := lease.WriteJSONWithContextTimeout(ctx, json.RawMessage(upstreamPayload), s.openAIWSWriteTimeout()); err != nil {
+			SetOpenAIDiagnosticDecision(c, "ws_write_failed", 0)
 			return nil, wrapOpenAIWSIngressTurnError(
 				"write_upstream",
 				fmt.Errorf("write upstream websocket request: %w", err),
@@ -1243,6 +1252,7 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 			}
 
 			eventType, eventResponseID, _ := parseOpenAIWSEventEnvelope(upstreamMessage)
+			observeOpenAIDiagnosticFrame(c, eventType, upstreamMessage)
 			responseModelObserver.ObserveOpenAI(upstreamMessage, eventType)
 			if responseID == "" && eventResponseID != "" {
 				responseID = eventResponseID
@@ -1438,6 +1448,7 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 					}
 				} else {
 					wroteDownstream = true
+					observeOpenAIDiagnosticWrite(c, clientMessage)
 					markOpenAIWSClientVisibleFailure(c, eventType, upstreamMessage)
 				}
 			}

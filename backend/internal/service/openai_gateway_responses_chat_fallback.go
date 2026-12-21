@@ -166,6 +166,7 @@ func (s *OpenAIGatewayService) forwardResponsesViaRawChatCompletions(
 
 	if resp.StatusCode >= 400 {
 		respBody, upstreamMsg := s.readOpenAIUpstreamError(resp)
+		recordOpenAIDiagnosticError(c, respBody)
 		if foErr := s.failoverOpenAIUpstreamHTTPError(ctx, c, account, resp, respBody, upstreamMsg, upstreamModel); foErr != nil {
 			return nil, foErr
 		}
@@ -301,7 +302,7 @@ func (s *OpenAIGatewayService) streamChatCompletionsAsResponses(
 		interrupted := state.FinishReason == "" && (scan.RecoverableError || (scan.SawDone && scan.Err == nil))
 		if refused && (r.Active() || interrupted) {
 			// 拒绝是本请求的终止条件，不是账号异常；换号不得绕过上游的明确拒绝。
-			r.start() // 如已交付部分正文，只沿用原 ID 和序号写唯一失败终态。
+			r.stopOnRefusal()
 			return nil, &UpstreamFailoverError{StatusCode: http.StatusBadGateway, Stage: GatewayFailureStageRequestCompatibility, NextAccountAction: NextAccountStop}
 		}
 		if r.Active() && unsupportedOutput {

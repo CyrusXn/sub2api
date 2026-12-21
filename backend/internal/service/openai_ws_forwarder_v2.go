@@ -341,11 +341,23 @@ func (s *OpenAIGatewayService) forwardOpenAIWSV2(
 		account,
 		stateStore,
 		groupID,
+		c,
 	); err != nil {
 		return nil, err
 	}
 
+	if d := openAIDiagnosticState(c); d != nil {
+		// 仅 HTTP 转 WS 的发送边界是 map；超大上下文不为诊断再做一次整包编码。
+		var raw []byte
+		if d.request.Bytes <= diagnosticScanLimit {
+			raw, _ = json.Marshal(payload)
+			payloadBytes = len(raw)
+		}
+		// 连接池可能复用已有握手，不能把待拨号配置误报为实际发送的认证信息。
+		d.attempt(account, raw, "ws", false, len(raw), nil)
+	}
 	if err := lease.WriteJSONWithContextTimeout(ctx, payload, s.openAIWSWriteTimeout()); err != nil {
+		SetOpenAIDiagnosticDecision(c, "ws_write_failed", 0)
 		lease.MarkBroken()
 		logOpenAIWSModeInfo(
 			"write_request_fail account_id=%d conn_id=%s cause=%s payload_bytes=%d",
@@ -480,6 +492,7 @@ func (s *OpenAIGatewayService) forwardOpenAIWSV2(
 		frame = append(frame, '\n', '\n')
 		_, wErr := c.Writer.Write(frame)
 		if wErr == nil {
+			observeOpenAIDiagnosticWrite(c, message)
 			wroteDownstream = true
 			pendingFlushEvents++
 			flushStreamWriter(forceFlush)
@@ -608,6 +621,7 @@ readLoop:
 		}
 
 		eventType, eventResponseID, responseField := parseOpenAIWSEventEnvelope(message)
+		observeOpenAIDiagnosticFrame(c, eventType, message)
 		if eventType == "" {
 			continue
 		}
@@ -844,6 +858,9 @@ readLoop:
 		}
 
 		c.Data(http.StatusOK, "application/json", stripOpenAISafetyReviewDetailsFromFailedResponseForClient(finalResponse))
+		if !c.IsAborted() {
+			observeOpenAIDiagnosticJSON(c, finalResponse, true)
+		}
 	} else {
 		flushStreamWriter(true)
 	}

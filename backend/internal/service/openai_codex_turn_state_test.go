@@ -178,6 +178,26 @@ func TestGuardOpenAICodexTurnStateEcho(t *testing.T) {
 		svc.guardOpenAICodexTurnStateEcho(c, &Account{ID: 42}, h)
 		require.Equal(t, "blob-A", h.Get("x-codex-turn-state"))
 	})
+	t.Run("only_strip_unknown_state_on_switch", func(t *testing.T) {
+		svc := &OpenAIGatewayService{}
+		c, _ := newTurnStateTestContext(t, 7, "switch")
+		for _, id := range []int64{42, 42, 43} {
+			BeginOpenAIHTTPAccountAttempt(c, id)
+			h := newOutbound("state")
+			svc.guardOpenAICodexTurnStateEcho(c, &Account{ID: id}, h)
+			require.Equal(t, id == 42, h.Get(openAICodexTurnStateHeader) != "")
+		}
+		for _, expired := range []bool{false, true} {
+			origin := openAICodexTurnStateOrigin{accountID: 43}
+			if expired {
+				origin.expiresAt = time.Now().Add(-time.Minute)
+			}
+			svc.openaiCodexTurnStateOrigins.Store(openAICodexTurnStateSeed(c), origin)
+			h := newOutbound("state")
+			svc.guardOpenAICodexTurnStateEcho(c, &Account{ID: 43}, h)
+			require.Equal(t, !expired, h.Get(openAICodexTurnStateHeader) != "")
+		}
+	})
 
 	t.Run("foreign_account_strips_echo", func(t *testing.T) {
 		svc := &OpenAIGatewayService{}

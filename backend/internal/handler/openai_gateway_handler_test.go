@@ -3121,8 +3121,10 @@ func runOpenAIResponsesWebSocketUsageLimitCase(t *testing.T, mode string, follow
 	secondHitCh := make(chan []byte, 1)
 	var firstConnections atomic.Int32
 	var secondConnections atomic.Int32
+	var firstState, secondState atomic.Bool
 
 	firstUpstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		firstState.Store(r.Header.Get("X-Codex-Turn-State") != "")
 		if firstConnections.Add(1) > 1 && handshakeLimit {
 			w.WriteHeader(http.StatusTooManyRequests)
 			return
@@ -3166,6 +3168,7 @@ func runOpenAIResponsesWebSocketUsageLimitCase(t *testing.T, mode string, follow
 	defer firstUpstream.Close()
 
 	secondUpstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		secondState.Store(r.Header.Get("X-Codex-Turn-State") != "")
 		secondConnections.Add(1)
 		conn, err := coderws.Accept(w, r, &coderws.AcceptOptions{CompressionMode: coderws.CompressionContextTakeover})
 		if err != nil {
@@ -3279,6 +3282,7 @@ func runOpenAIResponsesWebSocketUsageLimitCase(t *testing.T, mode string, follow
 		},
 	}
 	h := &OpenAIGatewayHandler{
+		opsService:          service.NewOpsService(nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil),
 		gatewayService:      gatewaySvc,
 		billingCacheService: billingCacheSvc,
 		apiKeyService:       &service.APIKeyService{},
@@ -3299,8 +3303,10 @@ func runOpenAIResponsesWebSocketUsageLimitCase(t *testing.T, mode string, follow
 		c.Next()
 	})
 	handlerDone := make(chan struct{})
+	var diagnostics string
 	router.GET("/openai/v1/responses", func(c *gin.Context) {
 		h.ResponsesWebSocket(c)
+		diagnostics = service.OpenAIErrorDiagnostics(c, 429, 1)
 		close(handlerDone)
 	})
 	handlerServer := httptest.NewServer(router)
@@ -3310,7 +3316,7 @@ func runOpenAIResponsesWebSocketUsageLimitCase(t *testing.T, mode string, follow
 	clientConn, _, err := coderws.Dial(
 		dialCtx,
 		"ws"+strings.TrimPrefix(handlerServer.URL, "http")+"/openai/v1/responses",
-		&coderws.DialOptions{CompressionMode: coderws.CompressionContextTakeover},
+		&coderws.DialOptions{CompressionMode: coderws.CompressionContextTakeover, HTTPHeader: http.Header{"X-Codex-Turn-State": {"opaque-test-state"}}},
 	)
 	cancelDial()
 	require.NoError(t, err)
@@ -3362,6 +3368,10 @@ func runOpenAIResponsesWebSocketUsageLimitCase(t *testing.T, mode string, follow
 		require.Zero(t, secondConnections.Load(), "the replacement account must not receive the original connection message")
 		require.Empty(t, secondHitCh)
 	} else {
+		require.True(t, firstState.Load())
+		require.False(t, secondState.Load(), "新账号不能收到上个账号的回合状态")
+		require.Equal(t, "switch_account", gjson.Get(diagnostics, "attempts.1.action").String())
+		require.NotContains(t, diagnostics, "opaque-test-state")
 		select {
 		case <-secondHitCh:
 		case <-time.After(3 * time.Second):

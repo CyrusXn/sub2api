@@ -124,6 +124,8 @@ type OpsInsertErrorLogInput struct {
 	// UpstreamErrorsJSON is the sanitized JSON string stored into ops_error_logs.upstream_errors.
 	// It is set by OpsService.RecordError before persisting.
 	UpstreamErrorsJSON *string
+	// 仅供管理端单条详情；与可对客返回的 ErrorBody 分离。
+	FailoverDiagnostics string `json:"-"`
 
 	AuthLatencyMs      *int64
 	RoutingLatencyMs   *int64

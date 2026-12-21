@@ -28,6 +28,7 @@ func (s *OpenAIGatewayService) performOpenAIWSGeneratePrewarm(
 	account *Account,
 	stateStore OpenAIWSStateStore,
 	groupID int64,
+	diagnosticContext ...*gin.Context,
 ) error {
 	if s == nil {
 		return nil
@@ -75,8 +76,14 @@ func (s *OpenAIGatewayService) performOpenAIWSGeneratePrewarm(
 	}
 	prewarmPayload["generate"] = false
 	prewarmPayloadJSON := payloadAsJSONBytes(prewarmPayload)
+	var c *gin.Context
+	if len(diagnosticContext) > 0 {
+		c = diagnosticContext[0]
+	}
+	recordOpenAIAttempt(c, account, prewarmPayloadJSON, "ws_prewarm", false)
 
 	if err := lease.WriteJSONWithContextTimeout(ctx, prewarmPayload, s.openAIWSWriteTimeout()); err != nil {
+		SetOpenAIDiagnosticDecision(c, "ws_write_failed", 0)
 		lease.MarkBroken()
 		logOpenAIWSModeInfo(
 			"prewarm_write_fail account_id=%d conn_id=%s cause=%s",
@@ -109,6 +116,7 @@ func (s *OpenAIGatewayService) performOpenAIWSGeneratePrewarm(
 		}
 
 		eventType, eventResponseID, _ := parseOpenAIWSEventEnvelope(message)
+		observeOpenAIDiagnosticFrame(c, eventType, message)
 		if eventType == "" {
 			continue
 		}

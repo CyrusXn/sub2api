@@ -406,7 +406,7 @@ func estimateOpsErrorLogJobBytes(entry *service.OpsInsertErrorLogInput) int64 {
 		len(entry.RequestedModel) + len(entry.UpstreamModel) + len(entry.UserAgent) +
 		len(entry.ErrorPhase) + len(entry.ErrorType) + len(entry.Severity) +
 		len(entry.ErrorMessage) + len(entry.ErrorBody) + len(entry.ErrorSource) +
-		len(entry.ErrorOwner) + len(entry.APIKeyPrefix)
+		len(entry.ErrorOwner) + len(entry.APIKeyPrefix) + len(entry.FailoverDiagnostics)
 	if entry.UpstreamErrorMessage != nil {
 		size += len(*entry.UpstreamErrorMessage)
 	}
@@ -1312,6 +1312,7 @@ func OpsErrorLoggerMiddleware(ops *service.OpsService) gin.HandlerFunc {
 			entry.ClientIP = &clientIP
 		}
 
+		entry.FailoverDiagnostics = service.OpenAIErrorDiagnostics(c, status, 0)
 		enqueueOpsErrorLog(ops, entry)
 	}
 }
@@ -1617,6 +1618,10 @@ func logOpsStreamErrorValue(c *gin.Context, ops *service.OpsService, wireStatus 
 		entry.ClientIP = &clientIP
 	}
 
+	entry.FailoverDiagnostics = streamErr.FailoverDiagnostics
+	if streamErr.Turn == 0 {
+		entry.FailoverDiagnostics = service.OpenAIErrorDiagnostics(c, classifyStatus, 0)
+	}
 	enqueueOpsErrorLog(ops, entry)
 }
 

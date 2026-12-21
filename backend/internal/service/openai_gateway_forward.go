@@ -1181,6 +1181,7 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 		}
 
 		// Send request
+		recordOpenAIHTTPRequest(c, account, upstreamReq, body, "http", false)
 		upstreamStart := time.Now()
 		if reqStream && !imageIntent && textStreamRequestEligible(openAIResponsesEndpoint, reqModel, body) {
 			ensureTextStreamTiming(c, startTime)
@@ -1192,6 +1193,7 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 		attemptOutputSizeBefore := OpenAICompactKeepaliveAdjustedWrittenSize(c)
 		resp, err := s.doOpenAIUpstream(upstreamReq, proxyURL, account)
 		stopHeaderKeepalive()
+		recordOpenAIHTTPResult(c, resp, err)
 		SetOpsLatencyMs(c, OpsUpstreamLatencyMsKey, time.Since(upstreamStart).Milliseconds())
 		if headerGuard != nil && headerGuard.stopHeaderWait() {
 			if resp != nil && resp.Body != nil {
@@ -1219,6 +1221,7 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 				c, upstreamReq, ctx, attemptOutputSizeBefore, isOpenAIUpstreamConnectionResetError(err),
 			) {
 				connectionResetRetryUsed = true
+				SetOpenAIDiagnosticDecision(c, "connection_reset", 0)
 				logger.LegacyPrintf("service.openai_gateway", "[OpenAI] Retrying once on the same account after upstream connection reset before any client output (account: %s): %v", account.Name, err)
 				continue
 			}
@@ -1234,6 +1237,7 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 		// Handle error response
 		if resp.StatusCode >= 400 {
 			respBody := s.readUpstreamErrorBody(resp)
+			recordOpenAIDiagnosticError(c, respBody)
 			_ = resp.Body.Close()
 			resp.Body = io.NopCloser(bytes.NewReader(respBody))
 
@@ -1250,6 +1254,12 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 			}
 			respBody = s.redactAgentIdentitySensitiveBody(ctx, account, respBody)
 			resp.Body = io.NopCloser(bytes.NewReader(respBody))
+			if next, retry := recoverOpenAIHTTPContinuation(c, account, resp.StatusCode, body, respBody, rejectedFieldRetryState); retry {
+				body = next
+				requestView = newOpenAIRequestView(body)
+				reqBody = nil
+				continue
+			}
 			invalidEncryptedContentError := isOpenAIInvalidEncryptedContentError(upstreamCode, upstreamMsg)
 			if !httpInvalidEncryptedContentRetryTried && resp.StatusCode == http.StatusBadRequest && invalidEncryptedContentError {
 				decoded, decodeErr := ensureReqBody()
@@ -1272,6 +1282,7 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 						s.markOpenAIWSInvalidEncryptedContentLineage(lineageGroupID, lineageSessionHash, invalidDigests)
 					}
 					httpInvalidEncryptedContentRetryTried = true
+					SetOpenAIDiagnosticDecision(c, "invalid_encrypted_content", resp.StatusCode)
 					rejectedFieldRetryState.remember(body)
 					logger.LegacyPrintf("service.openai_gateway", "[OpenAI] Retrying non-WSv2 request once after invalid_encrypted_content (account: %s)", account.Name)
 					continue
@@ -1281,6 +1292,7 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 			if retryBody, reason, changed, retryErr := normalizeOpenAIResponsesRejectedFieldRetryBody(resp.StatusCode, body, respBody); retryErr != nil {
 				return nil, fmt.Errorf("normalize rejected Responses field retry body: %w", retryErr)
 			} else if changed && rejectedFieldRetryState.Allow(retryBody) {
+				SetOpenAIDiagnosticDecision(c, "rejected_field", resp.StatusCode)
 				body = retryBody
 				requestView = newOpenAIRequestView(body)
 				reqBody = nil
@@ -1297,6 +1309,7 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 				reqBody = nil
 				upstreamModel = fallbackModel
 				compactModelFallbackRetried = true
+				SetOpenAIDiagnosticDecision(c, "compact_fallback", 0)
 				SetOpsUpstreamModel(c, fallbackModel)
 				logger.LegacyPrintf(
 					"service.openai_gateway",
@@ -1376,6 +1389,7 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 					c, upstreamReq, ctx, attemptOutputSizeBefore, resetFailoverErr.ConnectionResetBeforeOutput,
 				) {
 					connectionResetRetryUsed = true
+					SetOpenAIDiagnosticDecision(c, "connection_reset", 0)
 					if resp.Body != nil {
 						_ = resp.Body.Close()
 					}
@@ -1383,6 +1397,7 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 					continue
 				}
 				if retryBody, retry, recoveryErr := s.recoverOpenAIEncryptedContentStreamError(c, account, err, body, lineageEntryBody, &httpInvalidEncryptedContentRetryTried); retry {
+					SetOpenAIDiagnosticDecision(c, "invalid_encrypted_content", 0)
 					_ = resp.Body.Close()
 					body = retryBody
 					requestView = newOpenAIRequestView(body)
@@ -1401,6 +1416,7 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 						requestView = newOpenAIRequestView(body)
 						upstreamModel = fallbackModel
 						compactModelFallbackRetried = true
+						SetOpenAIDiagnosticDecision(c, "compact_fallback", 0)
 						SetOpsUpstreamModel(c, fallbackModel)
 						continue
 					}
@@ -1443,6 +1459,7 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 			nonStreamResult, err := s.handleNonStreamingResponse(ctx, resp, c, account, originalModel, upstreamModel)
 			if err != nil {
 				if retryBody, retry, recoveryErr := s.recoverOpenAIEncryptedContentStreamError(c, account, err, body, lineageEntryBody, &httpInvalidEncryptedContentRetryTried); retry {
+					SetOpenAIDiagnosticDecision(c, "invalid_encrypted_content", 0)
 					_ = resp.Body.Close()
 					body = retryBody
 					requestView = newOpenAIRequestView(body)
@@ -1461,6 +1478,7 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 						requestView = newOpenAIRequestView(body)
 						upstreamModel = fallbackModel
 						compactModelFallbackRetried = true
+						SetOpenAIDiagnosticDecision(c, "compact_fallback", 0)
 						SetOpsUpstreamModel(c, fallbackModel)
 						continue
 					}

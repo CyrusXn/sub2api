@@ -36,6 +36,7 @@ type ResponsesTextRecovery struct {
 	createdAt           int64
 	nextSequence        int
 	active              bool
+	terminalOnly        bool // 已交付的混合输出只能收尾，不能参与下一次续写。
 	attempt             *responsesTextRecoveryAttempt
 }
 
@@ -217,7 +218,7 @@ func (r *ResponsesTextRecovery) BeginAttempt(c *gin.Context, parent context.Cont
 		}
 		real := w.real
 		w.mu.Unlock()
-		if !expired || parent.Err() != nil {
+		if !expired || parent.Err() != nil || r.terminalOnly {
 			return err
 		}
 		reason := responsesFirstTextTimeout
@@ -293,10 +294,24 @@ func (r *ResponsesTextRecovery) start() bool {
 	return true
 }
 
+// 拒绝与超时同时到达也必须停止；备用流不允许覆盖已交付流的 ID 和序号。
+func (r *ResponsesTextRecovery) stopOnRefusal() {
+	if r.writer == nil {
+		return
+	}
+	r.writer.mu.Lock()
+	defer r.writer.mu.Unlock()
+	r.terminalOnly = true
+}
+
 func (r *ResponsesTextRecovery) observe(kind, payload string) {
 	if r.active {
 		r.candidate.observe(kind, payload)
 		return
+	}
+	// 不能继续拼接的帧也可能已经交付，失败终帧必须紧随实际序号。
+	if seq := gjson.Get(payload, "sequence_number"); seq.Exists() && int(seq.Int()) >= r.nextSequence {
+		r.nextSequence = int(seq.Int()) + 1
 	}
 	if r.original.invalid {
 		return
@@ -305,9 +320,6 @@ func (r *ResponsesTextRecovery) observe(kind, payload string) {
 		r.responseID = gjson.Get(payload, "response.id").String()
 		r.model = gjson.Get(payload, "response.model").String()
 		r.createdAt = gjson.Get(payload, "response.created_at").Int()
-	}
-	if seq := gjson.Get(payload, "sequence_number"); seq.Exists() && int(seq.Int()) >= r.nextSequence {
-		r.nextSequence = int(seq.Int()) + 1
 	}
 	r.original.observe(kind, payload)
 }
@@ -532,12 +544,16 @@ func ResponsesTextRecoveryActive(c *gin.Context) bool { return responsesTextReco
 // WriteResponsesTextRecoveryFailure 只使用原流的标识和序号，不透出续写请求的错误体或标识。
 func WriteResponsesTextRecoveryFailure(c *gin.Context, code, message string) bool {
 	r := responsesTextRecovery(c)
-	if !r.Active() {
+	if r == nil || r.writer == nil {
 		return false
 	}
 	w := r.writer
 	w.mu.Lock()
 	defer w.mu.Unlock()
+	if !r.active && (!r.terminalOnly || !w.real || w.err != nil || r.responseID == "") {
+		return false
+	}
+	r.terminalOnly = false
 	r.active = false
 	w.pending = ""
 	w.recovery = nil

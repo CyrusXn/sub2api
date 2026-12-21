@@ -282,12 +282,14 @@ func (s *OpenAIGatewayService) sendCCUpstreamRequest(
 	if account.ProxyID != nil && account.Proxy != nil {
 		proxyURL = account.Proxy.URL()
 	}
+	recordOpenAIHTTPRequest(c, account, upstreamReq, body, "chat_completions", false)
 	stopHeaderKeepalive := func() {}
 	if stream && textStreamTimingFromContext(c) != nil {
 		stopHeaderKeepalive = startOpenAISSEKeepalive(c, TextStreamPlaceholderDelay)
 	}
 	resp, err := s.doOpenAIUpstream(upstreamReq, proxyURL, account)
 	stopHeaderKeepalive()
+	recordOpenAIHTTPResult(c, resp, err)
 	if err != nil {
 		return nil, s.handleOpenAIUpstreamTransportError(ctx, c, account, err, false)
 	}
@@ -388,6 +390,7 @@ func (s *OpenAIGatewayService) scanCCStream(
 		}
 		payload = strings.TrimSpace(payload)
 		if eventName == "error" || gjson.Get(payload, "error").Exists() {
+			observeOpenAIDiagnosticFrame(c, "error", []byte(payload))
 			message := extractOpenAISSEErrorMessage([]byte(payload))
 			if message == "" {
 				message = "upstream stream returned an error event"
@@ -434,6 +437,9 @@ func (s *OpenAIGatewayService) scanCCStream(
 		}
 		realOutput, _ := chatStreamPayloadOutput(payload)
 		if realOutput {
+			if !st.RealOutput {
+				markOpenAIDiagnosticOutput(c)
+			}
 			st.RealOutput = true
 		}
 		if st.FirstTokenMs == nil && !isOpenAIChatUsageOnlyStreamChunk(payload) && realOutput {

@@ -616,7 +616,9 @@ func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 		if buildErr != nil {
 			return nil, buildErr
 		}
+		recordOpenAIHTTPRequest(c, account, upstreamReq, body, "ws_http_bridge", true)
 		resp, err = s.doOpenAIUpstream(upstreamReq, proxyURL, account)
+		recordOpenAIHTTPResult(c, resp, err)
 		if err != nil {
 			if turn == 1 {
 				return nil, s.handleOpenAIUpstreamTransportError(ctx, c, account, err, true)
@@ -633,6 +635,7 @@ func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 		}
 
 		respBody, _ := io.ReadAll(io.LimitReader(resp.Body, openAIWSHTTPBridgeErrorBodyLimitBytes))
+		recordOpenAIDiagnosticError(c, respBody)
 		_ = resp.Body.Close()
 		markOpenAICyberPolicyEvent(c, respBody, resp.StatusCode, nil)
 		if resp.StatusCode == http.StatusBadRequest &&
@@ -646,6 +649,7 @@ func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 			return nil, fmt.Errorf("normalize websocket http bridge rejected field retry: %w", retryErr)
 		}
 		if changed && rejectedFieldRetryState.Allow(retryBody) {
+			SetOpenAIDiagnosticDecision(c, "rejected_field", resp.StatusCode)
 			logOpenAIWSModeInfo(
 				"ingress_ws_http_bridge_rejected_field_retry account_id=%d turn=%d reason=%s",
 				account.ID,
@@ -792,6 +796,7 @@ func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 				}
 				return fmt.Errorf("write synthesized websocket response.failed: %w", err)
 			}
+			observeOpenAIDiagnosticWrite(c, message)
 			wroteDownstream = true
 		}
 		markOpenAIWSClientVisibleFailure(c, "response.failed", clientMessage)
@@ -825,6 +830,7 @@ func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 			upstreamMessage = normalized
 		}
 		eventType, eventResponseID, _ := parseOpenAIWSEventEnvelope(upstreamMessage)
+		observeOpenAIDiagnosticFrame(c, eventType, upstreamMessage)
 		responseModelObserver.ObserveOpenAI(upstreamMessage, eventType)
 		if responseID == "" && eventResponseID != "" {
 			responseID = eventResponseID
@@ -999,6 +1005,7 @@ func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 						)
 					}
 					if !isKeepalive {
+						observeOpenAIDiagnosticWrite(c, message)
 						wroteDownstream = true
 					}
 				}

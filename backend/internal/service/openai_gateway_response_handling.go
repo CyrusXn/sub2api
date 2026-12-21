@@ -154,6 +154,7 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 		}
 		return int64(bufferedWriter.Buffered())
 	}
+	diagnosticVisiblePending := false
 	flushBuffered := func() error {
 		hasPacket := pendingBytes() > 0
 		if firstOutputStage != nil && !firstOutputStage.closed {
@@ -166,6 +167,10 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 			}
 		}
 		flusher.Flush()
+		if diagnosticVisiblePending {
+			markOpenAIDiagnosticWritten(c)
+			diagnosticVisiblePending = false
+		}
 		if hasPacket {
 			recordTextStreamPacket(c)
 		}
@@ -610,6 +615,7 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 		if data, ok := extractOpenAISSEDataLine(line); ok {
 			dataBytes := []byte(data)
 			eventType := effectiveOpenAISSEEventType(dataBytes, pendingSSEEventType)
+			observeOpenAIDiagnosticFrame(c, eventType, dataBytes)
 			if keepaliveEventDirect || forwardsKeepaliveDirect(eventType) {
 				keepaliveEventDirect = true
 				eventInProgress = true
@@ -923,6 +929,7 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 					handlePendingWriteError(err)
 				} else {
 					eventInProgress = true
+					diagnosticVisiblePending = diagnosticVisiblePending || startsVisibleOutput
 				}
 			}
 
@@ -2020,9 +2027,13 @@ func (s *OpenAIGatewayService) handleNonStreamingResponse(ctx context.Context, r
 		observer = beginUpstreamResponseModelObservation(c)
 	}
 	if bodyHasSSEFraming(body) {
-		observeOpenAISSEBody(observer, string(body))
+		forEachOpenAISSEFrame(string(body), func(event string, payload []byte) {
+			observer.ObserveOpenAI(payload, event)
+			observeOpenAIDiagnosticFrame(c, event, payload)
+		})
 	} else {
 		observer.ObserveOpenAI(body, strings.TrimSpace(gjson.GetBytes(body, "type").String()))
+		observeOpenAIDiagnosticJSON(c, body, false)
 	}
 
 	// bodyLooksLikeSSE is a line-level heuristic: real SSE framing requires
@@ -2115,6 +2126,9 @@ func (s *OpenAIGatewayService) handleNonStreamingResponse(ctx context.Context, r
 
 	if !writeOpenAICompactSSEBridge(c, resp.StatusCode, body) {
 		c.Data(resp.StatusCode, contentType, body)
+		if !c.IsAborted() {
+			observeOpenAIDiagnosticJSON(c, body, true)
+		}
 	}
 
 	return &openaiNonStreamingResult{
@@ -2237,6 +2251,9 @@ func (s *OpenAIGatewayService) handleSSEToJSON(resp *http.Response, c *gin.Conte
 		// 不会覆盖已存在的 Content-Type，这里需显式设置为聚合后的类型。
 		c.Writer.Header().Set("Content-Type", contentType)
 		c.Data(resp.StatusCode, contentType, body)
+		if !c.IsAborted() {
+			observeOpenAIDiagnosticJSON(c, body, true)
+		}
 	}
 
 	return &openaiNonStreamingResult{

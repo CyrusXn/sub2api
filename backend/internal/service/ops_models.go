@@ -80,6 +80,8 @@ type OpsErrorLogDetail struct {
 	OpsErrorLog
 
 	ErrorBody string `json:"error_body"`
+	// 默认不序列化，避免关联查询、告警或其他详情复用时附带请求上下文。
+	FailoverDiagnostics string `json:"-"`
 
 	// Upstream context (optional)
 	UpstreamStatusCode   *int   `json:"upstream_status_code,omitempty"`

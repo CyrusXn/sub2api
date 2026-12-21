@@ -179,6 +179,9 @@ func (w *textStreamProtocolWriter) Flush() {
 		w.emitFrame(frame)
 		if semantic && w.err == nil {
 			w.ResponseWriter.Flush()
+			if !w.real {
+				markOpenAIDiagnosticWritten(w.c)
+			}
 			w.real = true
 			markTextStreamRealOutput(w.c)
 			w.state.recordPacket()

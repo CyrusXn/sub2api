@@ -14,7 +14,11 @@ func TestOpsInsertErrorLogArgsPreservesExplicitZeroUpstreamStatus(t *testing.T) 
 	zero := 0
 	args := opsInsertErrorLogArgs(&service.OpsInsertErrorLogInput{UpstreamStatusCode: &zero})
 
-	require.Len(t, args, 38)
+	require.Len(t, args, 39)
+	require.False(t, args[38].(sql.NullString).Valid)
+	data := `{"attempts":[]}`
+	args = opsInsertErrorLogArgs(&service.OpsInsertErrorLogInput{UpstreamStatusCode: &zero, FailoverDiagnostics: data})
+	require.Equal(t, sql.NullString{String: data, Valid: true}, args[38])
 	encoded, ok := args[27].(sql.NullInt64)
 	require.True(t, ok)
 	require.True(t, encoded.Valid)

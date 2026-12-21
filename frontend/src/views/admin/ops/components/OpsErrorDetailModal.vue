@@ -189,6 +189,8 @@
         </div>
       </div>
 
+      <OpsFailoverDiagnostics :key="detail.id" :failover-diagnostics="detail.failover_diagnostics" />
+
       <!-- Upstream errors list (only for request errors) -->
       <div v-if="showUpstreamList" class="rounded-xl bg-gray-50 p-6 dark:bg-dark-900">
         <div class="flex flex-wrap items-center justify-between gap-2">
@@ -282,6 +284,7 @@ import { opsAPI, type OpsErrorDetail } from '@/api/admin/ops'
 import { formatDateTime } from '@/utils/format'
 import { useClipboard } from '@/composables/useClipboard'
 import { extractReportedHeaderGroups, resolveUpstreamPayload } from '../utils/errorDetailResponse'
+import OpsFailoverDiagnostics from './OpsFailoverDiagnostics.vue'
 
 interface Props {
   show: boolean
@@ -411,7 +414,10 @@ function toggleUpstreamDetail(id: number) {
   expandedUpstreamDetailIds.value = next
 }
 
-async function fetchCorrelatedUpstreamErrors(requestErrorId: number) {
+// 关闭或切换记录后，旧请求可能比新请求更晚返回，不能回填旧的上下文。
+let loadVersion = 0
+
+async function fetchCorrelatedUpstreamErrors(requestErrorId: number, version: number) {
   correlatedUpstreamLoading.value = true
   try {
     const res = await opsAPI.listRequestErrorUpstreamErrors(
@@ -419,12 +425,13 @@ async function fetchCorrelatedUpstreamErrors(requestErrorId: number) {
       { page: 1, page_size: 100, view: 'all' },
       { include_detail: true }
     )
-    correlatedUpstream.value = res.items || []
+    if (version === loadVersion) correlatedUpstream.value = res.items || []
   } catch (err) {
+    if (version !== loadVersion) return
     console.error('[OpsErrorDetailModal] Failed to load correlated upstream errors', err)
     correlatedUpstream.value = []
   } finally {
-    correlatedUpstreamLoading.value = false
+    if (version === loadVersion) correlatedUpstreamLoading.value = false
   }
 }
 
@@ -446,36 +453,32 @@ function prettyJSON(raw?: string): string {
   }
 }
 
-async function fetchDetail(id: number) {
+async function fetchDetail(id: number, version: number) {
   loading.value = true
   try {
-    const kind = props.errorType || (detail.value?.phase === 'upstream' ? 'upstream' : 'request')
-    const d = kind === 'upstream' ? await opsAPI.getUpstreamErrorDetail(id) : await opsAPI.getRequestErrorDetail(id)
-    detail.value = d
+    const d = props.errorType === 'upstream' ? await opsAPI.getUpstreamErrorDetail(id) : await opsAPI.getRequestErrorDetail(id)
+    if (version === loadVersion) detail.value = d
   } catch (err: any) {
+    if (version !== loadVersion) return
     detail.value = null
     appStore.showError(err?.message || t('admin.ops.failedToLoadErrorDetail'))
   } finally {
-    loading.value = false
+    if (version === loadVersion) loading.value = false
   }
 }
 
 watch(
-  () => [props.show, props.errorId] as const,
-  ([show, id]) => {
-    if (!show) {
-      detail.value = null
-      return
-    }
-    if (typeof id === 'number' && id > 0) {
-      expandedUpstreamDetailIds.value = new Set()
-      fetchDetail(id)
-      if (props.errorType === 'request') {
-        fetchCorrelatedUpstreamErrors(id)
-      } else {
-        correlatedUpstream.value = []
-      }
-    }
+  () => [props.show, props.errorId, props.errorType] as const,
+  ([show, id, kind]) => {
+    const version = ++loadVersion
+    detail.value = null
+    loading.value = false
+    correlatedUpstream.value = []
+    correlatedUpstreamLoading.value = false
+    expandedUpstreamDetailIds.value = new Set()
+    if (!show || !id || id < 1) return
+    void fetchDetail(id, version)
+    if (kind === 'request') void fetchCorrelatedUpstreamErrors(id, version)
   },
   { immediate: true }
 )

@@ -86,8 +86,11 @@ func writeOpenAICompactSSEBridge(c *gin.Context, statusCode int, finalResponse [
 		header.Set("X-Accel-Buffering", "no")
 		c.Writer.WriteHeader(statusCode)
 	}
-	_, _ = c.Writer.Write(payload)
+	n, err := c.Writer.Write(payload)
 	c.Writer.Flush()
+	if err == nil && n == len(payload) {
+		observeOpenAIDiagnosticJSON(c, finalResponse, true)
+	}
 	return true
 }
 

@@ -340,6 +340,7 @@ func TestOpsErrorLoggerMiddleware_RecordsRecoveredUpstreamTelemetryOutsideFailur
 	router := gin.New()
 	router.Use(OpsErrorLoggerMiddleware(ops))
 	router.POST("/v1/responses", func(c *gin.Context) {
+		service.BeginOpenAIDiagnostics(c, []byte(`{"input":"success"}`), 0)
 		c.Set(service.OpsUpstreamErrorsKey, []*service.OpsUpstreamErrorEvent{{
 			UpstreamStatusCode: http.StatusTooManyRequests,
 			Message:            "earlier attempt was rate limited",
@@ -364,6 +365,7 @@ func TestOpsErrorLoggerMiddleware_RecordsRecoveredUpstreamTelemetryOutsideFailur
 	require.Equal(t, 1, repo.insertCalls)
 	require.Len(t, repo.entries, 1)
 	persisted := repo.entries[0]
+	require.Empty(t, persisted.FailoverDiagnostics)
 	require.Equal(t, http.StatusOK, persisted.StatusCode, "recovered telemetry must remain outside failed-request SLA")
 	require.Equal(t, "upstream", persisted.ErrorPhase)
 	require.Equal(t, "upstream_error", persisted.ErrorType)
@@ -432,6 +434,7 @@ func TestOpsErrorLoggerMiddleware_IntermediateSkipMonitoringDoesNotHideFinalVisi
 	router := gin.New()
 	router.Use(OpsErrorLoggerMiddleware(ops))
 	router.POST("/v1/responses", func(c *gin.Context) {
+		service.BeginOpenAIDiagnostics(c, []byte(`{"input":"hidden"}`), 0)
 		c.Set(service.OpsUpstreamErrorsKey, []*service.OpsUpstreamErrorEvent{
 			{UpstreamStatusCode: http.StatusBadGateway, Message: "hidden retry", SkipMonitoring: true},
 			{UpstreamStatusCode: http.StatusServiceUnavailable, Message: "visible final"},
@@ -445,6 +448,7 @@ func TestOpsErrorLoggerMiddleware_IntermediateSkipMonitoringDoesNotHideFinalVisi
 	job := <-opsErrorLogQueue
 	require.Equal(t, http.StatusServiceUnavailable, job.entry.StatusCode)
 	require.Equal(t, "visible final", job.entry.ErrorMessage)
+	require.Empty(t, job.entry.FailoverDiagnostics)
 }
 
 func TestOpsErrorLoggerMiddleware_CapturesSplitResponsesFailedSSE(t *testing.T) {
@@ -544,6 +548,7 @@ func TestOpsErrorLoggerMiddleware_StreamFailureUsesTerminalErrorOverAttemptConte
 	router.Use(OpsErrorLoggerMiddleware(ops))
 	router.POST("/v1/responses", func(c *gin.Context) {
 		service.SetOpsUpstreamError(c, http.StatusBadGateway, "Upstream transport error", "earlier attempt failed")
+		service.BeginOpenAIDiagnostics(c, []byte(`{"model":"example","input":"context-for-admin"}`), 0)
 		c.Status(http.StatusOK)
 		_, _ = c.Writer.WriteString("event: er")
 		_, _ = c.Writer.WriteString("ror\n")
@@ -563,6 +568,9 @@ func TestOpsErrorLoggerMiddleware_StreamFailureUsesTerminalErrorOverAttemptConte
 	require.Equal(t, http.StatusBadRequest, *job.entry.UpstreamStatusCode)
 	require.NotNil(t, job.entry.UpstreamErrorMessage)
 	require.Equal(t, "input exceeds the context window", *job.entry.UpstreamErrorMessage)
+	require.Contains(t, job.entry.FailoverDiagnostics, "context-for-admin")
+	require.NotContains(t, recorder.Body.String(), "context-for-admin")
+	require.NotContains(t, job.entry.ErrorBody, "context-for-admin")
 }
 
 func TestOpsErrorLoggerMiddleware_PrefersContextRequestID(t *testing.T) {
@@ -731,9 +739,11 @@ func TestLogOpsStreamError_RecordsOneFailurePerWebSocketTurn(t *testing.T) {
 	service.SetOpenAIClientTransport(c, service.OpenAIClientTransportWS)
 
 	service.BeginOpsStreamTurn(c, 1)
+	service.BeginOpenAIDiagnostics(c, []byte(`{"input":"first turn"}`), 1)
 	service.MarkOpsStreamFailure(c, "rate_limit_error", "rate_limit_exceeded", "turn one failed", http.StatusTooManyRequests)
 	service.MarkOpsStreamError(c, "upstream_error", "generic duplicate for turn one", http.StatusBadGateway)
 	service.BeginOpsStreamTurn(c, 2)
+	service.BeginOpenAIDiagnostics(c, []byte(`{"input":"second turn"}`), 2)
 	service.MarkOpsStreamFailure(c, "permission_error", "permission_denied", "turn two failed", http.StatusForbidden)
 
 	streamErrors := service.GetOpsStreamErrors(c)
@@ -750,6 +760,10 @@ func TestLogOpsStreamError_RecordsOneFailurePerWebSocketTurn(t *testing.T) {
 	require.Equal(t, http.StatusTooManyRequests, first.entry.StatusCode)
 	require.Equal(t, "turn two failed", second.entry.ErrorMessage)
 	require.Equal(t, http.StatusForbidden, second.entry.StatusCode)
+	require.Contains(t, first.entry.FailoverDiagnostics, "first turn")
+	require.NotContains(t, first.entry.FailoverDiagnostics, "second turn")
+	require.Contains(t, second.entry.FailoverDiagnostics, "second turn")
+	require.NotContains(t, second.entry.FailoverDiagnostics, "first turn")
 }
 
 func TestIsKnownOpsErrorType(t *testing.T) {

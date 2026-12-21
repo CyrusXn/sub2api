@@ -414,6 +414,12 @@ func NewOpenAIGatewayHandler(
 	}
 }
 
+func (h *OpenAIGatewayHandler) beginResponsesDiagnostics(c *gin.Context, body []byte, turn int) {
+	if h.opsService != nil && h.opsService.IsRequestErrorLoggingEnabled(c.Request.Context()) {
+		service.BeginOpenAIDiagnostics(c, body, turn)
+	}
+}
+
 // Responses handles OpenAI Responses API endpoint
 // POST /openai/v1/responses
 func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
@@ -498,6 +504,7 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 		return
 	}
 	service.MarkOpenAIRequestBodyJSONValidated(c)
+	h.beginResponsesDiagnostics(c, sessionHashBody, 0)
 
 	// 单次只读扫描顶层校验与路由字段，避免对大请求体重复调用 gjson.GetBytes。
 	ingressFields := parseOpenAIResponsesIngressFields(body)
@@ -616,6 +623,7 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 			reqLog.Warn("openai.previous_response_owner_lookup_failed", zap.Error(ownershipErr))
 		}
 		if !owned {
+			service.SetOpenAIDiagnosticDecision(c, "previous_response_owner", 400)
 			reqLog.Warn("openai.request_validation_failed", zap.String("reason", "previous_response_owner_mismatch"))
 			h.errorResponse(c, http.StatusBadRequest, "invalid_request_error", "previous_response_id is not available for this user")
 			return
@@ -817,6 +825,7 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 		// be drained after a disconnect. Re-check the client context before every
 		// account attempt so a canceled request never starts a failover replay.
 		if !openAIRequestAllowsFailoverReplay(c) {
+			service.SetOpenAIDiagnosticDecision(c, "client_disconnected", 0)
 			return
 		}
 		// Select account supporting the requested model
@@ -844,6 +853,7 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 				reqLog.Info("openai.account_select_aborted_client_disconnected", zap.Error(err))
 				return
 			}
+			service.SetOpenAIDiagnosticDecision(c, "selection_failed", 0)
 			reqLog.Warn("openai.account_select_failed",
 				zap.Error(openAICompatibleSelectionErrorForLog(err, requestPlatform)),
 				zap.Int("excluded_account_count", len(failedAccountIDs)),
@@ -901,6 +911,7 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 			return
 		}
 		if selection == nil || selection.Account == nil {
+			service.SetOpenAIDiagnosticDecision(c, "no_available_account", 0)
 			if textRecovery.Active() {
 				h.handleFailoverExhausted(c, lastFailoverErr, true)
 				return
@@ -1087,6 +1098,7 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 			attemptChannelBody = openAIModelMappedBody(poolPolicyBody, attemptPolicy.Mapping.Mapped, attemptPolicy.Mapping.MappedModel, h.gatewayService.ReplaceModelInBody)
 		}
 		attemptBody := h.deriveOpenAIForwardAttemptBody(reqLog, attemptChannelBody, account, &passthroughFailoverState)
+		service.BeginOpenAIHTTPAccountAttempt(c, account.ID)
 		var videoSlotErr error
 		result, err := func() (*service.OpenAIForwardResult, error) {
 			defer func() {
@@ -1211,6 +1223,7 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 		}
 		if err != nil {
 			if result != nil && result.ClientDisconnect {
+				service.SetOpenAIDiagnosticDecision(c, "client_disconnected", 0)
 				reqLog.Info("openai.client_disconnected",
 					zap.Int64("account_id", account.ID),
 					zap.Error(err),
@@ -1221,6 +1234,7 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 				return
 			}
 			if failoverClientGone(c) {
+				service.SetOpenAIDiagnosticDecision(c, "client_disconnected", 0)
 				reqLog.Info("openai.client_disconnected",
 					zap.Int64("account_id", account.ID),
 					zap.Error(err),
@@ -1248,6 +1262,7 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 					}
 					if !textRecovery.Active() && !openAIForwardMayFailover(c, writerSizeBeforeForward, failoverErr) &&
 						!(textRecovery != nil && service.TextStreamAwaitingOutput(c)) {
+						service.SetOpenAIDiagnosticDecision(c, "response_committed", failoverErr.StatusCode)
 						h.gatewayService.ObserveOpenAIAccountHealthFailure(c.Request.Context(), account, err)
 						h.handleFailoverExhausted(c, failoverErr, true)
 						return
@@ -1269,6 +1284,7 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 						h.gatewayService.ReportOpenAIAccountScheduleResult(account, scheduleModel, false, nil, err)
 					}
 					if !failoverErr.ShouldRetryNextAccount() {
+						service.SetOpenAIDiagnosticDecision(c, "not_retryable", failoverErr.StatusCode)
 						if textRecovery.Active() {
 							h.handleStreamingAwareError(c, http.StatusBadGateway, "upstream_error", "Upstream response could not be continued", true)
 							return
@@ -1277,6 +1293,7 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 						return
 					}
 					if textRecovery == nil && !failoverErr.ExhaustBeforeFirstOutput && !service.IsOpenAIIdentityRoutingActive(c.Request.Context()) && openAIFirstOutputFailoverExhausted(failoverErr, &firstOutputTimeoutSwitchCount) {
+						service.SetOpenAIDiagnosticDecision(c, "first_output_limit", failoverErr.StatusCode)
 						h.handleFailoverExhausted(c, failoverErr, streamStarted)
 						return
 					}
@@ -1295,6 +1312,7 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 								zap.Duration("retry_budget_remaining", sameAccountRetryBudgetRemaining(failoverErr)),
 							}, failoverErr)
 							reqLog.Warn("openai.pool_mode_same_account_retry", retryFields...)
+							service.SetOpenAIDiagnosticDecision(c, "same_account_retry", failoverErr.StatusCode)
 							select {
 							case <-c.Request.Context().Done():
 								return
@@ -1311,12 +1329,14 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 					lastFailoverErr = failoverErr
 					// OpenAI 按本轮排除集遍历同组候选，不能被普通换号预算提前截断。
 					if textRecovery == nil && switchCount >= maxAccountSwitches && account.Platform != service.PlatformOpenAI && !failoverErr.ExhaustBeforeFirstOutput && !service.IsOpenAIIdentityRoutingActive(c.Request.Context()) {
+						service.SetOpenAIDiagnosticDecision(c, "switch_limit", failoverErr.StatusCode)
 						h.handleFailoverExhausted(c, failoverErr, streamStarted)
 						return
 					}
 					switchCount++
 					// 文本恢复用轮次限制换号，账号自身的 OAuth 限流和冷却仍由调度器执行。
 					if textRecovery == nil && h.gatewayService.ShouldStopOpenAIOAuth429Failover(account, failoverErr.StatusCode, switchCount, &oauth429FailoverState) {
+						service.SetOpenAIDiagnosticDecision(c, "oauth_429_limit", failoverErr.StatusCode)
 						h.handleFailoverExhausted(c, failoverErr, streamStarted)
 						return
 					}
@@ -1338,9 +1358,11 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 					}
 					failoverSwitchFields = appendUpstreamRetryAfterField(failoverSwitchFields, failoverErr)
 					reqLog.Warn("openai.upstream_failover_switching", failoverSwitchFields...)
+					service.SetOpenAIDiagnosticDecision(c, "switch_account", failoverErr.StatusCode)
 					continue
 				}
 				if textRecovery.Active() {
+					service.SetOpenAIDiagnosticDecision(c, "text_recovery_failed", 502)
 					h.handleStreamingAwareError(c, http.StatusBadGateway, "upstream_error", "Upstream response could not be continued", true)
 					return
 				}
@@ -3218,6 +3240,8 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 		closeOpenAIClientWS(wsConn, coderws.StatusPolicyViolation, "invalid JSON payload")
 		return
 	}
+	service.BeginOpsStreamTurn(c, 1)
+	h.beginResponsesDiagnostics(c, firstMessage, 1)
 	reqModel := strings.TrimSpace(gjson.GetBytes(firstMessage, "model").String())
 	if reqModel == "" {
 		closeOpenAIClientWS(wsConn, coderws.StatusPolicyViolation, "model is required in first response.create payload")
@@ -3514,6 +3538,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 		}
 		releaseAccountSlot()
 		if !failoverErr.ShouldRetryNextAccount() {
+			service.SetOpenAIDiagnosticDecision(c, "not_retryable", failoverErr.StatusCode)
 			closeOpenAIWSFailoverExhausted(c, wsConn, failoverErr)
 			return false
 		}
@@ -3524,11 +3549,13 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 		failedAccountIDs[account.ID] = struct{}{}
 		lastFailoverErr = failoverErr
 		if switchCount >= maxAccountSwitches && account.Platform != service.PlatformOpenAI && !service.IsOpenAIIdentityRoutingActive(c.Request.Context()) {
+			service.SetOpenAIDiagnosticDecision(c, "switch_limit", failoverErr.StatusCode)
 			closeOpenAIWSFailoverExhausted(c, wsConn, failoverErr)
 			return false
 		}
 		switchCount++
 		if h.gatewayService.ShouldStopOpenAIOAuth429Failover(account, failoverErr.StatusCode, switchCount, &oauth429FailoverState) {
+			service.SetOpenAIDiagnosticDecision(c, "oauth_429_limit", failoverErr.StatusCode)
 			closeOpenAIWSFailoverExhausted(c, wsConn, failoverErr)
 			return false
 		}
@@ -3539,6 +3566,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 			zap.Int("max_switches", maxAccountSwitches),
 		}, failoverErr)
 		reqLog.Warn("openai.websocket_upstream_failover_switching", wsSwitchFields...)
+		service.SetOpenAIDiagnosticDecision(c, "switch_account", failoverErr.StatusCode)
 		if ctx.Err() != nil {
 			return false
 		}
@@ -3588,6 +3616,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 			requestPlatform,
 		)
 		if err != nil {
+			service.SetOpenAIDiagnosticDecision(c, "selection_failed", 0)
 			reqLog.Warn("openai.websocket_account_select_failed",
 				zap.Error(openAICompatibleSelectionErrorForLog(err, requestPlatform)),
 				zap.Int("excluded_account_count", len(failedAccountIDs)),
@@ -3600,6 +3629,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 			return
 		}
 		if selection == nil || selection.Account == nil {
+			service.SetOpenAIDiagnosticDecision(c, "no_available_account", 0)
 			if lastFailoverErr != nil {
 				closeOpenAIWSFailoverExhausted(c, wsConn, lastFailoverErr)
 			} else {
@@ -3787,6 +3817,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 			return
 		}
 		hooks := &service.OpenAIWSIngressHooks{
+			AccountSwitched:             switchCount > 0,
 			ClientLifecycleContext:      clientLifecycleCtx,
 			InitialRequestModel:         reqModel,
 			InitialTurnStartedAt:        firstTurnStartedAt,
@@ -3796,7 +3827,12 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 			TurnStarted:                 recordTurnStart,
 			BeforeRequest: func(turn int, payload []byte, originalModel string) error {
 				c.Set(securityAuditWSTurnContextKey, turn)
-				service.BeginOpsStreamTurn(c, turn)
+				// 每次换号后代理内部从 1 重新计数，首帧仍是正在重试的客户端轮次。
+				if turn > 1 {
+					logicalTurn := c.GetInt(service.OpsStreamTurnKey) + 1
+					service.BeginOpsStreamTurn(c, logicalTurn)
+					h.beginResponsesDiagnostics(c, payload, logicalTurn)
+				}
 				setCyberTurnBody(turn, payload)
 				// 连接级 cyber session gate 也在 BeforeRequest 先执行，使 native 与
 				// passthrough ingress 都能在 BeforeTurn 及上游写入前无副作用地拒绝。
@@ -4070,6 +4106,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 				retryPayload, retryCurrentTurn := service.OpenAIWSCurrentTurnRetryPayload(err)
 				nextAttemptMessage, retrySafe := openAIWSNextAttemptMessage(wsAttemptMessage, retryPayload, retryCurrentTurn)
 				if !retrySafe {
+					service.SetOpenAIDiagnosticDecision(c, "unsafe_replay", failoverErr.StatusCode)
 					closeOpenAIWSFailoverExhausted(c, wsConn, failoverErr)
 					return
 				}
