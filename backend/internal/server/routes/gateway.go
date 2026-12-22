@@ -375,8 +375,8 @@ func RegisterGatewayRoutes(
 		gemini.GET("/cachedContents/:cacheID", h.Gateway.GeminiCachedContentsGet)
 		gemini.PATCH("/cachedContents/:cacheID", h.Gateway.GeminiCachedContentsPatch)
 		gemini.DELETE("/cachedContents/:cacheID", h.Gateway.GeminiCachedContentsDelete)
-		// Interactions 独立原生协议，不经过 Models 或 OpenAI 兼容转换。
-		gemini.POST("/interactions", h.Gateway.GeminiInteractionsCreate)
+		// 原生创建共用一个入口；查询、取消、删除只允许操作网关托管的资源。
+		gemini.POST("/interactions", h.Gateway.GeminiV1BetaInteractions)
 		gemini.GET("/interactions/:interactionID", h.Gateway.GeminiInteractionsGet)
 		gemini.POST("/interactions/:interactionID/cancel", h.Gateway.GeminiInteractionsCancel)
 		gemini.DELETE("/interactions/:interactionID", h.Gateway.GeminiInteractionsDelete)
@@ -801,6 +801,18 @@ func compositeGeminiTargetPlatformMiddleware(resolver *service.CompositeRouteRes
 		apiKey, ok := middleware.GetAPIKeyFromContext(c)
 		if ok && apiKey != nil && apiKey.Group != nil && apiKey.Group.Platform == service.PlatformComposite {
 			model := compositeGeminiModelFromParams(c)
+			if model == "" && c.Request != nil && (c.Request.Method == http.MethodPost || c.Request.Method == http.MethodPut || c.Request.Method == http.MethodPatch) {
+				body, err := pkghttputil.ReadRequestBodyWithPrealloc(c.Request)
+				if err != nil {
+					if middleware.RejectRequestBodyReadError(c, "middleware.composite_gemini_route", err) {
+						return
+					}
+					middleware.AbortWithRequestBodyReadFailure(c, "middleware.composite_gemini_route", err)
+					return
+				}
+				requestmodel.ResetRequestBody(c.Request, body)
+				model = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(requestmodel.FromBodyForRoute(c.FullPath(), c.GetHeader("Content-Type"), body)), "models/"))
+			}
 			if model != "" {
 				decision, err := resolver.Resolve(c.Request.Context(), apiKey.Group.ID, model, service.CompositeRouteEndpointGemini)
 				if err != nil {

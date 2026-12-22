@@ -677,8 +677,11 @@ readLoop:
 		}
 		imageCounter.AddSSEData(message)
 
-		if eventType == "error" || eventType == "response.failed" {
-			markOpenAICyberPolicyEvent(c, message, http.StatusOK, usage)
+		switch eventType {
+		case "error", "response.failed":
+			if !markOpenAICyberPolicyEvent(c, message, http.StatusOK, usage) {
+				MarkOpenAIUpstreamSafetyEvent(c, http.StatusOK, message, "")
+			}
 			failureMessage := extractOpenAISSEErrorMessage(message)
 			if !wroteDownstream && !clientDisconnected {
 				// 上游可能只发 response.failed；在交付正文前复用已有的一次性密文恢复。
@@ -712,6 +715,8 @@ readLoop:
 					return nil, fmt.Errorf("upstream rejected client request: %s", failureMessage)
 				}
 			}
+		case "response.incomplete":
+			MarkOpenAIUpstreamSafetyEvent(c, http.StatusOK, message, "")
 		}
 
 		if eventType == "error" {

@@ -613,6 +613,7 @@ func (s *GeminiMessagesCompatService) handleOpenAIStreamingResponseFromGemini(
 		clientToolRestorer = apicompat.NewResponsesClientToolStreamRestorer(opts.clientToolMapping)
 	}
 
+	var counters geminiUsageCounters
 	var usage ClaudeUsage
 	var firstTokenMs *int
 	var roleChunk *apicompat.ChatCompletionsChunk
@@ -854,7 +855,7 @@ func (s *GeminiMessagesCompatService) handleOpenAIStreamingResponseFromGemini(
 							responseSignal = sig
 						}
 						grounding.Observe(geminiResp)
-						if u := extractGeminiUsage(rawBytes); u != nil {
+						if u := counters.observe(rawBytes); u != nil {
 							usage = *u
 						}
 

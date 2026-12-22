@@ -426,6 +426,9 @@ func (s *OpenAIGatewayService) streamRawChatCompletions(
 		if payload, ok := extractOpenAISSEDataLine(line); ok {
 			trimmedPayload := strings.TrimSpace(payload)
 			terminal.ObserveDataLine(trimmedPayload)
+			if trimmedPayload != "[DONE]" {
+				MarkOpenAIUpstreamSafetyEvent(c, http.StatusOK, []byte(payload), requestID)
+			}
 			if !clientOutputStarted && gjson.Get(payload, "error").Exists() {
 				message := extractOpenAISSEErrorMessage([]byte(payload))
 				if openAIStreamFailedEventShouldFailover([]byte(payload), message) {
@@ -433,8 +436,12 @@ func (s *OpenAIGatewayService) streamRawChatCompletions(
 				}
 				if isUpstreamInsufficientBalanceError(http.StatusBadGateway, []byte(payload)) {
 					writeChatCompletionsError(c, http.StatusForbidden, "invalid_request_error", "Insufficient account balance")
+				} else if isOpenAIStreamDeterministicClientError([]byte(payload), message) {
+					MarkOpsRequestScopedError(c, openAIUpstreamClientErrorFallbackType)
+					message = sanitizeOpenAIErrorMessage(s.sanitizeOpenAICompatClientErrorMessage(c, account, message), originalModel, upstreamModel)
+					writeChatCompletionsError(c, http.StatusBadRequest, openAIUpstreamClientErrorFallbackType, message)
 				} else {
-					writeChatCompletionsError(c, openAIStreamTerminalClientStatus([]byte(payload), message), "upstream_error", message)
+					writeChatCompletionsError(c, openAIStreamTerminalClientStatus([]byte(payload), message), "upstream_error", sanitizeOpenAIErrorMessage(message, originalModel, upstreamModel))
 				}
 				return fmt.Errorf("upstream response failed: %s", message)
 			}
@@ -683,6 +690,7 @@ func (s *OpenAIGatewayService) bufferRawChatCompletions(
 		observer = beginUpstreamResponseModelObservation(c)
 	}
 	observer.ObserveOpenAI(respBody, strings.TrimSpace(gjson.GetBytes(respBody, "type").String()))
+	MarkOpenAIUpstreamSafetyEvent(c, resp.StatusCode, respBody, requestID)
 
 	var usage OpenAIUsage
 	if parsedUsage, ok := extractOpenAIUsageFromJSONBytes(respBody); ok {

@@ -240,3 +240,21 @@ func TestOpenAIStreamFailedTempUnschedRule_StreamReaders(t *testing.T) {
 		})
 	}
 }
+
+func TestOpenAIStreamFailedTempUnschedRule_DeterministicClient400DoesNotDisableAccount(t *testing.T) {
+	payload := []byte(`{"type":"response.failed","response":{"error":{"type":"invalid_request_error","code":"invalid_prompt","message":"Response input messages must contain the word 'json' in some form to use 'text.format' of type 'json_object'."}}}`)
+	svc, repo := newStreamFailedTempUnschedService()
+	account := streamFailedTempUnschedAccount(PlatformOpenAI,
+		streamFailedTempUnschedRule(http.StatusBadRequest, "json_object", TempUnschedScopeAccount),
+		streamFailedTempUnschedRule(http.StatusBadGateway, "json_object", TempUnschedScopeAccount))
+
+	status, handled, cooldown := svc.handleOpenAIStreamTerminalAccountSideEffects(nil, account, payload,
+		"Response input messages must contain the word 'json' in some form to use 'text.format' of type 'json_object'.", nil, "gpt-5.4")
+
+	// 本站保留确定性请求错误的 400 语义，不能因此暂停或冷却账号。
+	require.Equal(t, http.StatusBadRequest, status)
+	require.False(t, cooldown)
+	require.False(t, handled)
+	require.Zero(t, repo.tempCalls)
+	require.Empty(t, repo.modelScopes)
+}

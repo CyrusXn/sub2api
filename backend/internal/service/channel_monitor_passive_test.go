@@ -52,7 +52,7 @@ func TestChannelMonitorPassiveStopCancelsQuery(t *testing.T) {
 
 func TestChannelMonitorRunnerProviderNeverSchedules(t *testing.T) {
 	svc := NewChannelMonitorService(nil, nil)
-	runner := ProvideChannelMonitorRunner(svc, nil, nil, &config.Config{})
+	runner := ProvideChannelMonitorRunner(svc, nil, nil, &config.Config{}, nil)
 	require.Nil(t, svc.scheduler)
 	require.False(t, runner.started)
 	require.Empty(t, runner.tasks)

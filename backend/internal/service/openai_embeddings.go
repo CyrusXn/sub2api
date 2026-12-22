@@ -146,6 +146,9 @@ func (s *OpenAIGatewayService) ForwardEmbeddings(
 			retryableOnSameAccount := !shouldDisable && account.IsPoolMode() && account.IsPoolModeRetryableStatus(resp.StatusCode)
 			return nil, s.newOpenAIAccountFailoverError(account, resp.StatusCode, resp.Header, respBody, upstreamMsg, shouldDisable, retryableOnSameAccount, strings.TrimSpace(upstreamModel) != "")
 		}
+		if isOpenAIDeterministicClientError(resp.StatusCode) {
+			MarkOpsRequestScopedError(c, openAIUpstreamClientErrorFallbackType)
+		}
 		writeOpenAIEmbeddingsUpstreamResponse(c, resp, respBody, s.responseHeaderFilter, originalModel, upstreamModel)
 		return nil, fmt.Errorf("upstream returned status %d", resp.StatusCode)
 	}

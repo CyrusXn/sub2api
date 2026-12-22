@@ -263,7 +263,9 @@ func (h *UsageHandler) List(c *gin.Context) {
 		return
 	}
 
-	response.Paginated(c, adminUsageLogResponses(c, records), result.Total, page, pageSize)
+	data := response.NewPaginatedData(adminUsageLogResponses(c, records), result.Total, page, pageSize)
+	data.TotalIsLowerBound = result.TotalIsLowerBound
+	response.Success(c, data)
 }
 
 // CCSwitchAPIKeyCandidates returns recent non-admin GPT API Keys for the local CC-Switch companion.

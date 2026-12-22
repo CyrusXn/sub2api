@@ -169,14 +169,14 @@ func TestProvideUserPlatformQuotaUsageFlusherDoesNotStartOnAPIOnly(t *testing.T)
 }
 
 func TestProvideScheduledTestRunnerServiceRespectsDeploymentRole(t *testing.T) {
-	apiOnly := ProvideScheduledTestRunnerService(nil, nil, nil, nil, &config.Config{
+	apiOnly := ProvideScheduledTestRunnerService(nil, nil, nil, nil, nil, nil, &config.Config{
 		DeploymentRole: config.DeploymentRoleAPIOnly,
 		Timezone:       "UTC",
 	})
 	require.NotNil(t, apiOnly)
 	require.Nil(t, apiOnly.cron)
 
-	primary := ProvideScheduledTestRunnerService(nil, nil, nil, nil, &config.Config{
+	primary := ProvideScheduledTestRunnerService(nil, nil, nil, nil, nil, nil, &config.Config{
 		DeploymentRole: config.DeploymentRolePrimary,
 		Timezone:       "UTC",
 	})

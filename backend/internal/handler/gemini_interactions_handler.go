@@ -4,6 +4,8 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
@@ -11,11 +13,14 @@ import (
 	"math"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/ctxkey"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/ip"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 	"github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/gin-gonic/gin"
@@ -41,11 +46,9 @@ func (h *GatewayHandler) geminiInteractionsPreamble(c *gin.Context) (*service.AP
 		googleError(c, http.StatusUnauthorized, "Invalid user context")
 		return nil, middleware.AuthSubject{}, false
 	}
-	if h.geminiInteractionService == nil {
-		googleError(c, http.StatusNotFound, "Gemini Interactions is not enabled")
-		return nil, subject, false
-	}
-	if key.GroupID == nil || key.Group == nil || key.Group.ID != *key.GroupID || key.Group.Platform != service.PlatformGemini || effectiveAPIKeyPlatform(c, key) != service.PlatformGemini {
+	forcePlatform, forced := middleware.GetForcePlatformFromContext(c)
+	if (forced && forcePlatform != service.PlatformGemini) || key.GroupID == nil || key.Group == nil || key.Group.ID != *key.GroupID ||
+		(key.Group.Platform != service.PlatformGemini && key.Group.Platform != service.PlatformComposite) || effectiveAPIKeyPlatform(c, key) != service.PlatformGemini {
 		googleError(c, http.StatusBadRequest, "Gemini Interactions requires a Gemini API key group")
 		return nil, subject, false
 	}
@@ -96,9 +99,9 @@ func geminiInteractionModelAllowed(c *gin.Context, key *service.APIKey, model st
 	return true
 }
 
-// GeminiInteractionsCreate 保留原生 input/steps 协议，只有已持久化的资源才暴露给客户端。
-func (h *GatewayHandler) GeminiInteractionsCreate(c *gin.Context) {
-	key, subject, ok := h.geminiInteractionsPreamble(c)
+// GeminiV1BetaInteractions 是唯一创建入口，共用准入与选号，避免同一次生成进入两套计费。
+func (h *GatewayHandler) GeminiV1BetaInteractions(c *gin.Context) {
+	apiKey, authSubject, ok := h.geminiInteractionsPreamble(c)
 	if !ok {
 		return
 	}
@@ -106,15 +109,16 @@ func (h *GatewayHandler) GeminiInteractionsCreate(c *gin.Context) {
 	if !ok {
 		return
 	}
-	if !gjson.ValidBytes(body) || !gjson.ParseBytes(body).IsObject() {
+	request := gjson.ParseBytes(body)
+	if !gjson.ValidBytes(body) || !request.IsObject() {
 		googleError(c, http.StatusBadRequest, "Invalid Interactions JSON body")
 		return
 	}
-	request := gjson.ParseBytes(body)
 	modelValue := request.Get("model")
 	model := strings.TrimSpace(modelValue.String())
 	input := request.Get("input")
-	valid := modelValue.Type == gjson.String && model != "" && service.IsSafeGeminiModelPathSegment(strings.TrimPrefix(model, "models/")) && (input.Type == gjson.String || input.IsArray())
+	modelName := strings.TrimSpace(strings.TrimPrefix(model, "models/"))
+	valid := modelValue.Type == gjson.String && service.IsSafeGeminiModelPathSegment(modelName) && (input.Type == gjson.String || input.IsArray() || input.IsObject())
 	// 不同 JSON 解码器对重复键取首值或末值不同，不能让准入与上游执行对象分歧。
 	seen := make(map[string]struct{})
 	request.ForEach(func(key, _ gjson.Result) bool {
@@ -134,7 +138,8 @@ func (h *GatewayHandler) GeminiInteractionsCreate(c *gin.Context) {
 		valid = false
 	}
 	previousValue := request.Get("previous_interaction_id")
-	if previousValue.Exists() && (previousValue.Type != gjson.String || previousValue.String() == "") {
+	previousID := previousValue.String()
+	if previousValue.Exists() && (previousValue.Type != gjson.String || strings.TrimSpace(previousID) == "" || previousID != strings.TrimSpace(previousID)) {
 		valid = false
 	}
 	// 恢复结算必须能读取资源；禁用上游存储会使断连后的费用无法追踪。
@@ -145,21 +150,426 @@ func (h *GatewayHandler) GeminiInteractionsCreate(c *gin.Context) {
 		googleError(c, http.StatusBadRequest, "Interactions requires a billable model, input and valid native options; store=false is not supported")
 		return
 	}
-	if !geminiInteractionModelAllowed(c, key, model) {
+	if !geminiInteractionModelAllowed(c, apiKey, model) {
 		return
 	}
+	// 直通响应的原生 ID 仅接受本 Key 和分组已绑定的会话；托管 ID 永不降级为直通。
 	var previous *service.GeminiInteraction
-	boundID := int64(0)
-	if previousValue.Exists() {
-		previous, ok = h.ownedGeminiInteraction(c, key, subject, previousValue.String())
-		if !ok {
+	var nativeAccountID int64
+	if previousID != "" {
+		if !strings.HasPrefix(previousID, "i_") {
+			nativeAccountID, _ = h.gatewayService.GetCachedSessionAccountID(c.Request.Context(), apiKey.GroupID, geminiInteractionStickyKey(apiKey.ID, previousID))
+		}
+		if nativeAccountID <= 0 {
+			if h.geminiInteractionService == nil || apiKey.Group.Platform != service.PlatformGemini {
+				googleError(c, http.StatusNotFound, "Interaction not found")
+				return
+			}
+			previous, ok = h.ownedGeminiInteraction(c, apiKey, authSubject, previousID)
+			if !ok {
+				return
+			}
+			if previous.UpstreamID == "" {
+				googleError(c, http.StatusConflict, "Previous interaction is not yet available")
+				return
+			}
+		}
+	}
+	// 后台任务必须可轮询和恢复，不能静默改走仅在当前请求计费的直通通道。
+	requireManaged := previous != nil || request.Get("background").Bool() || c.GetHeader("Api-Revision") != "" || c.Query("alt") == "sse" || request.Get("store").Bool()
+	if requireManaged && (nativeAccountID > 0 || apiKey.Group.Platform != service.PlatformGemini || h.geminiInteractionService == nil) {
+		googleError(c, http.StatusBadRequest, "Stored interactions require a managed Gemini API key account")
+		return
+	}
+	reqLog := requestLogger(
+		c,
+		"handler.gemini_v1beta.interactions",
+		zap.Int64("user_id", authSubject.UserID),
+		zap.Int64("api_key_id", apiKey.ID),
+		zap.Any("group_id", apiKey.GroupID),
+	)
+
+	urlModel := modelName
+	if resolvedModel, ok := service.ResolvedUpstreamModelFromContext(c.Request.Context()); ok && strings.TrimSpace(resolvedModel) != "" {
+		modelName = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(resolvedModel), "models/"))
+	}
+
+	stream := request.Get("stream").Bool()
+	reqLog = reqLog.With(zap.String("model", modelName), zap.Bool("stream", stream))
+
+	setOpsRequestContext(c, modelName, stream)
+	setOpsEndpointContext(c, "", int16(service.RequestTypeFromLegacy(stream, false)))
+	pricingCtx, pricingAt := service.WithGatewayTokenRequestPricing(context.WithValue(c.Request.Context(), ctxkey.UserID, authSubject.UserID))
+	c.Request = c.Request.WithContext(pricingCtx)
+
+	channelMapping, _ := h.gatewayService.ResolveChannelMappingAndRestrict(c.Request.Context(), apiKey.GroupID, modelName)
+	reqModel := modelName
+	if geminiImageGenerationRejected(c, apiKey, body, urlModel, reqModel, channelMapping.MappedModel) {
+		googleError(c, http.StatusBadRequest, service.ImageGenerationPermissionMessage())
+		return
+	}
+
+	if decision := h.checkSecurityAudit(c, reqLog, apiKey, authSubject, service.ContentModerationProtocolGemini, reqModel, geminiInteractionAuditBody(request)); decision != nil && !decision.AllowNextStage {
+		googleSecurityAuditError(c, decision)
+		return
+	}
+
+	if channelMapping.Mapped {
+		modelName = channelMapping.MappedModel
+	}
+
+	subscription, _ := middleware.GetSubscriptionFromContext(c)
+	geminiConcurrency := NewConcurrencyHelper(h.concurrencyHelper.concurrencyService, SSEPingFormatNone, 0)
+	streamStarted := false
+	if h.errorPassthroughService != nil {
+		service.BindErrorPassthroughService(c, h.errorPassthroughService)
+	}
+	userReleaseFunc, err := geminiConcurrency.AcquireUserSlotWithWait(c, authSubject.UserID, authSubject.Concurrency, stream, &streamStarted)
+	if err != nil {
+		reqLog.Warn("gemini.interactions.user_slot_acquire_failed", zap.Error(err))
+		googleConcurrencyError(c, err, "user")
+		return
+	}
+	if userReleaseFunc != nil {
+		defer userReleaseFunc()
+	}
+
+	if !h.checkGeminiCachedContentBilling(c, reqLog, apiKey, subscription) {
+		return
+	}
+	inflightRelease, err := reserveInflightBalance(c, h.billingCacheService, h.gatewayService, apiKey, subscription, tokenInflightEstimate(modelName, body))
+	if err != nil {
+		writeGeminiCachedContentBillingError(c, err)
+		return
+	}
+	defer inflightRelease()
+
+	sessionKey := buildGeminiInteractionSessionKey(apiKey.ID, reqModel, body)
+	sessionBoundAccountID := nativeAccountID
+	if requireManaged {
+		// 托管续写由持久化账号绑定决定，不能被短期粘性缓存覆盖。
+		sessionKey = ""
+	} else if sessionBoundAccountID == 0 {
+		sessionBoundAccountID, _ = h.gatewayService.GetCachedSessionAccountID(c.Request.Context(), apiKey.GroupID, sessionKey)
+	}
+	if sessionBoundAccountID > 0 {
+		ctx := service.WithPrefetchedStickySession(c.Request.Context(), sessionBoundAccountID, *apiKey.GroupID, h.metadataBridgeEnabled())
+		c.Request = c.Request.WithContext(ctx)
+	}
+
+	hasBoundSession := sessionKey != "" && sessionBoundAccountID > 0
+	maxAccountSwitches := h.maxAccountSwitchesGemini
+	fs := NewFailoverState(maxAccountSwitches, hasBoundSession)
+	fs.SetBoundAccountID(sessionBoundAccountID)
+	if requireManaged {
+		var boundID int64
+		if previous != nil {
+			boundID = previous.AccountID
+		}
+		fs.FailedAccountIDs, err = h.gatewayService.ExcludedGeminiInteractionAccounts(c.Request.Context(), apiKey.GroupID, boundID)
+		if err != nil {
+			googleError(c, http.StatusServiceUnavailable, "No available Gemini Interactions accounts")
 			return
 		}
-		if previous.UpstreamID == "" {
-			googleError(c, http.StatusConflict, "Previous interaction is not yet available")
+	}
+	stickyGuard := newStickySessionRollbackGuard(h.gatewayService, sessionKey)
+	defer func() {
+		stickyGuard.RollbackIfUnserved(c.Request.Context(), reqLog)
+	}()
+	skippedIncompatible := false
+
+	for {
+		selection, err := h.gatewayService.SelectAccountWithLoadAwareness(c.Request.Context(), apiKey.GroupID, sessionKey, modelName, fs.FailedAccountIDs, "", int64(0))
+		if err != nil {
+			if failoverClientGone(c) {
+				reqLog.Info("gemini.interactions.account_select_aborted_client_disconnected", zap.Error(err))
+				return
+			}
+			if requireManaged || nativeAccountID > 0 {
+				googleError(c, http.StatusServiceUnavailable, "No available Gemini Interactions accounts")
+				return
+			}
+			if len(fs.FailedAccountIDs) == 0 {
+				cls := classifyNoAccountErrorFromGin(c, h.gatewayService, apiKey, modelName, modelName, service.PlatformGemini)
+				if !cls.ModelNotFound {
+					markOpsRoutingCapacityLimitedIfNoAvailable(c, err)
+				}
+				cls = customizeCompositeNoAccountResponse(c, apiKey, err, cls)
+				googleError(c, cls.Status, cls.Message)
+				return
+			}
+			if fs.LastFailoverErr == nil && skippedIncompatible {
+				googleError(c, http.StatusBadRequest, "No compatible Gemini accounts available for Interactions API")
+				return
+			}
+			action := fs.HandleSelectionExhausted(c.Request.Context())
+			switch action {
+			case FailoverContinue:
+				ctx := service.WithSingleAccountRetry(c.Request.Context(), true, h.metadataBridgeEnabled())
+				c.Request = c.Request.WithContext(ctx)
+				continue
+			case FailoverCanceled:
+				failoverClientGone(c)
+				return
+			default:
+				h.handleGeminiFailoverExhausted(c, fs.LastFailoverErr)
+				return
+			}
+		}
+
+		account := selection.Account
+		stickyGuard.RecordSelection(apiKey.GroupID, selection)
+		if account == nil || previous != nil && account.ID != previous.AccountID || nativeAccountID > 0 && account.ID != nativeAccountID || requireManaged && !service.IsGeminiInteractionAccount(account) {
+			if release := selectionReleaseFunc(selection); release != nil {
+				release()
+			}
+			googleError(c, http.StatusServiceUnavailable, "The bound Gemini Interactions account is unavailable")
 			return
 		}
-		boundID = previous.AccountID
+		if !service.IsGeminiInteractionsSupportedAccount(account) {
+			if selection.Acquired && selection.ReleaseFunc != nil {
+				selection.ReleaseFunc()
+			}
+			stickyGuard.MarkAccountCleared(apiKey.GroupID, account.ID)
+			fs.FailedAccountIDs[account.ID] = struct{}{}
+			skippedIncompatible = true
+			continue
+		}
+		if rejectSelectedAccountIfModerated(c, account.ID, selectionReleaseFunc(selection), googleSecurityAuditError) {
+			return
+		}
+		setOpsSelectedAccount(c, account.ID, account.Platform)
+
+		accountReleaseFunc := selection.ReleaseFunc
+		if !selection.Acquired {
+			if selection.WaitPlan == nil {
+				markOpsRoutingCapacityLimited(c)
+				googleError(c, http.StatusServiceUnavailable, "No available Gemini accounts")
+				return
+			}
+			accountWaitCounted := false
+			canWait, err := geminiConcurrency.IncrementAccountWaitCount(c.Request.Context(), account.ID, selection.WaitPlan.MaxWaiting)
+			if err != nil {
+				reqLog.Warn("gemini.interactions.account_wait_counter_increment_failed", zap.Int64("account_id", account.ID), zap.Error(err))
+			} else if !canWait {
+				googleError(c, http.StatusTooManyRequests, "Too many pending requests, please retry later")
+				return
+			}
+			if err == nil && canWait {
+				accountWaitCounted = true
+			}
+			defer func() {
+				if accountWaitCounted {
+					geminiConcurrency.DecrementAccountWaitCount(c.Request.Context(), account.ID)
+				}
+			}()
+
+			accountReleaseFunc, err = geminiConcurrency.AcquireAccountSlotWithWaitTimeout(
+				c,
+				account.ID,
+				selection.WaitPlan.MaxConcurrency,
+				selection.WaitPlan.Timeout,
+				stream,
+				&streamStarted,
+			)
+			if err != nil {
+				reqLog.Warn("gemini.interactions.account_slot_acquire_failed", zap.Int64("account_id", account.ID), zap.Error(err))
+				googleConcurrencyError(c, err, "account")
+				return
+			}
+			if accountWaitCounted {
+				geminiConcurrency.DecrementAccountWaitCount(c.Request.Context(), account.ID)
+				accountWaitCounted = false
+			}
+		}
+
+		admissionCtx := service.ContextWithSelectionProfitGate(c.Request.Context(), selection)
+		latest, vetoed, reason := h.gatewayService.GatewayProfitControlVetoLatest(admissionCtx, account)
+		if vetoed {
+			if accountReleaseFunc != nil {
+				accountReleaseFunc()
+			}
+			reqLog.Debug("gemini.interactions.account_slot_profit_vetoed", zap.Int64("account_id", account.ID), zap.String("reason", reason))
+			if fs.RecordProfitVeto(account.ID) == FailoverExhausted {
+				markOpsRoutingCapacityLimited(c)
+				googleError(c, http.StatusServiceUnavailable, profitVetoExhaustedMessage)
+				return
+			}
+			continue
+		}
+		account = latest
+		if !service.IsGeminiInteractionsSupportedAccount(account) || requireManaged && !service.IsGeminiInteractionAccount(account) {
+			if accountReleaseFunc != nil {
+				accountReleaseFunc()
+			}
+			googleError(c, http.StatusServiceUnavailable, "Gemini Interactions account admission rejected")
+			return
+		}
+		upstreamModel := account.GetMappedModel(modelName)
+		if geminiImageGenerationRejected(c, apiKey, body, upstreamModel) {
+			if accountReleaseFunc != nil {
+				accountReleaseFunc()
+			}
+			googleError(c, http.StatusBadRequest, service.ImageGenerationPermissionMessage())
+			return
+		}
+		// 复用生图门禁的模型和原生参数识别规则；直通结果才包含实际图片张数和尺寸。
+		image := service.GeminiImageGenerationDenied(&service.Group{Platform: service.PlatformGemini}, body, urlModel, reqModel, modelName, upstreamModel)
+		preferManaged := nativeAccountID == 0 && !image && fs.LastFailoverErr == nil &&
+			apiKey.Group.Platform == service.PlatformGemini && service.IsGeminiInteractionAccount(account) && h.geminiInteractionService != nil
+		if requireManaged || preferManaged {
+			if accountReleaseFunc != nil {
+				defer accountReleaseFunc()
+			}
+			if c.Request.Context().Err() != nil {
+				return
+			}
+			h.createManagedGeminiInteraction(c, apiKey, authSubject, account, previous, body, model, modelName, upstreamModel, channelMapping, pricingAt)
+			return
+		}
+		if h.geminiCompatService == nil {
+			if accountReleaseFunc != nil {
+				accountReleaseFunc()
+			}
+			googleError(c, http.StatusServiceUnavailable, "Gemini Interactions forwarding is unavailable")
+			return
+		}
+		selection.Account = latest
+		if selection.ProfitGateActive() || !selection.Acquired {
+			bound, err := h.gatewayService.BindStickySessionAfterProfitAdmissionStatus(admissionCtx, apiKey.GroupID, sessionKey, account.ID)
+			if err != nil {
+				reqLog.Warn("gemini.interactions.bind_sticky_session_failed", zap.Int64("account_id", account.ID), zap.Error(err))
+			} else {
+				stickyGuard.RecordPostAdmissionBind(apiKey.GroupID, bound, account.ID)
+			}
+		}
+		accountReleaseFunc = wrapReleaseOnDone(c.Request.Context(), accountReleaseFunc)
+
+		requestCtx := c.Request.Context()
+		if fs.SwitchCount > 0 {
+			requestCtx = service.WithAccountSwitchCount(requestCtx, fs.SwitchCount, h.metadataBridgeEnabled())
+		}
+		result, interactionID, err := h.geminiCompatService.ForwardInteractions(requestCtx, c, account, modelName, stream, body)
+		if accountReleaseFunc != nil {
+			accountReleaseFunc()
+		}
+		if err != nil {
+			var failoverErr *service.UpstreamFailoverError
+			if errors.As(err, &failoverErr) {
+				if nativeAccountID > 0 {
+					h.handleGeminiFailoverExhausted(c, failoverErr)
+					return
+				}
+				failoverAction := fs.HandleFailoverError(c.Request.Context(), h.gatewayService, account.ID, account.Platform, account.GetPoolModeRetryCount(), failoverErr)
+				switch failoverAction {
+				case FailoverContinue:
+					if h.gatewayService.ShouldClearStickyAccount(account, modelName) {
+						stickyGuard.MarkAccountCleared(apiKey.GroupID, account.ID)
+					}
+					continue
+				case FailoverExhausted:
+					h.handleGeminiFailoverExhausted(c, fs.LastFailoverErr)
+					return
+				case FailoverCanceled:
+					failoverClientGone(c)
+					return
+				}
+			}
+			failoverClientGone(c)
+			reqLog.Error("gemini.interactions.forward_failed", zap.Int64("account_id", account.ID))
+			return
+		}
+
+		userAgent := c.GetHeader("User-Agent")
+		clientIP := ip.GetClientIP(c)
+		requestPayloadHash := service.HashUsageRequestPayload(body)
+		inboundEndpoint := GetInboundEndpoint(c)
+		upstreamEndpoint := GetUpstreamEndpoint(c, account.Platform)
+		forceCacheBilling := fs.ForceCacheBillingFor(account.ID)
+		quotaPlatform := service.QuotaPlatform(c.Request.Context(), apiKey)
+		sessionID := service.ExtractClientSessionID(c)
+		channelUsageFields := clientRequestedUsageFields(c, channelMapping, reqModel, result.UpstreamModel)
+		h.submitUsageRecordTask(c.Request.Context(), func(ctx context.Context) {
+			if err := h.gatewayService.RecordUsage(ctx, &service.RecordUsageInput{
+				Result:             result,
+				QuotaPlatform:      quotaPlatform,
+				APIKey:             apiKey,
+				User:               apiKey.User,
+				Account:            account,
+				Subscription:       subscription,
+				PricingAt:          pricingAt,
+				InboundEndpoint:    inboundEndpoint,
+				UpstreamEndpoint:   upstreamEndpoint,
+				UserAgent:          userAgent,
+				IPAddress:          clientIP,
+				RequestPayloadHash: requestPayloadHash,
+				ForceCacheBilling:  forceCacheBilling,
+				APIKeyService:      h.apiKeyService,
+				SessionID:          sessionID,
+				ChannelUsageFields: channelUsageFields,
+			}); err != nil {
+				logger.L().With(
+					zap.String("component", "handler.gemini_v1beta.interactions"),
+					zap.Int64("user_id", authSubject.UserID),
+					zap.Int64("api_key_id", apiKey.ID),
+					zap.Any("group_id", apiKey.GroupID),
+					zap.String("model", modelName),
+					zap.Int64("account_id", account.ID),
+				).Error("gemini.interactions.record_usage_failed", zap.Error(err))
+			}
+		})
+		stickyGuard.MarkServed()
+		if sessionKey != "" && (stickyGuard.ShouldRefreshOnSuccess(apiKey.GroupID, account.ID) || skippedIncompatible) {
+			bindCtx, cancelBind := context.WithTimeout(context.WithoutCancel(c.Request.Context()), 5*time.Second)
+			replaceable := stickyGuard.ReplaceableAccountIDs(apiKey.GroupID, account.ID, nil)
+			if sessionBoundAccountID > 0 && skippedIncompatible && sessionBoundAccountID != account.ID {
+				replaceable = append(replaceable, sessionBoundAccountID)
+			}
+			_ = h.gatewayService.BindStickySessionUnlessRebound(bindCtx, apiKey.GroupID, sessionKey, account.ID, replaceable)
+			cancelBind()
+		}
+		if interactionID != "" {
+			nextKey := geminiInteractionStickyKey(apiKey.ID, interactionID)
+			bindCtx, cancelBind := context.WithTimeout(context.WithoutCancel(c.Request.Context()), 5*time.Second)
+			_ = h.gatewayService.BindStickySession(bindCtx, apiKey.GroupID, nextKey, account.ID)
+			cancelBind()
+		}
+		return
+	}
+}
+
+func buildGeminiInteractionSessionKey(apiKeyID int64, model string, body []byte) string {
+	prevID := strings.TrimSpace(gjson.GetBytes(body, "previous_interaction_id").String())
+	if prevID != "" {
+		return geminiInteractionStickyKey(apiKeyID, prevID)
+	}
+	inputRaw := strings.TrimSpace(gjson.GetBytes(body, "input").Raw)
+	if inputRaw == "" {
+		return ""
+	}
+	sum := sha256.Sum256([]byte(strconv.FormatInt(apiKeyID, 10) + ":" + model + ":" + inputRaw))
+	// 输入只用于选号，不能作为原生续写 ID 的归属凭据。
+	return "gemini:interaction:input:" + hex.EncodeToString(sum[:16])
+}
+
+func geminiInteractionStickyKey(apiKeyID int64, interactionID string) string {
+	sum := sha256.Sum256([]byte(strconv.FormatInt(apiKeyID, 10) + ":" + strings.TrimSpace(interactionID)))
+	return "gemini:interaction:id:" + hex.EncodeToString(sum[:16])
+}
+
+// createManagedGeminiInteraction 仅在首次发出 POST 前进入，失败或断连也不能转入透传重试。
+func (h *GatewayHandler) createManagedGeminiInteraction(c *gin.Context, key *service.APIKey, subject middleware.AuthSubject,
+	account *service.Account, previous *service.GeminiInteraction, body []byte, model, routingModel, upstreamModel string,
+	mapping service.ChannelMappingResult, pricingAt time.Time,
+) {
+	clientCtx := c.Request.Context()
+	opCtx, cancel := context.WithTimeout(context.WithoutCancel(clientCtx), geminiInteractionTimeout)
+	defer cancel()
+	subscription, _ := middleware.GetSubscriptionFromContext(c)
+	payloadHash := service.HashUsageRequestPayload(body)
+	stream := gjson.GetBytes(body, "stream").Bool()
+	background := gjson.GetBytes(body, "background").Bool()
+	if previous != nil {
 		var err error
 		body, err = sjson.SetBytes(body, "previous_interaction_id", previous.UpstreamID)
 		if err != nil {
@@ -167,91 +577,11 @@ func (h *GatewayHandler) GeminiInteractionsCreate(c *gin.Context) {
 			return
 		}
 	}
-	stream := request.Get("stream").Bool()
-	setOpsRequestContext(c, model, stream)
-	setOpsEndpointContext(c, "", int16(service.RequestTypeFromLegacy(stream, false)))
-	pricingCtx, pricingAt := service.WithGatewayTokenRequestPricing(context.WithValue(c.Request.Context(), ctxkey.UserID, subject.UserID))
-	c.Request = c.Request.WithContext(pricingCtx)
-	log := requestLogger(c, "handler.gemini.interactions", zap.Int64("user_id", subject.UserID), zap.Int64("api_key_id", key.ID))
-	if decision := h.checkSecurityAudit(c, log, key, subject, service.ContentModerationProtocolGemini, model, geminiInteractionAuditBody(request)); decision != nil && !decision.AllowNextStage {
-		googleSecurityAuditError(c, decision)
-		return
-	}
-	mapping, _ := h.gatewayService.ResolveChannelMappingAndRestrict(c.Request.Context(), key.GroupID, model)
-	routingModel := strings.TrimPrefix(model, "models/")
-	if mapping.Mapped {
-		routingModel = mapping.MappedModel
-	}
-	if geminiImageGenerationRejected(c, key, body, model, routingModel) {
-		googleError(c, http.StatusBadRequest, service.ImageGenerationPermissionMessage())
-		return
-	}
-	helper := NewConcurrencyHelper(h.concurrencyHelper.concurrencyService, SSEPingFormatNone, 0)
-	started := false
-	userRelease, err := helper.AcquireUserSlotWithWait(c, subject.UserID, subject.Concurrency, false, &started)
-	if err != nil {
-		googleConcurrencyError(c, err, "user")
-		return
-	}
-	if userRelease != nil {
-		defer userRelease()
-	}
-	subscription, _ := middleware.GetSubscriptionFromContext(c)
-	if !h.checkGeminiCachedContentBilling(c, log, key, subscription) {
-		return
-	}
-	inflightRelease, err := reserveInflightBalance(c, h.billingCacheService, h.gatewayService, key, subscription, tokenInflightEstimate(routingModel, body))
-	if err != nil {
-		writeGeminiCachedContentBillingError(c, err)
-		return
-	}
-	defer inflightRelease()
-	excluded, err := h.gatewayService.ExcludedGeminiInteractionAccounts(c.Request.Context(), key.GroupID, boundID)
-	if err != nil {
-		googleError(c, http.StatusServiceUnavailable, "No available Gemini Interactions accounts")
-		return
-	}
-	selection, err := h.gatewayService.SelectAccountWithLoadAwareness(c.Request.Context(), key.GroupID, "", routingModel, excluded, "", 0)
-	if err != nil {
-		googleError(c, http.StatusServiceUnavailable, "No available Gemini Interactions accounts")
-		return
-	}
-	if selection.Account == nil || !service.IsGeminiInteractionAccount(selection.Account) || boundID > 0 && selection.Account.ID != boundID {
-		if selection.Acquired && selection.ReleaseFunc != nil {
-			selection.ReleaseFunc()
-		}
-		googleError(c, http.StatusServiceUnavailable, "The bound Gemini Interactions account is unavailable")
-		return
-	}
-	clientCtx := c.Request.Context()
-	// 上游 POST 不可安全重试；客户端断连后仍需获得资源 ID 和最终用量。
-	opCtx, cancel := context.WithTimeout(context.WithoutCancel(clientCtx), geminiInteractionTimeout)
-	defer cancel()
-	c.Request = c.Request.WithContext(opCtx)
-	accountRelease, ok := h.acquireGeminiCachedContentAccountSlot(c, log, helper, selection)
-	if !ok {
-		return
-	}
-	defer accountRelease()
-	if clientCtx.Err() != nil {
-		return
-	}
-	account, vetoed, _ := h.gatewayService.GatewayProfitControlVetoLatest(service.ContextWithSelectionProfitGate(opCtx, selection), selection.Account)
-	if vetoed || !service.IsGeminiInteractionAccount(account) {
-		googleError(c, http.StatusServiceUnavailable, "Gemini Interactions account admission rejected")
-		return
-	}
-	upstreamModel := account.GetMappedModel(routingModel)
-	// 账号别名映射后再校验，且只限制创建，不影响既有任务恢复与结算。
-	if geminiImageGenerationRejected(c, key, body, model, routingModel, upstreamModel) {
-		googleError(c, http.StatusBadRequest, service.ImageGenerationPermissionMessage())
-		return
-	}
 	if !service.IsSafeGeminiModelPathSegment(strings.TrimPrefix(upstreamModel, "models/")) {
 		googleError(c, http.StatusServiceUnavailable, "Invalid upstream model configuration")
 		return
 	}
-	body, err = sjson.SetBytes(body, "model", upstreamModel)
+	body, err := sjson.SetBytes(body, "model", upstreamModel)
 	if err != nil {
 		googleError(c, http.StatusBadRequest, "Invalid Interactions model")
 		return
@@ -266,8 +596,8 @@ func (h *GatewayHandler) GeminiInteractionsCreate(c *gin.Context) {
 		revision = geminiInteractionRevision
 	}
 	r := &service.GeminiInteraction{PublicID: id, UserID: subject.UserID, APIKeyID: key.ID, GroupID: *key.GroupID, AccountID: account.ID,
-		Model: model, UpstreamModel: upstreamModel, PayloadHash: service.HashUsageRequestPayload([]byte(request.Raw)), Revision: revision, PricingAt: pricingAt,
-		BillingGroup: key.Group, ChannelUsage: clientRequestedUsageFields(c, mapping, model, upstreamModel), Status: "pending", Stream: stream, Background: request.Get("background").Bool(),
+		Model: model, UpstreamModel: upstreamModel, PayloadHash: payloadHash, Revision: revision, PricingAt: pricingAt,
+		BillingGroup: key.Group, ChannelUsage: clientRequestedUsageFields(c, mapping, model, upstreamModel), Status: "pending", Stream: stream, Background: background,
 		UserConcurrency: subject.Concurrency, AccountConcurrency: account.Concurrency}
 	if subscription != nil {
 		r.SubscriptionID = subscription.ID
@@ -310,7 +640,6 @@ func (h *GatewayHandler) GeminiInteractionsCreate(c *gin.Context) {
 			slog.Warn("Gemini Interactions 待核对标记保存失败，将后台恢复", "interaction_id", r.PublicID)
 		}
 	}()
-	setOpsSelectedAccount(c, account.ID, account.Platform)
 	resp, err := h.geminiInteractionService.Forward(opCtx, account, http.MethodPost, "", "", c.Request.URL.Query(), revision, body)
 	if err != nil {
 		if errors.Is(err, service.ErrGeminiInteractionRequestNotSent) {
@@ -368,6 +697,10 @@ func (h *GatewayHandler) GeminiInteractionsDelete(c *gin.Context) {
 func (h *GatewayHandler) geminiInteractionResource(c *gin.Context, method, action string) {
 	key, subject, ok := h.geminiInteractionsPreamble(c)
 	if !ok {
+		return
+	}
+	if h.geminiInteractionService == nil || key.Group.Platform != service.PlatformGemini {
+		googleError(c, http.StatusNotFound, "Interaction not found")
 		return
 	}
 	r, ok := h.ownedGeminiInteraction(c, key, subject, c.Param("interactionID"))
@@ -630,6 +963,12 @@ func geminiInteractionAuditBody(request gjson.Result) []byte {
 		}
 		if text := v.Get("text"); text.Type == gjson.String {
 			parts = append(parts, map[string]any{"text": text.String()})
+		}
+		if nativeParts := v.Get("parts"); nativeParts.IsArray() {
+			collect(nativeParts)
+		}
+		if v.Get("inlineData").Exists() || v.Get("inline_data").Exists() || v.Get("fileData").Exists() || v.Get("file_data").Exists() {
+			parts = append(parts, json.RawMessage(v.Raw))
 		}
 		if content := v.Get("content"); content.Exists() {
 			collect(content)

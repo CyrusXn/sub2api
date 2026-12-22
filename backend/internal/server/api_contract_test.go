@@ -368,6 +368,7 @@ func TestAPIContracts(t *testing.T) {
 						"image_price_1k": null,
 						"image_price_2k": null,
 						"image_price_4k": null,
+						"image_price_8k": null,
 						"video_price_480p": null,
 						"video_price_720p": null,
 						"video_price_1080p": null,
@@ -999,6 +1000,7 @@ func TestAPIContracts(t *testing.T) {
 					"balance_low_notify_threshold": 0,
 					"balance_low_notify_recharge_url": "",
 					"account_quota_notify_emails": [],
+                    "sidebar_admin_visibility": {},
                     "admin_quick_actions": [
                         {"name": "用户管理", "url": "/admin/users"},
                         {"name": "账号管理", "url": "/admin/accounts"},
@@ -1328,6 +1330,7 @@ func TestAPIContracts(t *testing.T) {
 					"balance_low_notify_threshold": 0,
 					"balance_low_notify_recharge_url": "",
 					"account_quota_notify_emails": [],
+                    "sidebar_admin_visibility": {},
                     "admin_quick_actions": [
                         {"name": "用户管理", "url": "/admin/users"},
                         {"name": "账号管理", "url": "/admin/accounts"},

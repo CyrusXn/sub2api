@@ -171,9 +171,18 @@ func newInteractionEnv(t *testing.T) (*cachedBillingEnv, *interactionHandlerRepo
 	u := &interactionUpstream{response: `{"id":"up1","model":"gemini-2.5-pro","status":"completed","steps":[{"type":"model_output","content":[{"type":"text","text":"你好"}]}],"usage":{"total_input_tokens":10,"total_output_tokens":3,"total_thought_tokens":2}}`}
 	keys := service.NewAPIKeyService(&interactionKeyRepo{key: e.apiKey}, nil, nil, nil, nil, nil, nil)
 	compat := service.NewGeminiMessagesCompatService(&cachedBillingAccountRepo{accounts: e.accounts}, nil, nil, nil, nil, nil, u, nil, &config.Config{})
+	e.h.geminiCompatService = compat
 	e.h.geminiInteractionService = service.NewGeminiInteractionService(repo, compat, e.h.gatewayService, keys, nil)
 	e.h.apiKeyService = keys
 	return e, repo, u
+}
+
+func TestGeminiInteractionsSeparateInputRoutingFromNativeOwnership(t *testing.T) {
+	input := buildGeminiInteractionSessionKey(1, "gemini", []byte(`{"input":"hello"}`))
+	require.NotEqual(t, input, geminiInteractionStickyKey(1, `gemini:"hello"`))
+	previous := buildGeminiInteractionSessionKey(1, "gemini", []byte(`{"previous_interaction_id":"native-id","input":"continue"}`))
+	require.Equal(t, geminiInteractionStickyKey(1, "native-id"), previous)
+	require.NotEqual(t, geminiInteractionStickyKey(2, "native-id"), previous)
 }
 
 func TestGeminiInteractionsCreateImageGenerationGate(t *testing.T) {
@@ -191,7 +200,7 @@ func TestGeminiInteractionsCreateImageGenerationGate(t *testing.T) {
 					account.Credentials["model_mapping"] = map[string]any{model: "gemini-3-pro-image"}
 				}
 			}
-			rec := e.serve(http.MethodPost, "/v1beta/interactions", `{"model":"`+model+`","input":"test"}`, nil, e.h.GeminiInteractionsCreate)
+			rec := e.serve(http.MethodPost, "/v1beta/interactions", `{"model":"`+model+`","input":"test"}`, nil, e.h.GeminiV1BetaInteractions)
 			if scenario == "text model" || scenario == "image enabled" {
 				require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 				require.Len(t, upstream.calls, 1)
@@ -202,6 +211,17 @@ func TestGeminiInteractionsCreateImageGenerationGate(t *testing.T) {
 			}
 		})
 	}
+}
+
+type interactionAccountRepo struct{ *cachedBillingAccountRepo }
+
+// 利润门拒绝后，官方选号错误分类还会检查持久化的模型支持情况。
+func (r *interactionAccountRepo) ListModelAvailabilityCandidates(context.Context, *int64, []string, bool) ([]service.Account, error) {
+	var candidates []service.Account
+	for _, account := range r.accounts {
+		candidates = append(candidates, *account)
+	}
+	return candidates, nil
 }
 
 type interactionUserGroupRateRepo struct {
@@ -239,7 +259,7 @@ func TestGeminiInteractionsCreateProfitGateUsesAuthenticatedUserRate(t *testing.
 			e.group.RateMultiplier = 1
 			e.accounts[900].RateMultiplier = &tc.accountRate
 			rates := &interactionUserGroupRateRepo{userID: e.apiKey.UserID, groupID: e.group.ID, rate: tc.userRate}
-			accountRepo := &cachedBillingAccountRepo{accounts: e.accounts}
+			accountRepo := &interactionAccountRepo{&cachedBillingAccountRepo{accounts: e.accounts}}
 			cfg := &config.Config{}
 			snapshot := service.NewSchedulerSnapshotService(&fakeSchedulerCache{accounts: []*service.Account{e.accounts[900]}}, nil, nil, nil, nil)
 			gateway := service.NewGatewayService(accountRepo, &fakeGroupRepo{group: e.group}, e.usage, nil,
@@ -256,7 +276,7 @@ func TestGeminiInteractionsCreateProfitGateUsesAuthenticatedUserRate(t *testing.
 					require.Equal(t, e.apiKey.UserID, req.Context().Value(ctxkey.UserID), "上游请求必须保留已鉴权用户上下文")
 				}
 			}
-			rec := e.serve(http.MethodPost, "/v1beta/interactions", `{"model":"gemini-2.5-pro","input":"test"}`, nil, e.h.GeminiInteractionsCreate)
+			rec := e.serve(http.MethodPost, "/v1beta/interactions", `{"model":"gemini-2.5-pro","input":"test"}`, nil, e.h.GeminiV1BetaInteractions)
 			require.Equal(t, tc.wantStatus, rec.Code, rec.Body.String())
 			require.Len(t, upstream.calls, tc.wantCalls)
 			require.Equal(t, [][2]int64{{e.apiKey.UserID, e.group.ID}}, rates.reads, "利润门必须读取同一用户与分组的真实专属倍率")
@@ -271,7 +291,7 @@ func TestGeminiInteractionsCreatePropagatesAuthenticatedUserID(t *testing.T) {
 	upstream.beforeReturn = func(req *http.Request) {
 		require.Equal(t, e.apiKey.UserID, req.Context().Value(ctxkey.UserID))
 	}
-	rec := e.serve(http.MethodPost, "/v1beta/interactions", `{"model":"gemini-2.5-pro","input":"test"}`, nil, e.h.GeminiInteractionsCreate)
+	rec := e.serve(http.MethodPost, "/v1beta/interactions", `{"model":"gemini-2.5-pro","input":"test"}`, nil, e.h.GeminiV1BetaInteractions)
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 	require.Len(t, upstream.calls, 1)
 }
@@ -280,7 +300,7 @@ func TestGeminiInteractionsInvalidCreateNeverCallsUpstream(t *testing.T) {
 	for _, body := range []string{`{`, `null`, `[]`, `{}`, `{"agent":"deep-research","input":"test"}`, `{"model":12,"input":"test"}`, `{"model":"../bad","input":"test"}`, `{"model":"gemini-2.5-pro","input":"test","stream":"true"}`, `{"model":"gemini-2.5-pro","input":"test","previous_interaction_id":10}`, `{"model":"gemini-2.5-pro","input":"test","store":false}`, `{"model":"gemini-2.5-pro","model":"gemini-other","input":"test"}`, `{"model":"gemini-2.5-pro","input":"safe","input":"other"}`} {
 		t.Run(body, func(t *testing.T) {
 			e, repo, u := newInteractionEnv(t)
-			rec := e.serve(http.MethodPost, "/v1beta/interactions", body, nil, e.h.GeminiInteractionsCreate)
+			rec := e.serve(http.MethodPost, "/v1beta/interactions", body, nil, e.h.GeminiV1BetaInteractions)
 			require.Equal(t, 400, rec.Code, rec.Body.String())
 			require.Empty(t, u.calls)
 			require.Empty(t, repo.records)
@@ -294,14 +314,14 @@ func TestGeminiInteractionsRejectInsufficientBalanceAndAllowlist(t *testing.T) {
 		e.h.billingCacheService = service.NewBillingCacheService(nil, &cachedBillingUserRepo{balance: 0}, nil, nil, nil, nil, &config.Config{}, nil)
 		t.Cleanup(e.h.billingCacheService.Stop)
 		e.apiKey.User.Balance = 0
-		rec := e.serve(http.MethodPost, "/v1beta/interactions", `{"model":"gemini-2.5-pro","input":"test"}`, nil, e.h.GeminiInteractionsCreate)
+		rec := e.serve(http.MethodPost, "/v1beta/interactions", `{"model":"gemini-2.5-pro","input":"test"}`, nil, e.h.GeminiV1BetaInteractions)
 		require.Equal(t, 403, rec.Code, rec.Body.String())
 		require.Empty(t, u.calls)
 	})
 	t.Run("allowlist", func(t *testing.T) {
 		e, _, u := newInteractionEnv(t)
 		e.group.ModelAllowlist = service.GroupModelAllowlist{Enabled: true, Models: []string{"gemini-other"}}
-		rec := e.serve(http.MethodPost, "/v1beta/interactions", `{"model":"gemini-2.5-pro","input":"test"}`, nil, e.h.GeminiInteractionsCreate)
+		rec := e.serve(http.MethodPost, "/v1beta/interactions", `{"model":"gemini-2.5-pro","input":"test"}`, nil, e.h.GeminiV1BetaInteractions)
 		require.Equal(t, 403, rec.Code, rec.Body.String())
 		require.Empty(t, u.calls)
 	})
@@ -313,7 +333,7 @@ func TestGeminiInteractionsUpstreamErrorsAreSanitizedAndNotRetried(t *testing.T)
 			e, repo, u := newInteractionEnv(t)
 			u.status = status
 			u.response = `{"error":"SECRET_UPSTREAM_KEY"}`
-			rec := e.serve(http.MethodPost, "/v1beta/interactions", `{"model":"gemini-2.5-pro","input":"test"}`, nil, e.h.GeminiInteractionsCreate)
+			rec := e.serve(http.MethodPost, "/v1beta/interactions", `{"model":"gemini-2.5-pro","input":"test"}`, nil, e.h.GeminiV1BetaInteractions)
 			require.Equal(t, status, rec.Code, rec.Body.String())
 			require.NotContains(t, rec.Body.String(), "SECRET")
 			require.Len(t, u.calls, 1)
@@ -328,7 +348,7 @@ func TestGeminiInteractionsMalformedSuccessRemainsPending(t *testing.T) {
 		t.Run(body, func(t *testing.T) {
 			e, repo, u := newInteractionEnv(t)
 			u.response = body
-			rec := e.serve(http.MethodPost, "/v1beta/interactions", `{"model":"gemini-2.5-pro","input":"test"}`, nil, e.h.GeminiInteractionsCreate)
+			rec := e.serve(http.MethodPost, "/v1beta/interactions", `{"model":"gemini-2.5-pro","input":"test"}`, nil, e.h.GeminiV1BetaInteractions)
 			require.Equal(t, 502, rec.Code, rec.Body.String())
 			expectedCalls := 1
 			if gjson.Get(body, "id").String() != "" {
@@ -347,7 +367,7 @@ func TestGeminiInteractionsContinueBindsOriginalAccountAndMapsModel(t *testing.T
 	e, repo, u := newInteractionEnv(t)
 	e.accounts[900].Credentials["model_mapping"] = map[string]any{"gemini-2.5-pro": "gemini-upstream"}
 	repo.records["previous"] = &service.GeminiInteraction{ID: 1, PublicID: "previous", UpstreamID: "previous_upstream", APIKeyID: e.apiKey.ID, UserID: e.apiKey.UserID, GroupID: e.group.ID, AccountID: 900, Model: "gemini-2.5-pro"}
-	rec := e.serve(http.MethodPost, "/v1beta/interactions", `{"model":"gemini-2.5-pro","input":[{"type":"text","text":"继续"}],"previous_interaction_id":"previous","tools":[{"type":"google_search"}]}`, nil, e.h.GeminiInteractionsCreate)
+	rec := e.serve(http.MethodPost, "/v1beta/interactions", `{"model":"gemini-2.5-pro","input":[{"type":"text","text":"继续"}],"previous_interaction_id":"previous","tools":[{"type":"google_search"}]}`, nil, e.h.GeminiV1BetaInteractions)
 	require.Equal(t, 200, rec.Code, rec.Body.String())
 	require.Len(t, u.calls, 1)
 	require.Equal(t, "previous_upstream", gjson.Get(u.bodies[0], "previous_interaction_id").String())
@@ -358,7 +378,7 @@ func TestGeminiInteractionsContinueBindsOriginalAccountAndMapsModel(t *testing.T
 
 func TestGeminiInteractionsCancelAndDeleteRequireOwnerAndSettlement(t *testing.T) {
 	e, repo, u := newInteractionEnv(t)
-	create := e.serve(http.MethodPost, "/v1beta/interactions", `{"model":"gemini-2.5-pro","input":"test"}`, nil, e.h.GeminiInteractionsCreate)
+	create := e.serve(http.MethodPost, "/v1beta/interactions", `{"model":"gemini-2.5-pro","input":"test"}`, nil, e.h.GeminiV1BetaInteractions)
 	require.Equal(t, 200, create.Code, create.Body.String())
 	id := gjson.Get(create.Body.String(), "id").String()
 	params := gin.Params{{Key: "interactionID", Value: id}}
@@ -414,7 +434,7 @@ func TestGeminiInteractionsDisconnectDoesNotLoseUsage(t *testing.T) {
 		clientCancel = cancel
 		defer cancel()
 		c.Request = c.Request.WithContext(ctx)
-		e.h.GeminiInteractionsCreate(c)
+		e.h.GeminiV1BetaInteractions(c)
 	})
 	require.Empty(t, rec.Body.String())
 	require.Len(t, e.usage.totals(), 1)
@@ -429,14 +449,14 @@ func TestGeminiInteractionsResponseLimitAndQueryValidation(t *testing.T) {
 	t.Run("response", func(t *testing.T) {
 		e, _, u := newInteractionEnv(t)
 		u.response = `{"id":"up1","padding":"` + strings.Repeat("x", geminiInteractionMaxResponse) + `"}`
-		rec := e.serve(http.MethodPost, "/v1beta/interactions", `{"model":"gemini-2.5-pro","input":"test"}`, nil, e.h.GeminiInteractionsCreate)
+		rec := e.serve(http.MethodPost, "/v1beta/interactions", `{"model":"gemini-2.5-pro","input":"test"}`, nil, e.h.GeminiV1BetaInteractions)
 		require.Equal(t, 502, rec.Code, rec.Body.String())
 		require.Len(t, u.calls, 1)
 		require.Empty(t, e.usage.totals())
 	})
 	t.Run("query", func(t *testing.T) {
 		e, repo, u := newInteractionEnv(t)
-		rec := e.serve(http.MethodPost, "/v1beta/interactions?key=secret", `{"model":"gemini-2.5-pro","input":"test"}`, nil, e.h.GeminiInteractionsCreate)
+		rec := e.serve(http.MethodPost, "/v1beta/interactions?key=secret", `{"model":"gemini-2.5-pro","input":"test"}`, nil, e.h.GeminiV1BetaInteractions)
 		require.Equal(t, 400, rec.Code, rec.Body.String())
 		require.Empty(t, repo.records)
 		require.Empty(t, u.calls)
@@ -455,7 +475,7 @@ func TestGeminiInteractionsPersistBeforePostAndBeforeReturningID(t *testing.T) {
 			e, repo, u := newInteractionEnv(t)
 			repo.createErr = tc.createErr
 			repo.updateErr = tc.updateErr
-			rec := e.serve(http.MethodPost, "/v1beta/interactions", `{"model":"gemini-2.5-pro","input":"test"}`, nil, e.h.GeminiInteractionsCreate)
+			rec := e.serve(http.MethodPost, "/v1beta/interactions", `{"model":"gemini-2.5-pro","input":"test"}`, nil, e.h.GeminiV1BetaInteractions)
 			require.Equal(t, tc.want, rec.Code, rec.Body.String())
 			require.Len(t, u.calls, tc.calls)
 			require.NotContains(t, rec.Body.String(), "up1")
@@ -472,7 +492,7 @@ func TestGeminiInteractionsBackgroundDurableBalanceHold(t *testing.T) {
 				e.h.cfg = &config.Config{RunMode: config.RunModeSimple}
 			}
 			u.response = `{"id":"up1","status":"in_progress"}`
-			rec := e.serve(http.MethodPost, "/v1beta/interactions", `{"model":"gemini-2.5-pro","input":"test","background":true}`, nil, e.h.GeminiInteractionsCreate)
+			rec := e.serve(http.MethodPost, "/v1beta/interactions", `{"model":"gemini-2.5-pro","input":"test","background":true}`, nil, e.h.GeminiV1BetaInteractions)
 			require.Equal(t, 200, rec.Code, rec.Body.String())
 			for _, r := range repo.records {
 				if simple {
@@ -497,7 +517,7 @@ func TestGeminiInteractionsPreflightReleasesPendingButNetworkFailureDoesNot(t *t
 			case "unknown network":
 				u.transportErr = io.ErrUnexpectedEOF
 			}
-			rec := e.serve(http.MethodPost, "/v1beta/interactions", `{"model":"gemini-2.5-pro","input":"test","background":true}`, nil, e.h.GeminiInteractionsCreate)
+			rec := e.serve(http.MethodPost, "/v1beta/interactions", `{"model":"gemini-2.5-pro","input":"test","background":true}`, nil, e.h.GeminiV1BetaInteractions)
 			require.Equal(t, 502, rec.Code, rec.Body.String())
 			require.Len(t, repo.records, 1)
 			for _, r := range repo.records {
@@ -543,7 +563,7 @@ func TestGeminiInteractionsTruncatedTerminalSSEStaysPending(t *testing.T) {
 	e, repo, u := newInteractionEnv(t)
 	u.stream = true
 	u.response = "event: interaction.start\ndata: {\"interaction\":{\"id\":\"up1\",\"status\":\"in_progress\"}}\n\nevent: interaction.completed\ndata: {\"interaction\":{\"id\":\"up1\",\"status\":\"completed\",\"usage\":{\"total_input_tokens\":10,\"total_output_tokens\":3}}}"
-	rec := e.serve(http.MethodPost, "/v1beta/interactions", `{"model":"gemini-2.5-pro","input":"test","stream":true}`, nil, e.h.GeminiInteractionsCreate)
+	rec := e.serve(http.MethodPost, "/v1beta/interactions", `{"model":"gemini-2.5-pro","input":"test","stream":true}`, nil, e.h.GeminiV1BetaInteractions)
 	require.Equal(t, 200, rec.Code, rec.Body.String())
 	require.NotContains(t, rec.Body.String(), `"status":"completed"`)
 	require.Empty(t, e.usage.totals())
@@ -586,7 +606,7 @@ func TestGeminiInteractionsMultilineSSEAndTruncatedUsage(t *testing.T) {
 	e, repo, u := newInteractionEnv(t)
 	u.stream = true
 	u.response = "event: interaction.start\ndata: {\ndata: \"event_type\":\"interaction.start\",\"interaction\":{\"id\":\"up1\",\"status\":\"in_progress\"}}\n\nevent: content.delta\ndata: {\"event_type\":\"content.delta\",\"delta\":{\"type\":\"text\",\"text\":\"你好\"}}\n\n"
-	rec := e.serve(http.MethodPost, "/v1beta/interactions", `{"model":"gemini-2.5-pro","input":"test","stream":true}`, nil, e.h.GeminiInteractionsCreate)
+	rec := e.serve(http.MethodPost, "/v1beta/interactions", `{"model":"gemini-2.5-pro","input":"test","stream":true}`, nil, e.h.GeminiV1BetaInteractions)
 	require.Equal(t, 200, rec.Code, rec.Body.String())
 	require.Contains(t, rec.Body.String(), "你好")
 	require.NotContains(t, rec.Body.String(), `"id":"up1"`)
@@ -598,7 +618,7 @@ func TestGeminiInteractionsMultilineSSEAndTruncatedUsage(t *testing.T) {
 }
 func TestGeminiInteractionsCreateAndPollingChargesOnce(t *testing.T) {
 	e, repo, u := newInteractionEnv(t)
-	rec := e.serve(http.MethodPost, "/v1beta/interactions", `{"model":"gemini-2.5-pro","input":"你是谁","generation_config":{"max_output_tokens":32}}`, nil, e.h.GeminiInteractionsCreate)
+	rec := e.serve(http.MethodPost, "/v1beta/interactions", `{"model":"gemini-2.5-pro","input":"你是谁","generation_config":{"max_output_tokens":32}}`, nil, e.h.GeminiV1BetaInteractions)
 	require.Equal(t, 200, rec.Code, rec.Body.String())
 	id := gjson.Get(rec.Body.String(), "id").String()
 	require.NotEqual(t, "up1", id)
@@ -617,7 +637,7 @@ func TestGeminiInteractionsBackgroundRecoversWithoutClientPolling(t *testing.T) 
 	e, repo, u := newInteractionEnv(t)
 	u.getResponse = u.response
 	u.response = `{"id":"up1","model":"gemini-2.5-pro","status":"in_progress"}`
-	rec := e.serve(http.MethodPost, "/v1beta/interactions", `{"model":"gemini-2.5-pro","input":"你是谁","background":true}`, nil, e.h.GeminiInteractionsCreate)
+	rec := e.serve(http.MethodPost, "/v1beta/interactions", `{"model":"gemini-2.5-pro","input":"你是谁","background":true}`, nil, e.h.GeminiV1BetaInteractions)
 	require.Equal(t, 200, rec.Code, rec.Body.String())
 	id := gjson.Get(rec.Body.String(), "id").String()
 	require.Empty(t, e.usage.totals())
@@ -636,7 +656,7 @@ func TestGeminiInteractionsForeignKeyCannotGetOrContinue(t *testing.T) {
 	repo.records["foreign"] = &service.GeminiInteraction{ID: 1, PublicID: "foreign", APIKeyID: 999, UserID: e.apiKey.UserID, GroupID: e.group.ID, AccountID: 900, UpstreamID: "up1"}
 	rec := e.serve(http.MethodGet, "/v1beta/interactions/foreign", "", gin.Params{{Key: "interactionID", Value: "foreign"}}, e.h.GeminiInteractionsGet)
 	require.Equal(t, 404, rec.Code)
-	rec = e.serve(http.MethodPost, "/v1beta/interactions", `{"model":"gemini-2.5-pro","input":"test","previous_interaction_id":"foreign"}`, nil, e.h.GeminiInteractionsCreate)
+	rec = e.serve(http.MethodPost, "/v1beta/interactions", `{"model":"gemini-2.5-pro","input":"test","previous_interaction_id":"foreign"}`, nil, e.h.GeminiV1BetaInteractions)
 	require.Equal(t, 404, rec.Code)
 	require.Empty(t, u.calls)
 }
@@ -644,10 +664,113 @@ func TestGeminiInteractionsNativeSSE(t *testing.T) {
 	e, _, u := newInteractionEnv(t)
 	u.stream = true
 	u.response = "event: interaction.start\ndata: {\"event_type\":\"interaction.start\",\"interaction\":{\"id\":\"up1\",\"status\":\"in_progress\"}}\n\nevent: content.delta\ndata: {\"event_type\":\"content.delta\",\"delta\":{\"type\":\"text\",\"text\":\"你好\"}}\n\nevent: interaction.completed\ndata: {\"event_type\":\"interaction.completed\",\"interaction\":{\"id\":\"up1\",\"status\":\"completed\",\"usage\":{\"total_input_tokens\":10,\"total_output_tokens\":3}}}\n\n"
-	rec := e.serve(http.MethodPost, "/v1beta/interactions", `{"model":"gemini-2.5-pro","input":"test","stream":true}`, nil, e.h.GeminiInteractionsCreate)
+	rec := e.serve(http.MethodPost, "/v1beta/interactions", `{"model":"gemini-2.5-pro","input":"test","stream":true}`, nil, e.h.GeminiV1BetaInteractions)
 	require.Equal(t, 200, rec.Code, rec.Body.String())
 	require.Contains(t, rec.Header().Get("Content-Type"), "text/event-stream")
 	require.Contains(t, rec.Body.String(), "你好")
 	require.NotContains(t, rec.Body.String(), `"id":"up1"`)
 	require.Len(t, e.usage.totals(), 1)
+}
+
+type interactionsHandlerUpstream struct {
+	service.HTTPUpstream
+	mu         sync.Mutex
+	accountIDs []int64
+	respBody   string
+}
+
+func (u *interactionsHandlerUpstream) Do(req *http.Request, _ string, accountID int64, _ int) (*http.Response, error) {
+	if req.Body != nil {
+		_, _ = io.ReadAll(req.Body)
+	}
+	u.mu.Lock()
+	u.accountIDs = append(u.accountIDs, accountID)
+	body := u.respBody
+	u.mu.Unlock()
+	return &http.Response{
+		StatusCode: http.StatusOK,
+		Header:     http.Header{"Content-Type": []string{"application/json"}},
+		Body:       io.NopCloser(strings.NewReader(body)),
+	}, nil
+}
+
+func (u *interactionsHandlerUpstream) calledAccounts() []int64 {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	return append([]int64(nil), u.accountIDs...)
+}
+
+func TestGeminiV1BetaInteractions_SkipsCodeAssistOAuthAndBills8K(t *testing.T) {
+	env := newCachedBillingEnv(t, 500, 901, 902)
+	// 两套服务同时装配，不能因托管服务存在就跳过官方按张计费。
+	repo := &interactionHandlerRepo{records: map[string]*service.GeminiInteraction{}}
+	env.group.AllowImageGeneration = true
+	// 优先级更高的 Code Assist OAuth 不能承接原生 Interactions。
+	env.accounts[901].Type = service.AccountTypeOAuth
+	env.accounts[901].Priority = 0
+	env.accounts[901].Credentials = map[string]any{"project_id": "code-assist-proj"}
+
+	upstream := &interactionsHandlerUpstream{
+		respBody: `{
+			"id": "v1_int_sticky_902",
+			"object": "interaction",
+			"model": "gemini-nano-banana-3",
+			"status": "completed",
+			"outputs": [
+				{"type": "image", "mime_type": "image/svg+xml", "data": "PHN2Zz48L3N2Zz4="},
+				{"type": "image", "mime_type": "image/png", "data": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="}
+			],
+			"usage": {"total_input_tokens": 40, "total_output_tokens": 2500}
+		}`,
+	}
+	env.h.geminiCompatService = service.NewGeminiMessagesCompatService(
+		&cachedBillingAccountRepo{accounts: env.accounts},
+		nil, nil, nil, nil, nil, upstream, nil, &config.Config{},
+	)
+	env.h.geminiInteractionService = service.NewGeminiInteractionService(repo, env.h.geminiCompatService, env.h.gatewayService, env.h.apiKeyService, nil)
+
+	rec := env.serve(
+		http.MethodPost,
+		"/v1beta/interactions",
+		`{"model":"models/gemini-nano-banana-3","input":"logo","response_format":{"type":"image","image_size":"8K"}}`,
+		nil,
+		env.h.GeminiV1BetaInteractions,
+	)
+
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	require.Equal(t, []int64{902}, upstream.calledAccounts(), "Code Assist OAuth account must be skipped without upstream call")
+	require.Empty(t, repo.records)
+
+	totals := env.waitForUsage(t, 1)
+	require.Len(t, totals, 1)
+	require.InDelta(t, 0.3402, totals[0], 1e-6, "SVG+PNG preview at 8K should bill 1 image at Nano Banana 3 8K default rate")
+	logEntry := env.usage.first()
+	require.Equal(t, 1, logEntry.ImageCount)
+	require.NotNil(t, logEntry.ImageSize)
+	require.Equal(t, service.ImageBillingSize8K, *logEntry.ImageSize)
+}
+
+func TestGeminiV1BetaInteractions_OnlyIncompatibleAccountsReturns400(t *testing.T) {
+	env := newCachedBillingEnv(t, 500, 901)
+	env.group.AllowImageGeneration = true
+	env.accounts[901].Type = service.AccountTypeOAuth
+	env.accounts[901].Credentials = map[string]any{"project_id": "code-assist-only"}
+
+	upstream := &interactionsHandlerUpstream{respBody: `{}`}
+	env.h.geminiCompatService = service.NewGeminiMessagesCompatService(
+		&cachedBillingAccountRepo{accounts: env.accounts},
+		nil, nil, nil, nil, nil, upstream, nil, &config.Config{},
+	)
+
+	rec := env.serve(
+		http.MethodPost,
+		"/v1beta/interactions",
+		`{"model":"gemini-2.5-flash","input":"hello"}`,
+		nil,
+		env.h.GeminiV1BetaInteractions,
+	)
+
+	require.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
+	require.Contains(t, rec.Body.String(), "No compatible Gemini accounts available for Interactions API")
+	require.Empty(t, upstream.calledAccounts())
 }
