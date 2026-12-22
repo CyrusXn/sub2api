@@ -207,6 +207,13 @@ func (s *AccountTestService) FetchOpenAIAccountModels(ctx context.Context, accou
 	if err := json.Unmarshal(projectedBody, &payload); err != nil {
 		return nil, fmt.Errorf("decode OpenAI account models: %w", err)
 	}
+	// 上游只返回 * 时没有可枚举的型号，测试弹窗只提供管理员已配置的具体名称。
+	// 真正的空目录或具体型号不匹配时仍保持为空，不扩大用户端可用范围。
+	if response.wildcardOnly && account.IsOpenAIApiKey() {
+		for _, id := range openAIConfiguredCodexModelIDs([]Account{*account}) {
+			payload.Data = append(payload.Data, openai.Model{ID: id, Object: "model"})
+		}
+	}
 	// Every entry in the picker is labelled by the same rule: the upstream display
 	// name when the catalog has one, otherwise the local catalog name for that model
 	// ID, otherwise the raw ID. Without this the picker mixes "GPT-5.6 Sol" with

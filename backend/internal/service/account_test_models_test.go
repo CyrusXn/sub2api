@@ -105,6 +105,46 @@ func TestFetchOpenAIAccountModelsAPIKeyAppliesAccountModelMapping(t *testing.T) 
 	require.EqualValues(t, 123, alias.Created)
 }
 
+func TestFetchOpenAIAccountModelsWildcardOnlyPicker(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		data string
+		want []string
+	}{
+		{"wildcard", `[{"id":"*"}]`, []string{"alias", "direct"}},
+		{"empty", `[]`, nil},
+		{"pattern", `[{"id":"gpt-*"}]`, nil},
+		{"no match", `[{"id":"other"}]`, nil},
+		{"mixed", `[{"id":"*"},{"id":"direct"}]`, []string{"direct"}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			gateway := newCodexModelsAPIKeyTestService(&codexModelsHTTPUpstreamStub{do: func(_ *http.Request, _ string, _ int64, _ int) (*http.Response, error) {
+				return ordinaryModelsUpstreamResponse(`{"data":` + tt.data + `}`), nil
+			}})
+			svc := &AccountTestService{openaiGatewayService: gateway}
+			account := newCodexModelsAPIKeyTestAccount("https://models.example/v1")
+			account.Credentials["model_mapping"] = map[string]any{"alias": "target", "direct": "direct", "gpt-*": "gpt-*"}
+			models, err := svc.FetchOpenAIAccountModels(context.Background(), account)
+			require.NoError(t, err)
+			var ids []string
+			for _, model := range models {
+				require.NotEmpty(t, model.DisplayName)
+				ids = append(ids, model.ID)
+			}
+			require.ElementsMatch(t, tt.want, ids)
+			if tt.name == "wildcard" {
+				shared, err := gateway.FetchOpenAIModelsList(context.Background(), account)
+				require.NoError(t, err)
+				require.JSONEq(t, `{"object":"list","data":[]}`, string(shared.Body))
+				delete(account.Credentials, "model_mapping")
+				models, err = svc.FetchOpenAIAccountModels(context.Background(), account)
+				require.NoError(t, err)
+				require.Empty(t, models)
+			}
+		})
+	}
+}
+
 func TestFetchOpenAIAccountModelsPreservesEmptyCatalog(t *testing.T) {
 	gateway := newCodexModelsAPIKeyTestService(&codexModelsHTTPUpstreamStub{do: func(_ *http.Request, _ string, _ int64, _ int) (*http.Response, error) {
 		return ordinaryModelsUpstreamResponse(`{"data":[]}`), nil

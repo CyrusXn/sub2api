@@ -34,7 +34,7 @@ func (s *OpenAIGatewayService) FetchOpenAIModelsList(ctx context.Context, accoun
 		if err != nil {
 			return nil, err
 		}
-		body, err := standardOpenAIModelsBody(response.Body, true)
+		body, _, err := standardOpenAIModelsBody(response.Body, true)
 		if err != nil {
 			return nil, invalidOpenAIModelsList(err)
 		}
@@ -56,11 +56,12 @@ func (s *OpenAIGatewayService) FetchOpenAIModelsList(ctx context.Context, accoun
 		if err != nil || response.NotModified {
 			return response, err
 		}
-		body, err := standardOpenAIModelsBody(response.Body, false)
+		body, wildcardOnly, err := standardOpenAIModelsBody(response.Body, false)
 		if err != nil {
 			return nil, invalidOpenAIModelsList(err)
 		}
 		response.Body = body
+		response.wildcardOnly = wildcardOnly
 		response.ETag = codexModelsManifestBodyETag(body)
 		return response, nil
 	}, "")
@@ -102,27 +103,29 @@ func modelCatalogEntries(body []byte, field string) (map[string]json.RawMessage,
 // shape. Manifest entries are rebuilt to a minimal entry set; plain OpenAI lists keep
 // their upstream fields. Both keep display_name, which the admin picker and alias
 // projection read.
-func standardOpenAIModelsBody(body []byte, fromManifest bool) ([]byte, error) {
+func standardOpenAIModelsBody(body []byte, fromManifest bool) ([]byte, bool, error) {
 	field, idField := "data", "id"
 	if fromManifest {
 		field, idField = "models", "slug"
 	}
 	_, entries, err := modelCatalogEntries(body, field)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
+	wildcardOnly := len(entries) > 0
 	models := make([]json.RawMessage, 0, len(entries))
 	seen := make(map[string]struct{}, len(entries))
 	for _, raw := range entries {
 		var entry map[string]json.RawMessage
 		if err := json.Unmarshal(raw, &entry); err != nil || entry == nil {
-			return nil, fmt.Errorf("model entry must be an object")
+			return nil, false, fmt.Errorf("model entry must be an object")
 		}
 		var id string
 		if err := json.Unmarshal(entry[idField], &id); err != nil || strings.TrimSpace(id) == "" {
-			return nil, fmt.Errorf("model entry has no valid %s", idField)
+			return nil, false, fmt.Errorf("model entry has no valid %s", idField)
 		}
 		id = strings.TrimSpace(id)
+		wildcardOnly = wildcardOnly && id == "*"
 		if _, ok := seen[id]; ok || strings.Contains(id, "*") {
 			continue
 		}
@@ -160,14 +163,15 @@ func standardOpenAIModelsBody(body []byte, fromManifest bool) ([]byte, error) {
 		}
 		encoded, err := json.Marshal(entry)
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		models = append(models, encoded)
 	}
-	return json.Marshal(struct {
+	encoded, err := json.Marshal(struct {
 		Object string            `json:"object"`
 		Data   []json.RawMessage `json:"data"`
 	}{Object: "list", Data: models})
+	return encoded, wildcardOnly, err
 }
 
 // projectAccountModelsBody projects upstream entries to public names before

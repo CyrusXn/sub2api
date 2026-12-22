@@ -113,6 +113,8 @@ type OpenAIModelsResponse struct {
 	Body         []byte
 	ETag         string
 	upstreamETag string
+	// 仅供管理端测试区分上游通配目录与真正的空目录，不写入公开响应。
+	wildcardOnly bool
 	// sourceETags lists the upstream catalog ETags of every manifest merged
 	// into this one; empty when the manifest comes from a single upstream.
 	sourceETags                  []string
