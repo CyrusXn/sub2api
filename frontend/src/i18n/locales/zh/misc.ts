@@ -279,39 +279,41 @@ export default {
     // User tour steps
     user: {
       welcome: {
-        title: '👋 欢迎使用 Sub2API',
-        description:
-          '<div style="line-height: 1.8;"><p style="margin-bottom: 16px;">您好！欢迎来到 Sub2API AI 服务平台。</p><p style="margin-bottom: 12px;"><b>🎯 快速开始：</b></p><ul style="margin-left: 20px; margin-bottom: 16px;"><li>🔑 创建 API 密钥</li><li>📋 复制密钥到您的应用</li><li>🚀 开始使用 AI 服务</li></ul><p style="color: #10b981; font-weight: 600;">只需 1 分钟，让我们开始吧 →</p></div>',
-        nextBtn: '开始 🚀',
-        prevBtn: '跳过'
-      },
-      keyManage: {
-        title: '🔑 API 密钥管理',
-        description:
-          '<div style="line-height: 1.7;"><p style="margin-bottom: 12px;">在这里管理您的所有 API 访问密钥。</p><p style="padding: 8px 12px; background: #eff6ff; border-left: 3px solid #3b82f6; border-radius: 4px; font-size: 13px;"><b>📌 什么是 API 密钥？</b><br/>API 密钥是您访问 AI 服务的凭证，就像一把钥匙，让您的应用能够调用 AI 能力。</p><p style="margin-top: 12px; color: #10b981; font-weight: 600;">👉 点击进入密钥页面</p></div>'
+        title: '从创建密钥开始',
+        description: '创建一把 API 密钥，再把它接入你的应用。你可以随时退出，或从右上角的「新人指引」重新开始。'
       },
       createKey: {
-        title: '➕ 创建新密钥',
-        description:
-          '<div style="line-height: 1.7;"><p style="margin-bottom: 12px;">点击按钮创建您的第一个 API 密钥。</p><p style="padding: 8px 12px; background: #f0fdf4; border-left: 3px solid #10b981; border-radius: 4px; font-size: 13px;"><b>💡 提示：</b>创建后密钥只显示一次，请务必复制保存</p><p style="margin-top: 12px; color: #10b981; font-weight: 600;">👉 点击"创建密钥"</p></div>'
+        title: '新建 API 密钥',
+        description: '点击「创建密钥」打开设置。指引不会自动创建密钥或发送请求。'
       },
       keyName: {
-        title: '✏️ 密钥名称',
-        description:
-          '<div style="line-height: 1.7;"><p style="margin-bottom: 12px;">为密钥起一个便于识别的名称。</p><p style="padding: 8px 12px; background: #f0fdf4; border-left: 3px solid #10b981; border-radius: 4px; font-size: 13px;"><b>💡 示例：</b>"我的第一个密钥"、"测试用" 等</p></div>',
-        nextBtn: '下一步'
+        title: '给密钥起名',
+        description: '输入一个容易辨认的名称，例如「日常编程」。不同应用可以分别创建密钥，方便查看用量和停用。'
       },
-      keyGroup: {
-        title: '🎯 选择分组',
-        description:
-          '<div style="line-height: 1.7;"><p style="margin-bottom: 12px;">选择管理员为您分配的服务分组。</p><p style="padding: 8px 12px; background: #eff6ff; border-left: 3px solid #3b82f6; border-radius: 4px; font-size: 13px;"><b>📌 分组说明：</b><br/>不同分组可能有不同的服务质量和计费标准，请根据需要选择。</p></div>',
-        nextBtn: '下一步'
+      smart: {
+        title: '智能选择',
+        description: '默认使用日常均衡。也可选省钱或快速稳定。展开筛选，可指定必须同时可用的模型、黑名单、倍率范围和兜底组。推荐随请求模型和渠道表现变化。'
+      },
+      manual: {
+        title: '手动选择',
+        description: '想自己决定顺序？切换到手动，跨平台添加分组，拖动左侧手柄排序，点 × 移除。不支持模型或没有可调度账号时才跳到下一组。你也可以继续使用智能选择。'
+      },
+      choose: {
+        title: '选择适合你的路由',
+        description: '现在可以切换两种模式，选择偏好或添加分组。手动选择至少添加一组。确认后点击下一步。'
       },
       keySubmit: {
-        title: '🎉 完成创建',
-        description:
-          '<div style="line-height: 1.7;"><p style="margin-bottom: 12px;">点击确认创建您的 API 密钥。</p><div style="padding: 8px 12px; background: #fee2e2; border-left: 3px solid #ef4444; border-radius: 4px; font-size: 13px; margin-bottom: 12px;"><b>⚠️ 重要：</b><ul style="margin: 8px 0 0 16px;"><li>创建后请立即复制密钥（sk-xxx）</li><li>密钥只显示一次，丢失需重新生成</li></ul></div><p style="padding: 8px 12px; background: #f0fdf4; border-left: 3px solid #10b981; border-radius: 4px; font-size: 13px;"><b>🚀 如何使用：</b><br/>将密钥配置到支持 OpenAI 接口的任何客户端（如 ChatBox、OpenCat 等），即可开始使用！</p><p style="margin-top: 12px; color: #10b981; font-weight: 600;">👉 点击"创建"按钮</p></div>'
-      }
+        title: '确认并创建',
+        description: '检查名称、路由和可选的额度限制。准备好后点击「创建」。不想现在创建可以退出指引。'
+      },
+      copy: {
+        title: '复制密钥',
+        description: '在刚创建的密钥旁点击复制。请像保管密码一样保管密钥，不要发到群聊或提交到代码仓库。'
+      },
+      use: {
+        title: '连接客户端',
+        description: '点击「使用」，按客户端示例填写 API 地址和密钥。从模型广场复制可用模型 ID，发送一条短消息，然后到「使用记录」核对实际分组与费用。'
+      },
     }
   },
 

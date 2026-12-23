@@ -281,6 +281,7 @@ export interface PublicSettings {
 }
 
 export interface AuthResponse {
+  show_key_guide?: boolean
   access_token: string
   refresh_token?: string  // New: Refresh Token for token renewal
   expires_in?: number     // New: Access Token expiry time in seconds
@@ -743,7 +744,20 @@ export interface CompositeRouteDecision {
   reason?: string
 }
 
+export type KeyRouting =
+  | { mode: 'manual'; group_ids: number[] }
+  | {
+      mode: 'smart'
+      preference: 'economy' | 'balanced' | 'fast'
+      required_models?: string[]
+      excluded_group_ids?: number[]
+      min_rate?: number
+      max_rate?: number
+      fallback_group_id?: number
+    }
+
 export interface ApiKey {
+  routing?: KeyRouting
   id: number
   user_id: number
   key: string
@@ -776,6 +790,7 @@ export interface ApiKey {
 }
 
 export interface CreateApiKeyRequest {
+  routing?: KeyRouting
   name: string
   group_id?: number | null
   custom_key?: string // Optional custom API Key
@@ -789,6 +804,7 @@ export interface CreateApiKeyRequest {
 }
 
 export interface UpdateApiKeyRequest {
+  routing?: KeyRouting
   name?: string
   group_id?: number | null
   status?: 'active' | 'inactive'

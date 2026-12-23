@@ -28,6 +28,12 @@
 
       <!-- Right: Announcements + Docs + Language + Subscriptions + Balance + User Dropdown -->
       <div class="flex min-w-0 items-center gap-1 sm:gap-3">
+        <button v-if="user && !authStore.isAdmin" type="button" :aria-label="t('keys.route.guide')"
+          class="inline-flex shrink-0 items-center gap-1.5 rounded-lg p-2 text-sm font-medium text-primary-700 hover:bg-primary-50 dark:text-primary-300 dark:hover:bg-primary-500/10"
+          @click="handleReplayGuide">
+          <Icon name="questionCircle" size="md" />
+          <span class="hidden sm:inline">{{ t('keys.route.guide') }}</span>
+        </button>
         <!-- Announcement Bell -->
         <AnnouncementBell v-if="user" />
 

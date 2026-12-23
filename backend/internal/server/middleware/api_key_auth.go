@@ -174,6 +174,11 @@ func apiKeyAuthWithSubscription(apiKeyService *service.APIKeyService, subscripti
 			AbortWithError(c, 401, "USER_INACTIVE", "User account is not active")
 			return
 		}
+		routedKey, routedOK := resolveAPIKeyRoute(c, apiKeyService, apiKey)
+		if !routedOK {
+			return
+		}
+		apiKey = routedKey
 		if abortIfAPIKeyGroupUnavailable(c, apiKey) {
 			return
 		}
@@ -193,6 +198,10 @@ func apiKeyAuthWithSubscription(apiKeyService *service.APIKeyService, subscripti
 			isAsyncImageTaskRead(c.Request.Method, c.Request.URL.Path) ||
 			isStagedFileDelete(c.Request.Method, c.Request.URL.Path)
 
+		deferGroupBilling := apiKey.Routing != nil && isResponsesWebSocketRoute(c)
+		if deferGroupBilling {
+			prepareResponsesRoute(c, apiKeyService, apiKey, subscriptionService, cfg, notifier)
+		}
 		// ── 4. SimpleMode → early return ─────────────────────────────
 
 		if cfg.RunMode == config.RunModeSimple {
@@ -216,7 +225,7 @@ func apiKeyAuthWithSubscription(apiKeyService *service.APIKeyService, subscripti
 		isSubscriptionType := apiKey.Group != nil && apiKey.Group.IsSubscriptionType()
 
 		// 倍率自省不需要订阅数据；/v1/usage 仍保留原有订阅读取行为。
-		if isSubscriptionType && subscriptionService != nil && !billingInfoRequest {
+		if isSubscriptionType && subscriptionService != nil && !billingInfoRequest && !deferGroupBilling {
 			sub, subErr := subscriptionService.GetActiveSubscription(
 				c.Request.Context(),
 				apiKey.User.ID,
@@ -258,15 +267,11 @@ func apiKeyAuthWithSubscription(apiKeyService *service.APIKeyService, subscripti
 
 			// 订阅模式：验证订阅限额
 			if subscription != nil {
-				needsMaintenance, validateErr := subscriptionService.ValidateAndCheckLimits(subscription, apiKey.Group)
-				if needsMaintenance {
-					refreshed, maintenanceErr := subscriptionService.EnsureWindowMaintenance(c.Request.Context(), subscription)
-					if maintenanceErr != nil {
-						AbortWithError(c, 500, "SUBSCRIPTION_MAINTENANCE_FAILED", "Failed to maintain subscription usage windows")
-						return
-					}
-					subscription = refreshed
-					_, validateErr = subscriptionService.ValidateAndCheckLimits(subscription, apiKey.Group)
+				var validateErr error
+				subscription, validateErr = validateRouteSubscription(c.Request.Context(), subscriptionService, subscription, apiKey.Group)
+				if errors.Is(validateErr, errWindowMaintenance) {
+					AbortWithError(c, 500, "SUBSCRIPTION_MAINTENANCE_FAILED", "Failed to maintain subscription usage windows")
+					return
 				}
 				if validateErr != nil {
 					code := "SUBSCRIPTION_INVALID"
@@ -280,7 +285,7 @@ func apiKeyAuthWithSubscription(apiKeyService *service.APIKeyService, subscripti
 					AbortWithError(c, status, code, validateErr.Error())
 					return
 				}
-			} else {
+			} else if !deferGroupBilling {
 				// 非订阅模式 或 订阅模式但 subscriptionService 未注入：回退到余额检查
 				if apiKeyBalanceBelowAuthThreshold(apiKey.User.Balance, cfg) {
 					notifyUserInsufficientBalance(c.Request.Context(), notifier, apiKey.User)
@@ -308,6 +313,21 @@ func apiKeyAuthWithSubscription(apiKeyService *service.APIKeyService, subscripti
 
 		c.Next()
 	}
+}
+
+var errWindowMaintenance = errors.New("订阅窗口维护失败")
+
+func validateRouteSubscription(ctx context.Context, subscriptions *service.SubscriptionService, sub *service.UserSubscription, group *service.Group) (*service.UserSubscription, error) {
+	maintain, err := subscriptions.ValidateAndCheckLimits(sub, group)
+	if !maintain {
+		return sub, err
+	}
+	refreshed, err := subscriptions.EnsureWindowMaintenance(ctx, sub)
+	if err != nil {
+		return nil, errWindowMaintenance
+	}
+	_, err = subscriptions.ValidateAndCheckLimits(refreshed, group)
+	return refreshed, err
 }
 
 func firstInsufficientBalanceNotifier(notifiers []insufficientBalanceNotifier) insufficientBalanceNotifier {

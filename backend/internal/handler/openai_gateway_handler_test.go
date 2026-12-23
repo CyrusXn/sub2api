@@ -3793,7 +3793,14 @@ func runOpenAIResponsesWebSocketUsageLogCase(t *testing.T, tc openAIResponsesWSU
 		}
 		c.Next()
 	})
-	router.GET("/openai/v1/responses", h.ResponsesWebSocket)
+	wsPath := "/openai/v1/responses"
+	if apiKey.Routing != nil {
+		// 多组密钥必须经过真实握手中间件，不能只把锚点分组写入上下文。
+		wsPath = "/v1/responses"
+		router = gin.New()
+		router.Use(gin.HandlerFunc(middleware.NewAPIKeyAuthMiddleware(tc.apiKeyService, nil, cfg)))
+	}
+	router.GET(wsPath, h.ResponsesWebSocket)
 	handlerServer := httptest.NewServer(router)
 	defer handlerServer.Close()
 
@@ -3801,13 +3808,16 @@ func runOpenAIResponsesWebSocketUsageLogCase(t *testing.T, tc openAIResponsesWSU
 	if headers == nil {
 		headers = make(http.Header)
 	}
+	if apiKey.Routing != nil {
+		headers.Set("x-api-key", tc.apiKeyCredential)
+	}
 	if tc.userAgent != nil {
 		headers.Set("User-Agent", *tc.userAgent)
 	}
 	dialCtx, cancelDial := context.WithTimeout(context.Background(), 3*time.Second)
 	clientConn, _, err := coderws.Dial(
 		dialCtx,
-		"ws"+strings.TrimPrefix(handlerServer.URL, "http")+"/openai/v1/responses",
+		"ws"+strings.TrimPrefix(handlerServer.URL, "http")+wsPath,
 		&coderws.DialOptions{HTTPHeader: headers, CompressionMode: coderws.CompressionContextTakeover},
 	)
 	cancelDial()

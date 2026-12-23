@@ -4,6 +4,7 @@
  */
 
 import { defineStore } from 'pinia'
+import { noteGuideLogin } from '@/utils/keyGuide'
 import { ref, computed, readonly } from 'vue'
 import { authAPI, isTotp2FARequired, passkeyAPI, type LoginResponse } from '@/api'
 import { getStoredUserID } from '@/api/tokenRefresh'
@@ -330,6 +331,7 @@ export const useAuthStore = defineStore('auth', () => {
     }
     const { run_mode: _run_mode, ...userData } = response.user
     user.value = userData
+    noteGuideLogin(userData, response.show_key_guide)
 
     // Persist to localStorage
     localStorage.setItem(AUTH_TOKEN_KEY, response.access_token)
@@ -398,6 +400,7 @@ export const useAuthStore = defineStore('auth', () => {
     try {
       const userData = await refreshUser()
       if (session !== sessionVersion) throw sessionChangedError()
+      noteGuideLogin(userData)
       startAutoRefresh()
 
       // Start proactive token refresh if we have refresh token and expiry info

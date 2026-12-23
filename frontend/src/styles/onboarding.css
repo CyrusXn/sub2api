@@ -227,3 +227,22 @@
 .dark .driver-popover-arrow-side-right.driver-popover-arrow { border-right-color: #1e293b !important; }
 .dark .driver-popover-arrow-side-top.driver-popover-arrow { border-top-color: #1e293b !important; }
 .dark .driver-popover-arrow-side-bottom.driver-popover-arrow { border-bottom-color: #1e293b !important; }
+
+body:has(.key-guide-popover) .driver-active-element {
+  outline-color: rgb(99 102 241 / 35%) !important;
+}
+.key-guide-popover .driver-popover-next-btn {
+  background: linear-gradient(115deg, #4f46e5, #7c3aed) !important;
+}
+.key-guide-popover .driver-popover-next-btn:hover {
+  background: linear-gradient(115deg, #4338ca, #6d28d9) !important;
+}
+@media (prefers-reduced-motion: reduce) {
+  .key-guide-popover button { transition: none !important; }
+}
+
+/* 分组选择器弹层通过 Teleport 挂到 body，不在 driver 高亮节点内。 */
+body.driver-active:has([data-tour="key-form-group"].driver-active-element) .select-dropdown-portal,
+body.driver-active:has([data-tour="key-form-group"].driver-active-element) .select-dropdown-portal * {
+  pointer-events: auto;
+}

@@ -17,6 +17,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/ent/predicate"
 	"github.com/Wei-Shaw/sub2api/ent/usagelog"
 	"github.com/Wei-Shaw/sub2api/ent/user"
+	"github.com/Wei-Shaw/sub2api/internal/domain"
 )
 
 // APIKeyUpdate is the builder for updating APIKey entities.
@@ -117,6 +118,18 @@ func (_u *APIKeyUpdate) SetNillableGroupID(v *int64) *APIKeyUpdate {
 // ClearGroupID clears the value of the "group_id" field.
 func (_u *APIKeyUpdate) ClearGroupID() *APIKeyUpdate {
 	_u.mutation.ClearGroupID()
+	return _u
+}
+
+// SetRouting sets the "routing" field.
+func (_u *APIKeyUpdate) SetRouting(v *domain.APIKeyRouting) *APIKeyUpdate {
+	_u.mutation.SetRouting(v)
+	return _u
+}
+
+// ClearRouting clears the value of the "routing" field.
+func (_u *APIKeyUpdate) ClearRouting() *APIKeyUpdate {
+	_u.mutation.ClearRouting()
 	return _u
 }
 
@@ -593,6 +606,12 @@ func (_u *APIKeyUpdate) sqlSave(ctx context.Context) (_node int, err error) {
 	if value, ok := _u.mutation.Name(); ok {
 		_spec.SetField(apikey.FieldName, field.TypeString, value)
 	}
+	if value, ok := _u.mutation.Routing(); ok {
+		_spec.SetField(apikey.FieldRouting, field.TypeJSON, value)
+	}
+	if _u.mutation.RoutingCleared() {
+		_spec.ClearField(apikey.FieldRouting, field.TypeJSON)
+	}
 	if value, ok := _u.mutation.Status(); ok {
 		_spec.SetField(apikey.FieldStatus, field.TypeString, value)
 	}
@@ -904,6 +923,18 @@ func (_u *APIKeyUpdateOne) SetNillableGroupID(v *int64) *APIKeyUpdateOne {
 // ClearGroupID clears the value of the "group_id" field.
 func (_u *APIKeyUpdateOne) ClearGroupID() *APIKeyUpdateOne {
 	_u.mutation.ClearGroupID()
+	return _u
+}
+
+// SetRouting sets the "routing" field.
+func (_u *APIKeyUpdateOne) SetRouting(v *domain.APIKeyRouting) *APIKeyUpdateOne {
+	_u.mutation.SetRouting(v)
+	return _u
+}
+
+// ClearRouting clears the value of the "routing" field.
+func (_u *APIKeyUpdateOne) ClearRouting() *APIKeyUpdateOne {
+	_u.mutation.ClearRouting()
 	return _u
 }
 
@@ -1409,6 +1440,12 @@ func (_u *APIKeyUpdateOne) sqlSave(ctx context.Context) (_node *APIKey, err erro
 	}
 	if value, ok := _u.mutation.Name(); ok {
 		_spec.SetField(apikey.FieldName, field.TypeString, value)
+	}
+	if value, ok := _u.mutation.Routing(); ok {
+		_spec.SetField(apikey.FieldRouting, field.TypeJSON, value)
+	}
+	if _u.mutation.RoutingCleared() {
+		_spec.ClearField(apikey.FieldRouting, field.TypeJSON)
 	}
 	if value, ok := _u.mutation.Status(); ok {
 		_spec.SetField(apikey.FieldStatus, field.TypeString, value)

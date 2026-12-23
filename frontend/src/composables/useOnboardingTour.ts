@@ -4,6 +4,8 @@ import 'driver.js/dist/driver.css'
 import { useAuthStore as useUserStore } from '@/stores/auth'
 import { useOnboardingStore } from '@/stores/onboarding'
 import { useI18n } from 'vue-i18n'
+import { useRouter } from 'vue-router'
+import { consumeGuide, guidePending } from '@/utils/keyGuide'
 import { getAdminSteps, getUserSteps } from '@/components/Guide/steps'
 
 export interface OnboardingOptions {
@@ -13,6 +15,7 @@ export interface OnboardingOptions {
 
 export function useOnboardingTour(options: OnboardingOptions) {
   const { t } = useI18n()
+  const router = useRouter()
   const userStore = useUserStore()
   const onboardingStore = useOnboardingStore()
   const storageVersion = 'v4_interactive' // Bump version for new tour type
@@ -95,6 +98,8 @@ export function useOnboardingTour(options: OnboardingOptions) {
     // 动态获取当前用户角色和步骤
     const isAdmin = userStore.user?.role === 'admin'
     const isSimpleMode = userStore.isSimpleMode
+    if (autoStartTimer) clearTimeout(autoStartTimer)
+    if (!isAdmin && userStore.user) consumeGuide(userStore.user.id)
     const steps = isAdmin ? getAdminSteps(t, isSimpleMode) : getUserSteps(t)
 
     // 确保 DOM 就绪
@@ -110,20 +115,43 @@ export function useOnboardingTour(options: OnboardingOptions) {
       driverInstance.destroy()
     }
 
+    // 先征求用户意愿，再进入密钥页，避免自动指引抢走当前页面。
+    const enterKeys = async () => {
+      if (router.currentRoute.value.path !== '/keys') await router.push('/keys')
+      await nextTick()
+      if (!driverInstance?.isActive()) return
+      if (document.querySelector('[data-tour="key-form-name"]')) driverInstance.moveTo(2)
+      else if (await ensureElement('[data-tour="keys-create-btn"]')) driverInstance?.moveTo(1)
+      else driverInstance?.destroy()
+    }
+
+    const advanceUser = () => {
+      const active = driverInstance?.getActiveElement()
+      if (active instanceof HTMLInputElement && !active.reportValidity()) return
+      if (active?.matches('[data-tour="key-form-group"][data-valid="false"]')) {
+        active.querySelector<HTMLElement>('.select-trigger')?.focus()
+        return
+      }
+      driverInstance?.moveNext()
+    }
+
     // 创建新的 driver 实例并存储到 store
     driverInstance = driver({
       showProgress: true,
       steps,
-      animate: true,
-      allowClose: false, // 禁止点击遮罩关闭
+      animate: !window.matchMedia?.('(prefers-reduced-motion: reduce)').matches,
+      allowClose: !isAdmin,
+      allowKeyboardControl: isAdmin,
       stagePadding: 4,
-      popoverClass: 'theme-tour-popover',
+      popoverClass: isAdmin ? 'theme-tour-popover' : 'theme-tour-popover key-guide-popover',
       nextBtnText: t('common.next'),
       prevBtnText: t('common.back'),
       doneBtnText: t('common.confirm'),
 
       // 导航处理
       onNextClick: async (_el, _step, { config, state }) => {
+        if (!isAdmin && state.activeIndex === 0) return enterKeys()
+        if (!isAdmin && state.activeIndex !== (config.steps?.length ?? 0) - 1) return advanceUser()
         // 如果是最后一步，点击则是"完成"
         if (state.activeIndex === (config.steps?.length ?? 0) - 1) {
           markAsSeen()
@@ -226,7 +254,7 @@ export function useOnboardingTour(options: OnboardingOptions) {
             kbd1.textContent = '←'
             const kbd2 = document.createElement('kbd')
             kbd2.textContent = '→'
-            shortcut1.appendChild(kbd1)
+            if (isAdmin) shortcut1.appendChild(kbd1)
             shortcut1.appendChild(kbd2)
             shortcut1.appendChild(
               document.createTextNode(` ${t('onboarding.navigation.flipPage')}`),
@@ -245,8 +273,9 @@ export function useOnboardingTour(options: OnboardingOptions) {
             shortcutsEl.appendChild(shortcut2)
             leftContainer.appendChild(shortcutsEl)
 
-            if (prevBtnEl) rightContainer.appendChild(prevBtnEl)
-            if (nextBtnEl) rightContainer.appendChild(nextBtnEl)
+            // 主题样式强制展示按钮，不能把指引刻意隐藏的导航按钮重新插入。
+            if (prevBtnEl && (isAdmin || currentStep.popover?.showButtons?.includes('previous'))) rightContainer.appendChild(prevBtnEl)
+            if (nextBtnEl && (isAdmin || !isInteractiveStep(currentStep))) rightContainer.appendChild(nextBtnEl)
 
             footerEl.innerHTML = ''
             footerEl.appendChild(leftContainer)
@@ -384,7 +413,8 @@ export function useOnboardingTour(options: OnboardingOptions) {
             }
 
             htmlElement.addEventListener('click', clickHandler, { once: true })
-            htmlElement.addEventListener('keydown', keyHandler)
+            // 用户指引里的原生按钮需保留回车和空格触发的真实点击，才能打开创建弹窗。
+            if (isAdmin) htmlElement.addEventListener('keydown', keyHandler)
 
             currentClickListener = {
               element: htmlElement,
@@ -414,6 +444,7 @@ export function useOnboardingTour(options: OnboardingOptions) {
     globalKeyboardHandler = (e: KeyboardEvent) => {
       if (!driverInstance?.isActive()) return
 
+      if (!isAdmin && e.target instanceof HTMLElement && e.target.closest('[role="listbox"]')) return
       if (e.key === 'Escape') {
         e.preventDefault()
         e.stopPropagation()
@@ -423,6 +454,20 @@ export function useOnboardingTour(options: OnboardingOptions) {
         return
       }
 
+      if (!isAdmin && driverInstance.getActiveIndex() === 0 && ['Enter', 'ArrowRight'].includes(e.key)) {
+        e.preventDefault()
+        e.stopPropagation()
+        void enterKeys()
+        return
+      }
+      if (!isAdmin) {
+        if (e.target instanceof HTMLElement && e.target.closest('button, summary, [data-tour="key-form-group"]')) return
+        if (e.key === 'Enter' || (e.key === 'ArrowRight' && !(e.target instanceof HTMLInputElement))) {
+          e.preventDefault()
+          if (!isInteractiveStep(steps[driverInstance.getActiveIndex() ?? 0])) advanceUser()
+        }
+        return
+      }
       if (e.key === 'ArrowRight') {
         const target = e.target as HTMLElement
         // 允许在输入框中使用方向键
@@ -484,7 +529,7 @@ export function useOnboardingTour(options: OnboardingOptions) {
         }
         driverInstance!.moveNext()
       }
-      else if (e.key === 'ArrowLeft') {
+      else if (e.key === 'ArrowLeft' && isAdmin) {
         const target = e.target as HTMLElement
         // 允许在输入框中使用方向键
         if (['INPUT', 'TEXTAREA', 'SELECT'].includes(target?.tagName) || target?.isContentEditable) {
@@ -531,21 +576,21 @@ export function useOnboardingTour(options: OnboardingOptions) {
       return
     }
 
-    // 简易模式下禁用新手引导
-    if (userStore.isSimpleMode) {
-      return
-    }
-
-    // 只在管理员+标准模式下自动启动
-    const isAdmin = userStore.user?.role === 'admin'
-    if (!isAdmin) {
-      return
-    }
-
-    if (!options.autoStart || hasSeen()) return
-    autoStartTimer = setTimeout(() => {
+    const user = userStore.user
+    if (!options.autoStart || !user) return
+    if (user.role === 'admin' ? userStore.isSimpleMode || hasSeen() : !guidePending(user.id)) return
+    const startWhenReady = () => {
+      if (userStore.user?.id !== user.id || onboardingStore.isDriverActive()) return
+      if (user.role === 'user') {
+        if (!guidePending(user.id)) return
+        if (document.querySelector('[role="dialog"]')) {
+          autoStartTimer = setTimeout(startWhenReady, TIMING.AUTO_START_DELAY_MS)
+          return
+        }
+      }
       void startTour()
-    }, TIMING.AUTO_START_DELAY_MS)
+    }
+    autoStartTimer = setTimeout(startWhenReady, TIMING.AUTO_START_DELAY_MS)
   })
 
   onUnmounted(() => {

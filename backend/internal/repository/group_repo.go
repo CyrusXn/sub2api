@@ -733,6 +733,15 @@ func groupPlatformPriorityOrder(descending bool) func(*entsql.Selector) {
 }
 
 func (r *groupRepository) ListActive(ctx context.Context) ([]service.Group, error) {
+	return r.listActive(ctx, true)
+}
+
+// 路由按账号目录判断可用性，无需在每次请求时额外汇总全站账号数量。
+func (r *groupRepository) ListActiveForRouting(ctx context.Context) ([]service.Group, error) {
+	return r.listActive(ctx, false)
+}
+
+func (r *groupRepository) listActive(ctx context.Context, withCounts bool) ([]service.Group, error) {
 	groups, err := r.client.Group.Query().
 		Where(group.StatusEQ(service.StatusActive)).
 		Order(
@@ -755,6 +764,9 @@ func (r *groupRepository) ListActive(ctx context.Context) ([]service.Group, erro
 		groupIDs = append(groupIDs, g.ID)
 	}
 
+	if !withCounts {
+		return outGroups, nil
+	}
 	counts, err := r.loadAccountCounts(ctx, groupIDs)
 	if err == nil {
 		for i := range outGroups {

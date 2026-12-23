@@ -470,6 +470,16 @@ func GroupIDNotNil() predicate.APIKey {
 	return predicate.APIKey(sql.FieldNotNull(FieldGroupID))
 }
 
+// RoutingIsNil applies the IsNil predicate on the "routing" field.
+func RoutingIsNil() predicate.APIKey {
+	return predicate.APIKey(sql.FieldIsNull(FieldRouting))
+}
+
+// RoutingNotNil applies the NotNil predicate on the "routing" field.
+func RoutingNotNil() predicate.APIKey {
+	return predicate.APIKey(sql.FieldNotNull(FieldRouting))
+}
+
 // StatusEQ applies the EQ predicate on the "status" field.
 func StatusEQ(v string) predicate.APIKey {
 	return predicate.APIKey(sql.FieldEQ(FieldStatus, v))

@@ -5,6 +5,7 @@ import (
 	"log/slog"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/handler/dto"
@@ -77,6 +78,7 @@ func captchaProof(turnstileToken, tencentTicket, tencentRandstr string) service.
 
 // AuthResponse 认证响应格式（匹配前端期望）
 type AuthResponse struct {
+	ShowKeyGuide bool      `json:"show_key_guide"`
 	AccessToken  string    `json:"access_token"`
 	RefreshToken string    `json:"refresh_token,omitempty"` // 新增：Refresh Token
 	ExpiresIn    int       `json:"expires_in,omitempty"`    // 新增：Access Token有效期（秒）
@@ -100,6 +102,11 @@ func (h *AuthHandler) respondWithTokenPair(c *gin.Context, user *service.User) {
 	respondWithTokenPair(c, h.authService, user)
 }
 
+// 登录响应使用本次登录前读取的时间，避免刷新个人资料重复弹出指引。
+func showKeyGuide(user *service.User, now time.Time) bool {
+	return user != nil && user.Role == service.RoleUser && (user.LastLoginAt == nil || now.Sub(*user.LastLoginAt) >= 30*24*time.Hour)
+}
+
 func respondWithTokenPair(c *gin.Context, authService *service.AuthService, user *service.User) {
 	if err := ensureLoginUserActive(user); err != nil {
 		response.ErrorFrom(c, err)
@@ -116,13 +123,15 @@ func respondWithTokenPair(c *gin.Context, authService *service.AuthService, user
 			return
 		}
 		response.Success(c, AuthResponse{
-			AccessToken: token,
-			TokenType:   "Bearer",
-			User:        dto.UserFromService(user),
+			ShowKeyGuide: showKeyGuide(user, time.Now()),
+			AccessToken:  token,
+			TokenType:    "Bearer",
+			User:         dto.UserFromService(user),
 		})
 		return
 	}
 	response.Success(c, AuthResponse{
+		ShowKeyGuide: showKeyGuide(user, time.Now()),
 		AccessToken:  tokenPair.AccessToken,
 		RefreshToken: tokenPair.RefreshToken,
 		ExpiresIn:    tokenPair.ExpiresIn,

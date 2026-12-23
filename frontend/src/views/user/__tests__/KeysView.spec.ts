@@ -63,6 +63,7 @@ vi.mock('@/api', () => ({
   keysAPI: {
     list: listKeys,
     create: vi.fn(),
+    previewRouting: vi.fn(),
     update: updateKey,
     delete: vi.fn(),
     toggleStatus: vi.fn(),
@@ -88,6 +89,7 @@ vi.mock('@/stores/app', () => ({
 
 vi.mock('@/stores/onboarding', () => ({
   useOnboardingStore: () => ({
+    getDriverInstance: () => null,
     isCurrentStep,
     nextStep,
   }),
@@ -285,6 +287,7 @@ describe('user KeysView column settings', () => {
     listKeys.mockReset()
     updateKey.mockReset()
     vi.mocked(keysAPI.create).mockReset()
+    vi.mocked(keysAPI.previewRouting).mockReset().mockResolvedValue({ group_ids: [1, 2], models: ['a', 'b'] })
     getPublicSettings.mockReset()
     getDashboardApiKeysUsage.mockReset()
     getAvailableGroups.mockReset()
@@ -756,12 +759,13 @@ describe('user KeysView column settings', () => {
       rate_multiplier: 1,
       subscription_type: 'standard',
     }))
-    const groupSelect = (wrapper: VueWrapper) => wrapper.findComponent('[data-tour="key-form-group"]')
+    const groupSelect = (wrapper: VueWrapper) => wrapper.findComponent('[data-test="add-route"]')
     const optionIds = (wrapper: VueWrapper) => groupSelect(wrapper).props('options').map((option: { value: number }) => option.value)
     const chooseProvider = (wrapper: VueWrapper, value: string) => wrapper.get(`input[name="key-provider"][value="${value}"]`).setValue()
-    const openCreate = async () => {
+    const openCreate = async (manual = true) => {
       const wrapper = await mountView()
       await wrapper.get('[data-tour="keys-create-btn"]').trigger('click')
+      if (manual) await wrapper.get('[data-tour="route-manual"]').trigger('click')
       return wrapper
     }
 
@@ -773,7 +777,6 @@ describe('user KeysView column settings', () => {
       const wrapper = await mountView('/keys?returnTo=/workspace&tab=video')
       expect(wrapper.find('#key-form').exists()).toBe(true)
       await wrapper.get('[data-tour="key-form-name"]').setValue('Video key')
-      await groupSelect(wrapper).vm.$emit('update:modelValue', 1)
       vi.mocked(keysAPI.create).mockResolvedValue(createApiKey())
       await wrapper.get('#key-form').trigger('submit')
       await flushPromises()
@@ -781,9 +784,8 @@ describe('user KeysView column settings', () => {
     })
 
     it('普通创建成功留在密钥列表，不回跳工作台', async () => {
-      const wrapper = await openCreate()
+      const wrapper = await openCreate(false)
       await wrapper.get('[data-tour="key-form-name"]').setValue('Normal key')
-      await groupSelect(wrapper).vm.$emit('update:modelValue', 1)
       vi.mocked(keysAPI.create).mockResolvedValue(createApiKey())
       await wrapper.get('#key-form').trigger('submit')
       await flushPromises()
@@ -800,7 +802,44 @@ describe('user KeysView column settings', () => {
       await wrapper.get('#key-form').trigger('submit')
       await flushPromises()
       expect(updateKey).toHaveBeenCalledOnce()
+      expect(updateKey.mock.calls[0][1].routing).toEqual({ mode: 'manual', group_ids: [1] })
       expect(wrapper.vm.$router.currentRoute.value.path).toBe('/keys')
+    })
+
+    it('旧密钥仅改名时保留原本的单组授权方式', async () => {
+      listKeys.mockResolvedValue({ items: [{ ...createApiKey(), group_id: 2 }], total: 1 })
+      const wrapper = await mountView()
+      await getButtonByText(wrapper, 'common.edit').trigger('click')
+      await wrapper.get('[data-tour="key-form-name"]').setValue('Renamed')
+      await wrapper.get('#key-form').trigger('submit')
+      expect(updateKey.mock.calls[0][1]).not.toHaveProperty('routing')
+      expect(updateKey.mock.calls[0][1]).not.toHaveProperty('group_id')
+    })
+
+    it('编辑回显原有智能筛选并更新偏好', async () => {
+      const routing = { mode: 'smart', preference: 'fast', required_models: ['a'], excluded_group_ids: [3], min_rate: 0, max_rate: 2, fallback_group_id: 2 }
+      listKeys.mockResolvedValue({ items: [{ ...createApiKey(), group_id: 1, routing }], total: 1 })
+      const wrapper = await mountView()
+      await getButtonByText(wrapper, 'common.edit').trigger('click')
+      expect(wrapper.get('[data-pref="fast"]').attributes('aria-pressed')).toBe('true')
+      expect(wrapper.get('details').attributes('open')).toBeDefined()
+      await wrapper.get('[data-pref="economy"]').trigger('click')
+      await wrapper.get('#key-form').trigger('submit')
+      expect(updateKey.mock.calls[0][1].routing).toEqual({ ...routing, preference: 'economy' })
+    })
+
+    it('引导只在创建成功后前进，分页时仍可操作新密钥', async () => {
+      const wrapper = await openCreate(false)
+      isCurrentStep.mockReturnValue(true)
+      vi.mocked(keysAPI.create).mockRejectedValueOnce(new Error('failed')).mockResolvedValueOnce({ ...createApiKey(), id: 33, name: 'Guide key' })
+      await wrapper.get('#key-form').trigger('submit')
+      await flushPromises()
+      expect(nextStep).not.toHaveBeenCalled()
+      await wrapper.get('#key-form').trigger('submit')
+      await flushPromises()
+      expect(nextStep).toHaveBeenCalledOnce()
+      expect(wrapper.get('[data-tour="copy-key"]').element.parentElement?.textContent).toContain('Guide key')
+      expect(wrapper.find('[data-tour="use-key"]').exists()).toBe(true)
     })
 
     it('不接受任意外部回跳地址，也不自动弹出创建窗口', async () => {
@@ -808,7 +847,6 @@ describe('user KeysView column settings', () => {
       expect(wrapper.find('#key-form').exists()).toBe(false)
       await wrapper.get('[data-tour="keys-create-btn"]').trigger('click')
       await wrapper.get('[data-tour="key-form-name"]').setValue('Safe key')
-      await groupSelect(wrapper).vm.$emit('update:modelValue', 1)
       vi.mocked(keysAPI.create).mockResolvedValue(createApiKey())
       await wrapper.get('#key-form').trigger('submit')
       await flushPromises()
@@ -828,22 +866,79 @@ describe('user KeysView column settings', () => {
       expect(wrapper.findAllComponents({ name: 'Select' })[0].props('options')).toHaveLength(14)
     })
 
-    it('clears the previous group on provider change and submits only the newly selected group', async () => {
+    it.each(['economy', 'balanced', 'fast'])('默认均衡，智能 %s 不要求手动分组', async preference => {
+      const wrapper = await openCreate(false)
+      expect(wrapper.get('[data-pref="balanced"]').attributes('aria-pressed')).toBe('true')
+      expect(wrapper.find('[data-test="add-route"]').exists()).toBe(false)
+      await wrapper.get(`[data-pref="${preference}"]`).trigger('click')
+      await wrapper.get('[data-tour="key-form-name"]').setValue('Smart')
+      vi.mocked(keysAPI.create).mockResolvedValue(createApiKey())
+      await wrapper.get('#key-form').trigger('submit')
+      await flushPromises()
+      const args = vi.mocked(keysAPI.create).mock.calls[0]
+      expect(args[1]).toBeUndefined()
+      expect(args[8]).toMatchObject({ mode: 'smart', preference })
+    })
+
+    it('跨平台保留添加顺序、阻止重复、支持键盘排序和删除', async () => {
       const wrapper = await openCreate()
       await wrapper.get('[data-tour="key-form-name"]').setValue('My key')
-      await groupSelect(wrapper).vm.$emit('update:modelValue', 1)
-      await chooseProvider(wrapper, 'domestic')
-      expect(groupSelect(wrapper).props('modelValue')).toBeNull()
       await wrapper.get('#key-form').trigger('submit')
       expect(keysAPI.create).not.toHaveBeenCalled()
       expect(showError).toHaveBeenCalledWith('keys.groupRequired')
-
+      await groupSelect(wrapper).vm.$emit('update:modelValue', 1)
+      expect(optionIds(wrapper)).toEqual([])
+      await chooseProvider(wrapper, 'domestic')
       await groupSelect(wrapper).vm.$emit('update:modelValue', 5)
+      await groupSelect(wrapper).vm.$emit('update:modelValue', 4)
+      const order = () => wrapper.findAll('[data-route-id]').map(row => row.attributes('data-route-id'))
+      expect(order()).toEqual(['1', '5', '4'])
+      await wrapper.get('[data-route-id="5"] .route-handle').trigger('keydown', { key: 'ArrowUp' })
+      expect(order()).toEqual(['5', '1', '4'])
+      await wrapper.get('[data-route-id="4"] button:last-child').trigger('click')
+      await wrapper.get('[data-tour="route-smart"]').trigger('click')
+      await wrapper.get('[data-tour="route-manual"]').trigger('click')
+      expect(order()).toEqual(['5', '1'])
       vi.mocked(keysAPI.create).mockResolvedValue({ ...createApiKey(), group_id: 5 })
       await wrapper.get('#key-form').trigger('submit')
       await flushPromises()
-      expect(keysAPI.create).toHaveBeenCalledOnce()
-      expect(vi.mocked(keysAPI.create).mock.calls[0].slice(0, 2)).toEqual(['My key', 5])
+      const args = vi.mocked(keysAPI.create).mock.calls[0]
+      expect(args.slice(0, 2)).toEqual(['My key', 5])
+      expect(args[8]).toEqual({ mode: 'manual', group_ids: [5, 1] })
+    })
+
+    it('智能筛选保留零倍率、校验范围并阻止兜底与黑名单重叠', async () => {
+      const wrapper = await openCreate(false)
+      const choose = async (id: string, value: unknown) => {
+        wrapper.findComponent(`#route-${id}`).vm.$emit('update:modelValue', value)
+        await nextTick()
+      }
+      await choose('models', ['a', 'b'])
+      await choose('fallback', 2)
+      await choose('excluded', [2, 3])
+      expect(wrapper.findComponent('#route-fallback').props('modelValue')).toBeNull()
+      await choose('fallback', 4)
+      await wrapper.get('[data-rate="min"]').setValue('2')
+      await wrapper.get('[data-rate="max"]').setValue('1')
+      await wrapper.get('#key-form').trigger('submit')
+      expect(showError).toHaveBeenCalledWith('keys.route.rangeError')
+      expect(keysAPI.create).not.toHaveBeenCalled()
+      await wrapper.get('[data-rate="min"]').setValue('0')
+      vi.mocked(keysAPI.create).mockResolvedValue(createApiKey())
+      await wrapper.get('#key-form').trigger('submit')
+      await flushPromises()
+      expect(vi.mocked(keysAPI.create).mock.calls[0][8]).toEqual({mode: 'smart', preference: 'balanced', required_models: ['a','b'], excluded_group_ids: [2,3], min_rate: 0, max_rate: 1, fallback_group_id: 4})
+    })
+
+    it('没有匹配时保留模型选项，允许重新筛选', async () => {
+      const wrapper = await openCreate(false)
+      await vi.waitFor(() => expect(wrapper.text()).toContain('Shared group 1'))
+      vi.mocked(keysAPI.previewRouting).mockResolvedValue({group_ids: [], models: ['a', 'b']})
+      await wrapper.get('[data-rate="max"]').setValue('0')
+      await vi.waitFor(() => expect(wrapper.text()).toContain('keys.route.empty'))
+      expect(wrapper.findComponent('#route-models').props('options')).toHaveLength(2)
+      await wrapper.get('#key-form').trigger('submit')
+      expect(keysAPI.create).not.toHaveBeenCalled()
     })
 
     it('defaults to a provider with available groups and disables empty categories', async () => {
@@ -878,6 +973,7 @@ describe('user KeysView column settings', () => {
       await groupSelect(wrapper).vm.$emit('update:modelValue', 5)
       await wrapper.get('[data-test="close-dialog"]').trigger('click')
       await wrapper.get('[data-tour="keys-create-btn"]').trigger('click')
+      await wrapper.get('[data-tour="route-manual"]').trigger('click')
       expect(optionIds(wrapper)).toEqual([1])
       expect(groupSelect(wrapper).props('modelValue')).toBeNull()
       await wrapper.get('[data-test="close-dialog"]').trigger('click')

@@ -2919,7 +2919,11 @@ type openAIWSTurnBillingAPIKeys struct {
 func (k *openAIWSTurnBillingAPIKeys) begin(ctx context.Context, apiKeyService *service.APIKeyService, turn int, conn *service.APIKey) context.Context {
 	turnKey := conn
 	if turn > 1 && apiKeyService != nil {
-		turnKey = refreshOpenAIWSTurnBillingAPIKey(ctx, apiKeyService, conn)
+		if conn != nil && conn.Routing != nil {
+			turnKey = apiKeyService.RefreshRoutedBillingGroup(ctx, conn)
+		} else {
+			turnKey = refreshOpenAIWSTurnBillingAPIKey(ctx, apiKeyService, conn)
+		}
 	}
 	k.set(turn, turnKey)
 	return withOpenAIWSTurnBillingGroup(ctx, turnKey)
@@ -3317,6 +3321,16 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 	// 全部候选值逐一校验，任一未命中即拒绝。
 	if rewrittenSubagentModel {
 		firstModelCandidates = requestmodel.FromBodyCandidates("", "application/json", firstMessage)
+	}
+	if apiKey.Routing != nil {
+		selected, routeErr := middleware2.ResolveResponsesKeyRoute(c, reqModel)
+		if routeErr != nil {
+			closeOpenAIClientWS(wsConn, coderws.StatusPolicyViolation, "No eligible group for this request")
+			return
+		}
+		apiKey = selected
+		ctx = c.Request.Context()
+		reqLog = reqLog.With(zap.Any("selected_group_id", apiKey.GroupID))
 	}
 	if blocked := blockedModelAllowlistCandidate(apiKey.Group, firstModelCandidates); blocked != "" {
 		service.MarkOpsClientBusinessLimited(c, service.OpsClientBusinessLimitedReasonLocalModelConfiguration)
@@ -3899,6 +3913,10 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 				}
 				if model == "" {
 					model = reqModel
+				}
+				// 多组密钥按首帧模型绑定账号、分组和订阅；换模型必须重新选路。
+				if apiKey.Routing != nil && model != reqModel {
+					return newOpenAIWSUnsupportedModelSwitchError(model)
 				}
 				// 分组级模型白名单：后续 turn 同样校验客户端模型（省略 model 时
 				// 沿用会话实际生效模型，含 session.update 轮换后的模型），不通过

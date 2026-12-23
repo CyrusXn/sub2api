@@ -28,9 +28,10 @@
             :placeholder="t('keys.selectGroup')"
             :disabled="submitting"
             :aria-label="t('keys.groupLabel')"
-            searchable
+            :searchable="true"
             data-test="group-input"
           />
+          <p v-if="enabled.group_id" class="text-xs text-amber-600 dark:text-amber-400">{{ t('keys.route.bulk') }}</p>
         </div>
 
         <div class="space-y-2">

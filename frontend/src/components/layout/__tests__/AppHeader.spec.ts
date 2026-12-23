@@ -8,7 +8,8 @@ import Select from '@/components/common/Select.vue'
 
 enableAutoUnmount(afterEach)
 
-const { getRealtimeMetrics, authStore } = vi.hoisted(() => ({
+const { getRealtimeMetrics, authStore, replay } = vi.hoisted(() => ({
+  replay: vi.fn(),
   getRealtimeMetrics: vi.fn(),
   authStore: {
     isAdmin: true,
@@ -41,7 +42,7 @@ vi.mock('@/stores', () => ({
     toggleMobileSidebar: vi.fn()
   }),
   useAuthStore: () => authStore,
-  useOnboardingStore: () => ({ replay: vi.fn() })
+  useOnboardingStore: () => ({ replay })
 }))
 
 vi.mock('@/stores/adminSettings', () => ({
@@ -119,6 +120,14 @@ describe('AppHeader 管理员实时性能', () => {
 
     await vi.advanceTimersByTimeAsync(30_000)
     expect(getRealtimeMetrics).toHaveBeenCalledTimes(2)
+  })
+
+  it('普通用户直接从顶部按钮重新开始指引', async () => {
+    authStore.isAdmin = false
+    authStore.user.role = 'user'
+    const { wrapper } = await mountHeader()
+    await wrapper.get('[aria-label="keys.route.guide"]').trigger('click')
+    expect(replay).toHaveBeenCalledOnce()
   })
 
   it('普通用户不显示，也不请求管理员实时性能接口', async () => {

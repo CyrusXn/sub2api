@@ -15,6 +15,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/ent/group"
 	"github.com/Wei-Shaw/sub2api/ent/usagelog"
 	"github.com/Wei-Shaw/sub2api/ent/user"
+	"github.com/Wei-Shaw/sub2api/internal/domain"
 )
 
 // APIKeyCreate is the builder for creating a APIKey entity.
@@ -96,6 +97,12 @@ func (_c *APIKeyCreate) SetNillableGroupID(v *int64) *APIKeyCreate {
 	if v != nil {
 		_c.SetGroupID(*v)
 	}
+	return _c
+}
+
+// SetRouting sets the "routing" field.
+func (_c *APIKeyCreate) SetRouting(v *domain.APIKeyRouting) *APIKeyCreate {
+	_c.mutation.SetRouting(v)
 	return _c
 }
 
@@ -531,6 +538,10 @@ func (_c *APIKeyCreate) createSpec() (*APIKey, *sqlgraph.CreateSpec) {
 		_spec.SetField(apikey.FieldName, field.TypeString, value)
 		_node.Name = value
 	}
+	if value, ok := _c.mutation.Routing(); ok {
+		_spec.SetField(apikey.FieldRouting, field.TypeJSON, value)
+		_node.Routing = value
+	}
 	if value, ok := _c.mutation.Status(); ok {
 		_spec.SetField(apikey.FieldStatus, field.TypeString, value)
 		_node.Status = value
@@ -778,6 +789,24 @@ func (u *APIKeyUpsert) UpdateGroupID() *APIKeyUpsert {
 // ClearGroupID clears the value of the "group_id" field.
 func (u *APIKeyUpsert) ClearGroupID() *APIKeyUpsert {
 	u.SetNull(apikey.FieldGroupID)
+	return u
+}
+
+// SetRouting sets the "routing" field.
+func (u *APIKeyUpsert) SetRouting(v *domain.APIKeyRouting) *APIKeyUpsert {
+	u.Set(apikey.FieldRouting, v)
+	return u
+}
+
+// UpdateRouting sets the "routing" field to the value that was provided on create.
+func (u *APIKeyUpsert) UpdateRouting() *APIKeyUpsert {
+	u.SetExcluded(apikey.FieldRouting)
+	return u
+}
+
+// ClearRouting clears the value of the "routing" field.
+func (u *APIKeyUpsert) ClearRouting() *APIKeyUpsert {
+	u.SetNull(apikey.FieldRouting)
 	return u
 }
 
@@ -1203,6 +1232,27 @@ func (u *APIKeyUpsertOne) UpdateGroupID() *APIKeyUpsertOne {
 func (u *APIKeyUpsertOne) ClearGroupID() *APIKeyUpsertOne {
 	return u.Update(func(s *APIKeyUpsert) {
 		s.ClearGroupID()
+	})
+}
+
+// SetRouting sets the "routing" field.
+func (u *APIKeyUpsertOne) SetRouting(v *domain.APIKeyRouting) *APIKeyUpsertOne {
+	return u.Update(func(s *APIKeyUpsert) {
+		s.SetRouting(v)
+	})
+}
+
+// UpdateRouting sets the "routing" field to the value that was provided on create.
+func (u *APIKeyUpsertOne) UpdateRouting() *APIKeyUpsertOne {
+	return u.Update(func(s *APIKeyUpsert) {
+		s.UpdateRouting()
+	})
+}
+
+// ClearRouting clears the value of the "routing" field.
+func (u *APIKeyUpsertOne) ClearRouting() *APIKeyUpsertOne {
+	return u.Update(func(s *APIKeyUpsert) {
+		s.ClearRouting()
 	})
 }
 
@@ -1841,6 +1891,27 @@ func (u *APIKeyUpsertBulk) UpdateGroupID() *APIKeyUpsertBulk {
 func (u *APIKeyUpsertBulk) ClearGroupID() *APIKeyUpsertBulk {
 	return u.Update(func(s *APIKeyUpsert) {
 		s.ClearGroupID()
+	})
+}
+
+// SetRouting sets the "routing" field.
+func (u *APIKeyUpsertBulk) SetRouting(v *domain.APIKeyRouting) *APIKeyUpsertBulk {
+	return u.Update(func(s *APIKeyUpsert) {
+		s.SetRouting(v)
+	})
+}
+
+// UpdateRouting sets the "routing" field to the value that was provided on create.
+func (u *APIKeyUpsertBulk) UpdateRouting() *APIKeyUpsertBulk {
+	return u.Update(func(s *APIKeyUpsert) {
+		s.UpdateRouting()
+	})
+}
+
+// ClearRouting clears the value of the "routing" field.
+func (u *APIKeyUpsertBulk) ClearRouting() *APIKeyUpsertBulk {
+	return u.Update(func(s *APIKeyUpsert) {
+		s.ClearRouting()
 	})
 }
 

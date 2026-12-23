@@ -304,19 +304,26 @@ func openAIProfitControlVetoReason(ctx context.Context, account *Account) (bool,
 	if gate == nil || account == nil {
 		return false, ""
 	}
+	reason := profitControlRateVetoReason(account, gate.threshold)
+	if reason != "" {
+		openAIProfitControlObserverInstance.recordVeto(gate.groupID, gate.platform, gate.threshold, reason)
+		return true, reason
+	}
+	return false, ""
+}
+
+// 路由预筛与实际抢槽使用同一判断；预筛不重复计入调度否决统计。
+func profitControlRateVetoReason(account *Account, threshold float64) string {
 	if account.RateMultiplier == nil ||
 		math.IsNaN(*account.RateMultiplier) ||
 		math.IsInf(*account.RateMultiplier, 0) ||
 		*account.RateMultiplier < 0 {
-		openAIProfitControlObserverInstance.recordVeto(gate.groupID, gate.platform, gate.threshold, openAIProfitFilterReasonInvalidAccountRate)
-		return true, openAIProfitFilterReasonInvalidAccountRate
+		return openAIProfitFilterReasonInvalidAccountRate
 	}
-	upstream := *account.RateMultiplier
-	if profitControlOverThreshold(upstream, gate.threshold) {
-		openAIProfitControlObserverInstance.recordVeto(gate.groupID, gate.platform, gate.threshold, openAIProfitFilterReasonThreshold)
-		return true, openAIProfitFilterReasonThreshold
+	if profitControlOverThreshold(*account.RateMultiplier, threshold) {
+		return openAIProfitFilterReasonThreshold
 	}
-	return false, ""
+	return ""
 }
 
 // OpenAIProfitControlVeto 是 handler 层槽位获取后终检的公开入口：语义与调度

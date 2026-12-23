@@ -224,11 +224,12 @@ type APIKeyAuthCacheInvalidator interface {
 
 // CreateAPIKeyRequest 创建API Key请求
 type CreateAPIKeyRequest struct {
-	Name        string   `json:"name"`
-	GroupID     *int64   `json:"group_id"`
-	CustomKey   *string  `json:"custom_key"`   // 可选的自定义key
-	IPWhitelist []string `json:"ip_whitelist"` // IP 白名单
-	IPBlacklist []string `json:"ip_blacklist"` // IP 黑名单
+	Routing     *APIKeyRouting `json:"routing,omitempty"`
+	Name        string         `json:"name"`
+	GroupID     *int64         `json:"group_id"`
+	CustomKey   *string        `json:"custom_key"`   // 可选的自定义key
+	IPWhitelist []string       `json:"ip_whitelist"` // IP 白名单
+	IPBlacklist []string       `json:"ip_blacklist"` // IP 黑名单
 
 	// Quota fields
 	Quota         float64 `json:"quota"`           // Quota limit in USD (0 = unlimited)
@@ -242,11 +243,12 @@ type CreateAPIKeyRequest struct {
 
 // UpdateAPIKeyRequest 更新API Key请求
 type UpdateAPIKeyRequest struct {
-	Name        *string   `json:"name"`
-	GroupID     *int64    `json:"group_id"`
-	Status      *string   `json:"status"`
-	IPWhitelist *[]string `json:"ip_whitelist"` // IP 白名单（nil 不修改，空数组清空）
-	IPBlacklist *[]string `json:"ip_blacklist"` // IP 黑名单（nil 不修改，空数组清空）
+	Routing     *APIKeyRouting `json:"routing,omitempty"`
+	Name        *string        `json:"name"`
+	GroupID     *int64         `json:"group_id"`
+	Status      *string        `json:"status"`
+	IPWhitelist *[]string      `json:"ip_whitelist"` // IP 白名单（nil 不修改，空数组清空）
+	IPBlacklist *[]string      `json:"ip_blacklist"` // IP 黑名单（nil 不修改，空数组清空）
 
 	// Quota fields
 	Quota           *float64   `json:"quota"`       // Quota limit in USD (nil = no change, 0 = unlimited)
@@ -298,6 +300,7 @@ type RateLimitCacheInvalidator interface {
 }
 
 type APIKeyService struct {
+	router                    *keyRouter
 	apiKeyRepo                APIKeyRepository
 	userRepo                  UserRepository
 	groupRepo                 GroupRepository
@@ -525,6 +528,12 @@ func (s *APIKeyService) Create(ctx context.Context, userID int64, req CreateAPIK
 		}
 	}
 
+	if req.Routing != nil {
+		req.GroupID, err = s.routeAnchor(ctx, userID, req.Routing)
+		if err != nil {
+			return nil, err
+		}
+	}
 	// 验证分组权限（如果指定了分组）
 	if req.GroupID != nil {
 		group, err := s.groupRepo.GetByID(ctx, *req.GroupID)
@@ -588,6 +597,7 @@ func (s *APIKeyService) Create(ctx context.Context, userID int64, req CreateAPIK
 		Key:         key,
 		Name:        html.EscapeString(req.Name),
 		GroupID:     req.GroupID,
+		Routing:     req.Routing,
 		Status:      StatusActive,
 		IPWhitelist: req.IPWhitelist,
 		IPBlacklist: req.IPBlacklist,
@@ -854,6 +864,12 @@ func (s *APIKeyService) Update(ctx context.Context, id int64, userID int64, req 
 		fields.Name = true
 	}
 
+	if req.Routing != nil {
+		req.GroupID, err = s.routeAnchor(ctx, userID, req.Routing)
+		if err != nil {
+			return nil, err
+		}
+	}
 	if req.GroupID != nil {
 		// 验证分组权限
 		user, err := s.userRepo.GetByID(ctx, userID)
@@ -871,6 +887,8 @@ func (s *APIKeyService) Update(ctx context.Context, id int64, userID int64, req 
 		}
 
 		apiKey.GroupID = req.GroupID
+		apiKey.Group = group
+		apiKey.Routing = req.Routing
 		fields.GroupID = true
 	}
 
@@ -1085,6 +1103,10 @@ func (s *APIKeyService) GetBillingGroupInfo(ctx context.Context, groupID int64, 
 // - 标准类型分组：公开的（非专属）或用户被明确允许的
 // - 订阅类型分组：用户有有效订阅的
 func (s *APIKeyService) GetAvailableGroups(ctx context.Context, userID int64) ([]Group, error) {
+	return s.availableGroups(ctx, userID, false)
+}
+
+func (s *APIKeyService) availableGroups(ctx context.Context, userID int64, routing bool) ([]Group, error) {
 	// 获取用户信息
 	user, err := s.userRepo.GetByID(ctx, userID)
 	if err != nil {
@@ -1092,7 +1114,13 @@ func (s *APIKeyService) GetAvailableGroups(ctx context.Context, userID int64) ([
 	}
 
 	// 获取所有活跃分组
-	allGroups, err := s.groupRepo.ListActive(ctx)
+	list := s.groupRepo.ListActive
+	if repo, ok := s.groupRepo.(interface {
+		ListActiveForRouting(context.Context) ([]Group, error)
+	}); routing && ok {
+		list = repo.ListActiveForRouting
+	}
+	allGroups, err := list(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("list active groups: %w", err)
 	}

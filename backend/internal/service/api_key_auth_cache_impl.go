@@ -14,8 +14,8 @@ import (
 	"github.com/dgraph-io/ristretto"
 )
 
-// 合并定制计费字段和 8K 图片定价后，不复用任一旧快照。
-const apiKeyAuthSnapshotVersion = 30
+// 旧快照缺少路由约束，不能回退到仅使用锚点分组。
+const apiKeyAuthSnapshotVersion = 31
 
 type apiKeyAuthCacheConfig struct {
 	l1Size        int
@@ -341,6 +341,7 @@ func (s *APIKeyService) snapshotFromAPIKey(ctx context.Context, apiKey *APIKey) 
 		APIKeyID:    apiKey.ID,
 		UserID:      apiKey.UserID,
 		GroupID:     apiKey.GroupID,
+		Routing:     apiKey.Routing,
 		Name:        apiKey.Name,
 		Status:      apiKey.Status,
 		IPWhitelist: apiKey.IPWhitelist,
@@ -456,6 +457,7 @@ func (s *APIKeyService) snapshotToAPIKey(key string, snapshot *APIKeyAuthSnapsho
 		ID:          snapshot.APIKeyID,
 		UserID:      snapshot.UserID,
 		GroupID:     snapshot.GroupID,
+		Routing:     snapshot.Routing,
 		Key:         key,
 		Name:        snapshot.Name,
 		Status:      snapshot.Status,
