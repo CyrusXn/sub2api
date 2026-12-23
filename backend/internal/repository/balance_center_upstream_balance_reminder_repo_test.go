@@ -119,9 +119,11 @@ func TestUpstreamSiteBalanceObservationRoundsAutomaticRechargeAmount(t *testing.
 
 func TestZQuantAutomaticRechargeExcludesBonus(t *testing.T) {
 	for _, tc := range []struct{ delta, want float64 }{
-		{20, 20}, {49.9, 50}, {50, 50}, {50.3, 50}, {50.5, 50}, {75.75, 75}, {101, 100}, {202, 200}, {505, 500}, {5050, 5000},
+		{4, 10}, {10, 10}, {10.01, 20}, {20, 20}, {49.9, 50}, {50, 50}, {50.3, 50}, {50.5, 50}, {50.50000000001, 50},
+		{50.51, 100}, {75.75, 100}, {96.15, 100}, {97.11, 100}, {101, 100}, {101.01, 200}, {202, 200}, {300, 500},
+		{505, 500}, {1010, 1000}, {2020, 2000}, {5050, 5000}, {6060, 6000},
 	} {
-		require.Equal(t, tc.want, upstreamAutomaticRechargeAmount("sub2api.zquant.site", tc.delta))
+		require.Equal(t, tc.want, upstreamAutomaticRechargeAmount("sub2api.zquant.site", tc.delta), "净增 %v", tc.delta)
 	}
 	require.Equal(t, 100.0, upstreamAutomaticRechargeAmount("other.example", 50.5))
 }
