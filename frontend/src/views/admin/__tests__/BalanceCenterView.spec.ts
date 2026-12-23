@@ -114,7 +114,12 @@ describe('BalanceCenterView', () => {
     wrapper.unmount()
   })
 
-  it.each([[20, 1, '20'], [50.3, 1, '50'], [50.5, 1, '50'], [75.75, 1, '75'], [101, 1, '100'], [505, 0.1, '50']])('ZQuant 净增 %s、系数 %s，剔除赠送后建议 %s', async (delta, scale, expected) => {
+  it.each([
+    [4, 1, '10'], [10, 1, '10'], [10.01, 1, '20'], [20, 1, '20'], [50.3, 1, '50'], [50.5, 1, '50'],
+    [50.50000000001, 1, '50'], [50.51, 1, '100'], [75.75, 1, '100'], [96.15, 1, '100'], [97.11, 1, '100'],
+    [101, 1, '100'], [101.01, 1, '200'], [202, 1, '200'], [300, 1, '500'], [505, 1, '500'], [505, 0.1, '50'],
+    [1010, 1, '1000'], [2020, 1, '2000'], [5050, 1, '5000'], [6060, 1, '6000']
+  ])('ZQuant 净增 %s、系数 %s，按到账档位建议实付 %s', async (delta, scale, expected) => {
     const host = 'sub2api.zquant.site'
     api.sites.mockResolvedValue([{ ...sites[0], normalized_domain: host }])
     api.listUpstreamSites.mockResolvedValue([{ host, account_ids: [10], recharge_conversion_scale: scale }])

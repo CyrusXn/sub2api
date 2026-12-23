@@ -72,7 +72,7 @@
           <div>
             <h2 id="recharge-entry-title" class="text-sm font-semibold text-gray-900 dark:text-white">{{ t('admin.balanceCenter.addRecharge') }}</h2>
             <p v-if="rechargeSuggestion" data-test="recharge-suggestion" class="mt-1 max-w-2xl text-xs text-amber-700 dark:text-amber-300">
-              {{ t(rechargeSuggestion.bonus ? 'admin.balanceCenter.reminder.zquantSuggestion' : 'admin.balanceCenter.reminder.suggestion', rechargeSuggestion) }}
+              {{ t(rechargeSuggestion.zquant ? 'admin.balanceCenter.reminder.zquantSuggestion' : 'admin.balanceCenter.reminder.suggestion', rechargeSuggestion) }}
             </p>
           </div>
           <form class="flex items-end gap-2" @submit.prevent="createSite">
@@ -238,7 +238,7 @@ const amounts = reactive<Record<number, string>>({})
 const entryReady = ref(false)
 const rechargeInputs = new Map<number, HTMLInputElement>()
 const autoFilledAmounts = new Map<number, string>()
-const rechargeSuggestion = ref<{ delta: number; currency: string; scale: number; bonus: boolean }>()
+const rechargeSuggestion = ref<{ delta: number; currency: string; scale: number; zquant: boolean }>()
 const activeTab = ref<ActiveTab>('add')
 const sitesLoading = ref(false)
 const recordsLoading = ref(false)
@@ -301,15 +301,17 @@ watch([() => route.query, entryReady], async ([query, ready], _previous, onClean
   if (!Number.isFinite(convertedDelta) || convertedDelta <= 0 || convertedDelta > Number.MAX_SAFE_INTEGER) return
   activeTab.value = 'add'
   const canPrefill = !amounts[site.id] || autoFilledAmounts.get(site.id) === String(amounts[site.id])
-  // 与自动审核一致：先换算，ZQuant 满 50 的自定义金额也有赠送，不能再向上跳档。
-  const bonus = host === 'sub2api.zquant.site' && convertedDelta >= 50
-  const suggestion = String(bonus
-    ? Math.max(50, Math.round(convertedDelta / 1.01 * 100) / 100)
+  // 与自动审核一致：用含赠送的到账额匹配净增，但预填的是实付档位。
+  const zquant = host === 'sub2api.zquant.site'
+  const suggestion = String(zquant
+    ? [10, 20, 50, 100, 200, 500, 1000, 2000, 5000].find(tier =>
+        convertedDelta <= tier * (tier >= 50 ? 1.01 : 1) + 1e-9
+      ) ?? Math.round(convertedDelta / 1.01 * 100) / 100
     : [1, 5, 10, 20, 50, 100, 200, 300, 500].find(amount => amount >= convertedDelta) ?? Math.ceil(convertedDelta / 100) * 100)
   if (canPrefill) {
     amounts[site.id] = suggestion
     autoFilledAmounts.set(site.id, suggestion)
-    rechargeSuggestion.value = { delta, currency: typeof query.recharge_currency === 'string' ? query.recharge_currency.slice(0, 12) : '', scale, bonus }
+    rechargeSuggestion.value = { delta, currency: typeof query.recharge_currency === 'string' ? query.recharge_currency.slice(0, 12) : '', scale, zquant }
   }
   await nextTick()
   if (cancelled) return

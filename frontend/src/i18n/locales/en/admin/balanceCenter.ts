@@ -12,7 +12,7 @@ export default {
     alertSettingsSaved: 'Low balance alert settings saved',
     invalidLowBalanceThreshold: 'The low balance threshold must be a number greater than or equal to 0',
     reminder: {
-      zquantSuggestion: 'Balance increased by {delta} {currency}. The estimate uses the conversion scale {scale} and excludes the 1% ZQuant bonus on payments of CNY 50 or more. Check the payment record before saving.',
+      zquantSuggestion: 'Balance increased by {delta} {currency}. The estimate uses scale {scale} and ZQuant presets, excluding the 1% bonus on payments of CNY 50 or more. For custom top-ups, enter the actual amount paid.',
       detectedIncrease: 'Total detected increase',
       suggestion: 'Detected an increase of {delta} {currency}. Applied the recharge conversion scale {scale}, then prefilled the next recharge denomination. No currency conversion was applied. Verify the actual CNY payment before saving.',
       title: 'Recharge review',

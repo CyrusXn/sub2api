@@ -19,9 +19,19 @@ func NewUpstreamSiteBalanceReminderRepository(db *sql.DB) service.UpstreamSiteBa
 func upstreamAutomaticRechargeAmount(host string, delta float64) float64 {
 	// 与余额中心的充值预填档位一致。只容忍浮点差值误差，避免恰好在档位的金额被抬到下一档。
 	const tolerance = 1e-9
-	// ZQuant 实付满 50 赠 1%，自定义金额也适用。两次采样间有消费时，净增可能略低于 50.50。
-	if strings.EqualFold(strings.TrimSuffix(host, "."), "sub2api.zquant.site") && delta >= 50 {
-		return max(50, math.Round(delta/1.01*100)/100)
+	// 两次采样间可能有消费，按能覆盖净增的最小到账档位反推实付，满 50 赠 1%。
+	if strings.EqualFold(strings.TrimSuffix(host, "."), "sub2api.zquant.site") {
+		for _, tier := range [...]float64{10, 20, 50, 100, 200, 500, 1000, 2000, 5000} {
+			credited := tier
+			if tier >= 50 {
+				credited *= 1.01
+			}
+			if delta <= credited+tolerance {
+				return tier
+			}
+		}
+		// 超出快捷档位时按自定义充值估算，不能截断到 5000。
+		return math.Round(delta/1.01*100) / 100
 	}
 	for _, tier := range [...]float64{1, 5, 10, 20, 50, 100, 200, 300, 500} {
 		if delta <= tier+tolerance {

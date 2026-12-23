@@ -12,7 +12,7 @@ export default {
     alertSettingsSaved: '低余额告警设置已保存',
     invalidLowBalanceThreshold: '低余额阈值必须是大于或等于 0 的数字',
     reminder: {
-      zquantSuggestion: '检测到余额增加 {delta} {currency}。按换算系数 {scale} 和 ZQuant 满 50 元赠 1% 的规则估算实付金额，请核对付款记录后保存。',
+      zquantSuggestion: '余额增加 {delta} {currency}。按系数 {scale} 换算后，优先匹配 ZQuant 快捷充值档位，实付金额不含满 50 元赠送的 1%。自定义充值请按实际付款额修改。',
       title: '充值审核提醒',
       increased: '余额增加',
       detectedIncrease: '累计检测增加',
