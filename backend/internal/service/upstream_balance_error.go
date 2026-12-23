@@ -13,22 +13,37 @@ func isUpstreamInsufficientBalanceError(statusCode int, body []byte) bool {
 	if statusCode < http.StatusBadRequest || hasOpenAIExplicitRequestErrorCode(body) {
 		return false
 	}
+	return upstreamBillingStopMessage(body) != ""
+}
+
+// 调度仍按原规则处理这三类上游拒绝，但通知不能将配额或消费上限当成钱包余额。
+func upstreamBillingStopMessage(body []byte) string {
 	if isOpenAIImagesInsufficientBalance(body) {
-		return true
+		return openAIUpstreamInsufficientBalanceMessage
 	}
 	values := upstreamErrorStringValues(body, "error.code", "error.message", "error.type", "error", "message", "code", "type", "detail", "detail.code", "detail.message", "response.error.code", "response.error.type", "response.error.message")
 	if !gjson.ValidBytes(body) {
 		values = append(values, string(body))
 	}
+	var reason string
 	for _, value := range values {
 		normalized := strings.ToLower(strings.NewReplacer("_", " ", "-", " ").Replace(value))
-		for _, marker := range []string{"insufficient balance", "insufficient account balance", "insufficient quota", "credit balance is too low", "balance is insufficient", "billing hard limit reached", "余额不足", "额度不足"} {
+		if strings.Contains(normalized, "billing hard limit reached") {
+			return upstreamBillingLimitMessage
+		}
+		if strings.Contains(normalized, "insufficient quota") || strings.Contains(normalized, "额度不足") {
+			reason = upstreamQuotaMessage
+		}
+		for _, marker := range []string{"insufficient balance", "insufficient account balance", "credit balance is too low", "balance is insufficient", "余额不足"} {
 			if strings.Contains(normalized, marker) {
-				return true
+				if strings.Contains(normalized, "insufficient balance or billing issue") {
+					return upstreamBillingUnknownMessage
+				}
+				return openAIUpstreamInsufficientBalanceMessage
 			}
 		}
 	}
-	return false
+	return reason
 }
 
 // 明确的来源和错误语义优先于 HTTP 包装状态；不能将上游欠费伪装成用户欠费。
@@ -173,11 +188,25 @@ func openAIRequestErrorClientStatus(status int) int {
 	return http.StatusBadRequest
 }
 
-const openAIUpstreamInsufficientBalanceMessage = "上游账号余额不足，请充值后手动恢复调度"
+const (
+	legacyUpstreamBalanceMessage             = "上游账号余额不足，请充值后手动恢复调度"
+	openAIUpstreamInsufficientBalanceMessage = "上游返回余额不足，表示当时的请求被拒绝，请核对上游钱包及密钥额度"
+	upstreamQuotaMessage                     = "上游返回可用配额不足，请核对密钥、分组或套餐额度"
+	upstreamBillingLimitMessage              = "上游返回已达到计费上限，请核对消费限额"
+	upstreamBillingUnknownMessage            = "上游返回计费或配额异常，具体原因未确认"
+)
 const openAIUpstreamInsufficientBalanceReason = GatewayFailureReason("openai_upstream_insufficient_balance")
 
+func isUpstreamBillingStopMessage(message string) bool {
+	switch message {
+	case legacyUpstreamBalanceMessage, openAIUpstreamInsufficientBalanceMessage, upstreamQuotaMessage, upstreamBillingLimitMessage, upstreamBillingUnknownMessage:
+		return true
+	}
+	return false
+}
+
 func isOpenAIUpstreamBalanceStopped(account *Account) bool {
-	return account != nil && account.Status == StatusError && account.ErrorMessage == openAIUpstreamInsufficientBalanceMessage
+	return account != nil && account.Status == StatusError && isUpstreamBillingStopMessage(account.ErrorMessage)
 }
 
 // 对象字段可能混有用户回显，不能将整个 JSON 对象转成字符串参与错误分类。

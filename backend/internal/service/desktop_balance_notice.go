@@ -26,21 +26,45 @@ var countDesktopBalanceRejection = redis.NewScript(`
 redis.call('HSETNX', KEYS[1], 'epoch', ARGV[1])
 redis.call('HINCRBY', KEYS[1], 'rejections', 1)
 redis.call('EXPIRE', KEYS[1], ARGV[2])
-return 1
+if ARGV[3] == '0' or redis.call('HGET', KEYS[1], 'email_queued') then return '' end
+redis.call('HSETNX', KEYS[1], 'email_event', ARGV[1])
+return redis.call('HGET', KEYS[1], 'email_event')
+`)
+
+// 只有入队成功才停止重试。并发请求复用同一事件键，由持久队列唯一约束兜底。
+var confirmBalanceRejectionEmail = redis.NewScript(`
+if redis.call('HGET', KEYS[1], 'email_event') == ARGV[1] then
+    return redis.call('HSET', KEYS[1], 'email_queued', 1)
+end
+return 0
 `)
 
 func desktopBalanceKey(userID int64) string {
 	return "desktop:balance:rejections:" + strconv.FormatInt(userID, 10)
 }
 
-func (s *BalanceNotifyService) recordDesktopBalanceRejection(ctx context.Context, userID int64) {
+func (s *BalanceNotifyService) recordDesktopBalanceRejection(ctx context.Context, userID int64, email bool) string {
 	if s.redisClient == nil {
-		return
+		return ""
 	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 200*time.Millisecond)
 	defer cancel()
-	if err := countDesktopBalanceRejection.Run(ctx, s.redisClient, []string{desktopBalanceKey(userID)}, uuid.NewString(), int64(desktopBalanceRejectionRetention.Seconds())).Err(); err != nil {
+	event, err := countDesktopBalanceRejection.Run(ctx, s.redisClient, []string{desktopBalanceKey(userID)}, uuid.NewString(), int64(desktopBalanceRejectionRetention.Seconds()), email).Text()
+	if err != nil {
 		slog.Warn("余额不足桌面提醒计数失败", "user_id", userID)
+	}
+	return event
+}
+
+func (s *BalanceNotifyService) resetBalanceRejectionEmail(ctx context.Context, userID int64) {
+	if s == nil || s.redisClient == nil || s.insufficientBalanceOutbox == nil {
+		return
+	}
+	// 余额恢复只结束邮件告警，桌面拒绝计数仍按原游标递增。
+	ctx, cancel := context.WithTimeout(ctx, 200*time.Millisecond)
+	defer cancel()
+	if err := s.redisClient.HDel(ctx, desktopBalanceKey(userID), "email_event", "email_queued").Err(); err != nil {
+		slog.Warn("重置余额不足邮件状态失败", "user_id", userID)
 	}
 }
 

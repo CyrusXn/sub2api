@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"html"
 	"log/slog"
-	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -14,6 +13,8 @@ import (
 
 const (
 	alertEmailOutboxDefaultBatchWindow  = time.Minute
+	alertEmailOutboxMinInterval         = 30 * time.Second
+	alertEmailOutboxLifetime            = 15 * time.Minute
 	alertEmailOutboxDefaultRetryDelay   = 2 * time.Minute
 	alertEmailOutboxDefaultClaimLease   = 2 * time.Minute
 	alertEmailOutboxDefaultPollInterval = time.Second
@@ -62,6 +63,7 @@ type AlertEmailOutboxRepository interface {
 	ClaimAlertEmailBatch(context.Context, time.Time, time.Duration, int) ([]*AlertEmailOutboxItem, error)
 	MarkAlertEmailBatchSent(context.Context, []int64, time.Time, string, string, bool) error
 	RetryAlertEmailBatch(context.Context, []int64, string, time.Time) error
+	DiscardAlertEmailBatch(context.Context, []int64) error
 }
 
 type AlertEmailOutboxEnqueuer interface {
@@ -69,13 +71,16 @@ type AlertEmailOutboxEnqueuer interface {
 }
 
 type AlertEmailOutboxService struct {
-	repository AlertEmailOutboxRepository
-	sender     BalanceCenterEmailSender
-	options    AlertEmailOutboxOptions
-	stopCh     chan struct{}
-	startOnce  sync.Once
-	stopOnce   sync.Once
-	wg         sync.WaitGroup
+	repository  AlertEmailOutboxRepository
+	sender      BalanceCenterEmailSender
+	options     AlertEmailOutboxOptions
+	stopCh      chan struct{}
+	startOnce   sync.Once
+	stopOnce    sync.Once
+	wg          sync.WaitGroup
+	runMu       sync.Mutex
+	pausedUntil time.Time
+	backoff     time.Duration
 }
 
 func NewAlertEmailOutboxService(repository AlertEmailOutboxRepository, sender BalanceCenterEmailSender, options AlertEmailOutboxOptions) *AlertEmailOutboxService {
@@ -117,15 +122,20 @@ func (s *AlertEmailOutboxService) Enqueue(ctx context.Context, input *AlertEmail
 	return s.repository.EnqueueAlertEmail(ctx, &queued)
 }
 
-// RunOnce 认领到期告警；余额不足请求逐条投递，不合并到同一收件人的汇总邮件。
+// RunOnce 仓储每次只认领同一收件人的一个窗口，单次最多发一封。
 func (s *AlertEmailOutboxService) RunOnce(ctx context.Context, now time.Time) (int, error) {
 	if s == nil || s.repository == nil || s.sender == nil {
 		return 0, errors.New("告警邮件队列服务不可用")
 	}
+	s.runMu.Lock()
+	defer s.runMu.Unlock()
 	if now.IsZero() {
 		now = time.Now().UTC()
 	} else {
 		now = now.UTC()
+	}
+	if now.Before(s.pausedUntil) {
+		return 0, nil
 	}
 	items, err := s.repository.ClaimAlertEmailBatch(ctx, now, s.options.ClaimLease, s.options.BatchSize)
 	if err != nil {
@@ -135,48 +145,70 @@ func (s *AlertEmailOutboxService) RunOnce(ctx context.Context, now time.Time) (i
 		return 0, nil
 	}
 
-	byRecipient := make(map[string][]*AlertEmailOutboxItem)
-	var batches [][]*AlertEmailOutboxItem
+	var batch []*AlertEmailOutboxItem
+	var expired []int64
 	for _, item := range items {
 		if item == nil || strings.TrimSpace(item.Recipient) == "" {
-			continue
+			return 0, errors.New("邮件批次缺少收件人")
 		}
-		if item.SourceType == AlertEmailSourceUserInsufficientBalance {
-			batches = append(batches, []*AlertEmailOutboxItem{item})
-			continue
-		}
-		recipient := strings.ToLower(strings.TrimSpace(item.Recipient))
-		byRecipient[recipient] = append(byRecipient[recipient], item)
-	}
-	recipients := make([]string, 0, len(byRecipient))
-	for recipient := range byRecipient {
-		recipients = append(recipients, recipient)
-	}
-	sort.Strings(recipients)
-	for _, recipient := range recipients {
-		batches = append(batches, byRecipient[recipient])
-	}
-
-	processed := 0
-	var runErrors []error
-	for _, batch := range batches {
-		recipient := strings.ToLower(strings.TrimSpace(batch[0].Recipient))
-		processed += len(batch)
-		ids := alertEmailOutboxIDs(batch)
-		subject, body := buildAlertEmailOutboxMessage(batch)
-		if sendErr := s.sender.SendEmail(ctx, recipient, subject, body); sendErr != nil {
-			reason := truncateString(redactOpsAlertEmailText(sendErr.Error()), 1000)
-			if retryErr := s.repository.RetryAlertEmailBatch(ctx, ids, reason, now.Add(s.options.RetryDelay)); retryErr != nil {
-				runErrors = append(runErrors, fmt.Errorf("重试告警邮件批次失败: %w", retryErr))
+		switch item.SourceType {
+		case AlertEmailSourceBalanceCenter, AlertEmailSourceOpsAlert, AlertEmailSourceAccountSchedulingError, AlertEmailSourceUserInsufficientBalance:
+			if !item.CreatedAt.IsZero() && now.Sub(item.CreatedAt) >= alertEmailOutboxLifetime {
+				expired = append(expired, item.ID)
+				continue
 			}
-			runErrors = append(runErrors, fmt.Errorf("发送告警汇总邮件失败: %w", sendErr))
-			continue
 		}
-		if markErr := s.repository.MarkAlertEmailBatchSent(ctx, ids, now, subject, body, containsBalanceAlert(batch)); markErr != nil {
-			runErrors = append(runErrors, fmt.Errorf("确认告警邮件批次失败: %w", markErr))
+		if len(batch) > 0 && !strings.EqualFold(batch[0].Recipient, item.Recipient) {
+			return 0, errors.New("邮件批次收件人不一致")
+		}
+		batch = append(batch, item)
+	}
+	if len(expired) > 0 {
+		if err := s.repository.DiscardAlertEmailBatch(ctx, expired); err != nil {
+			return 0, fmt.Errorf("丢弃过期告警失败: %w", err)
 		}
 	}
-	return processed, errors.Join(runErrors...)
+	if len(batch) == 0 {
+		return 0, nil
+	}
+	recipient := strings.ToLower(strings.TrimSpace(batch[0].Recipient))
+	ids := alertEmailOutboxIDs(batch)
+	subject, body := buildAlertEmailOutboxMessage(batch)
+	// 主节点共用同一 SMTP 账号，成功和失败均需限速，不能下一秒换一封继续登录。
+	s.pausedUntil = now.Add(alertEmailOutboxMinInterval)
+	if sendErr := s.sender.SendEmail(ctx, recipient, subject, body); sendErr != nil {
+		reason := truncateString(redactOpsAlertEmailText(sendErr.Error()), 1000)
+		retryAt := now.Add(s.options.RetryDelay)
+		if shouldPauseAlertSMTP(sendErr) {
+			if s.backoff == 0 {
+				s.backoff = s.options.RetryDelay
+			} else {
+				s.backoff = min(30*time.Minute, 2*s.backoff)
+			}
+			retryAt = now.Add(s.backoff)
+			if retryAt.After(s.pausedUntil) {
+				s.pausedUntil = retryAt
+			}
+		}
+		retryErr := s.repository.RetryAlertEmailBatch(ctx, ids, reason, retryAt)
+		return len(batch), errors.Join(fmt.Errorf("发送告警汇总邮件失败: %w", sendErr), retryErr)
+	}
+	s.backoff = 0
+	if err := s.repository.MarkAlertEmailBatchSent(ctx, ids, now, subject, body, containsBalanceAlert(batch)); err != nil {
+		return len(batch), fmt.Errorf("确认告警邮件批次失败: %w", err)
+	}
+	return len(batch), nil
+}
+
+func shouldPauseAlertSMTP(err error) bool {
+	text := strings.ToLower(err.Error())
+	// SMTP 535 也可能是认证失败，同样不应逐封重复登录；不改变原始失败分类。
+	for _, marker := range []string{"smtp auth: 535", "frequency limit", "too frequent", "rate limit", "too many login", "too many messages", "频率限制", "频繁"} {
+		if strings.Contains(text, marker) {
+			return true
+		}
+	}
+	return false
 }
 
 func containsBalanceAlert(items []*AlertEmailOutboxItem) bool {
@@ -257,6 +289,19 @@ func alertEmailOutboxIDs(items []*AlertEmailOutboxItem) []int64 {
 }
 
 func buildAlertEmailOutboxMessage(items []*AlertEmailOutboxItem) (string, string) {
+	// 升级前同一用户每次重试都可能生成一封；只使用本批次最新的提醒，不拼接历史正文。
+	if items[0].SourceType == AlertEmailSourceUserInsufficientBalance {
+		latest := items[len(items)-1]
+		return latest.Subject, latest.BodyHTML
+	}
+	// 滚动升级时队列中可能尚有旧版停调文案。
+	for i, item := range items {
+		if item.SourceType == AlertEmailSourceAccountSchedulingError && item.AlertType == "account_error" {
+			copy := *item
+			copy.BodyHTML = strings.ReplaceAll(item.BodyHTML, legacyUpstreamBalanceMessage, upstreamBillingUnknownMessage)
+			items[i] = &copy
+		}
+	}
 	if len(items) == 1 {
 		return items[0].Subject, items[0].BodyHTML
 	}

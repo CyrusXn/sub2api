@@ -78,7 +78,7 @@ func TestUpstreamSiteBalanceObservationRoundsAutomaticRechargeAmount(t *testing.
 		previous float64
 		current  float64
 		scale    float64
-		want     int64
+		want     float64
 	}{
 		{"small", 0, 2.3, 1, 5}, {"exact-five", 0, 5, 1, 5}, {"float-noise", 0, 5.000000000000001, 1, 5}, {"above-five", 0, 5.1, 1, 10}, {"near-ten", 0, 8.2, 1, 10},
 		{"near-twenty", 0, 18, 1, 20}, {"near-fifty", 0, 49, 1, 50}, {"near-hundred", 0, 98, 1, 100}, {"exact-hundred", 0, 100, 1, 100},
@@ -115,6 +115,15 @@ func TestUpstreamSiteBalanceObservationRoundsAutomaticRechargeAmount(t *testing.
 			require.NoError(t, mock.ExpectationsWereMet())
 		})
 	}
+}
+
+func TestZQuantAutomaticRechargeExcludesBonus(t *testing.T) {
+	for _, tc := range []struct{ delta, want float64 }{
+		{20, 20}, {49.9, 50}, {50, 50}, {50.3, 50}, {50.5, 50}, {75.75, 75}, {101, 100}, {202, 200}, {505, 500}, {5050, 5000},
+	} {
+		require.Equal(t, tc.want, upstreamAutomaticRechargeAmount("sub2api.zquant.site", tc.delta))
+	}
+	require.Equal(t, 100.0, upstreamAutomaticRechargeAmount("other.example", 50.5))
 }
 
 func TestUpstreamSiteBalanceObservationIncreaseUpdatesExistingReminderFromOriginalBalance(t *testing.T) {
@@ -309,7 +318,7 @@ func TestUpstreamSiteBalanceObservationDoesNotReuseInactiveOrSmallReminder(t *te
 	}
 }
 
-func expectAutomaticRechargeReview(mock sqlmock.Sqlmock, host string, observedAt time.Time, amount int64) {
+func expectAutomaticRechargeReview(mock sqlmock.Sqlmock, host string, observedAt time.Time, amount float64) {
 	sourceKey := host + ":" + observedAt.UTC().Format(time.RFC3339Nano)
 	mock.ExpectExec(regexp.QuoteMeta("WITH site AS (")).
 		WithArgs(sourceKey, amount, observedAt, host, "站点", "https://site.example", "余额增加自动识别，待审核").

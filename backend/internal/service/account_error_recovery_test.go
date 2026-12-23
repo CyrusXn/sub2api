@@ -39,6 +39,29 @@ func TestAccountErrorRecoveryDelayClassification(t *testing.T) {
 	}
 }
 
+func TestAccountSchedulingErrorBillingReasons(t *testing.T) {
+	for _, tc := range []struct{ input, want string }{
+		{`{"error":{"code":"insufficient_quota"}}`, "配额"},
+		{`{"response":{"error":{"code":"billing_hard_limit_reached"}}}`, "计费上限"},
+		{"额度不足", "配额"},
+		{`{"error":{"code":"insufficient_quota","message":"Insufficient account balance"}}`, "上游返回余额不足"},
+	} {
+		repo := &teamLinkedAccountRepoStub{teamAccounts: newTeamLinkedFixture()}
+		rl, _ := newTeamLinkedTestService(repo)
+		account := newTeamLinkedAccount(1, "team-A")
+		require.True(t, rl.HandleUpstreamError(context.Background(), &account, 429, nil, []byte(tc.input)))
+		account.Status, account.ErrorMessage = StatusError, repo.setErrorMsgs[account.ID]
+		require.True(t, isOpenAIUpstreamBalanceStopped(&account))
+		require.Equal(t, 5*time.Minute, AccountErrorRecoveryDelay(account.ErrorMessage))
+		_, body := buildAccountSchedulingErrorEmail(1, "测试", account.ErrorMessage, time.Now())
+		require.Contains(t, body, tc.want)
+		require.NotContains(t, body, "请充值")
+		if tc.want != "上游返回余额不足" {
+			require.NotContains(t, body, "余额不足")
+		}
+	}
+}
+
 func TestAccountErrorRecoveryRequiresFreshPositiveBalance(t *testing.T) {
 	now := time.Now()
 	old := now.Add(-time.Minute)

@@ -114,6 +114,18 @@ describe('BalanceCenterView', () => {
     wrapper.unmount()
   })
 
+  it.each([[20, 1, '20'], [50.3, 1, '50'], [50.5, 1, '50'], [75.75, 1, '75'], [101, 1, '100'], [505, 0.1, '50']])('ZQuant 净增 %s、系数 %s，剔除赠送后建议 %s', async (delta, scale, expected) => {
+    const host = 'sub2api.zquant.site'
+    api.sites.mockResolvedValue([{ ...sites[0], normalized_domain: host }])
+    api.listUpstreamSites.mockResolvedValue([{ host, account_ids: [10], recharge_conversion_scale: scale }])
+    route.query = { recharge_host: host, recharge_delta: String(delta) }
+    const wrapper = mountView()
+    await flushPromises()
+    expect(wrapper.get<HTMLInputElement>('[data-test="recharge-amount-1"]').element.value).toBe(expected)
+    expect(api.createRechargeEvent).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
   it('重复点击同一提醒会重新选中输入框，但保留手工修正金额', async () => {
     route.query = { recharge_host: 'hby.example', recharge_delta: '8.96', recharge_currency: 'USD', recharge_request: 'third' }
     const wrapper = mountView(document.body)

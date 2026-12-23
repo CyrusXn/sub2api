@@ -513,16 +513,22 @@ func balanceLowReminderKey(deductionKey string) string {
 	return "deduction:" + hex.EncodeToString(sum[:])
 }
 
-// NotifyUserInsufficientBalance 只由本站明确拒绝余额不足的请求调用，每次独立写入一条可重试的投递记录。
+// NotifyUserInsufficientBalance 桌面逐次计数，持续不足期间邮件只入队一次。
 func (s *BalanceNotifyService) NotifyUserInsufficientBalance(ctx context.Context, user *User, currentBalance float64) {
 	if s == nil || user == nil || user.ID <= 0 {
 		return
 	}
-	s.recordDesktopBalanceRejection(ctx, user.ID)
-	if s.insufficientBalanceOutbox == nil || strings.TrimSpace(user.Email) == "" {
+	email := s.insufficientBalanceOutbox != nil && strings.TrimSpace(user.Email) != ""
+	eventID := s.recordDesktopBalanceRejection(ctx, user.ID, email)
+	if !email {
 		return
 	}
-	eventID := uuid.NewString()
+	if s.redisClient == nil {
+		// 无 Redis 时仍使用稳定键，不能退化为每次拒绝生成新邮件。
+		eventID = fmt.Sprintf("balance:%d:%g", user.ID, user.TotalRecharged)
+	} else if eventID == "" {
+		return
+	}
 	// 只等待有截止时间的数据库入队；SMTP 由主节点后台任务执行。
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
 	defer cancel()
@@ -544,7 +550,11 @@ func (s *BalanceNotifyService) NotifyUserInsufficientBalance(ctx context.Context
 		CreatedAt:   now,
 		AvailableAt: now,
 	}); err != nil {
-		slog.Error("余额不足请求提醒入队失败", "user_id", user.ID, "event_id", eventID, "error", redactOpsAlertEmailText(err.Error()))
+		slog.Error("余额不足请求提醒入队失败", "user_id", user.ID, "error", redactOpsAlertEmailText(err.Error()))
+	} else if s.redisClient != nil {
+		if err := confirmBalanceRejectionEmail.Run(ctx, s.redisClient, []string{desktopBalanceKey(user.ID)}, eventID).Err(); err != nil {
+			slog.Warn("确认余额不足邮件入队失败", "user_id", user.ID)
+		}
 	}
 }
 

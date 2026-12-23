@@ -362,6 +362,10 @@ func (s *BillingCacheService) getUserBalanceFromDB(ctx context.Context, userID i
 	if err != nil {
 		return 0, fmt.Errorf("get user balance: %w", err)
 	}
+	// 充值会使缓存失效。仅在回源确认余额重新满足准入时重置，避免每个正常请求写 Redis。
+	if !s.balanceBelowEligibilityThreshold(user.Balance) {
+		s.balanceNotifyService.resetBalanceRejectionEmail(ctx, userID)
+	}
 	return user.Balance, nil
 }
 

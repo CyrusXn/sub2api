@@ -4,6 +4,7 @@ package service
 
 import (
 	"context"
+	"errors"
 	"io"
 	"mime/quotedprintable"
 	"net/mail"
@@ -11,10 +12,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/alicebob/miniredis/v2"
+	"github.com/redis/go-redis/v9"
 	"github.com/stretchr/testify/require"
 )
 
-func TestNotifyUserInsufficientBalanceSendsOneEmailPerRequest(t *testing.T) {
+func TestNotifyUserInsufficientBalanceSendsOneEmailPerEpisode(t *testing.T) {
 	ctx := context.Background()
 	repo := newNotificationEmailMemorySettingRepo()
 	smtpServer := startNotificationEmailTestSMTPServer(t)
@@ -29,6 +32,8 @@ func TestNotifyUserInsufficientBalanceSendsOneEmailPerRequest(t *testing.T) {
 
 	emailService := NewEmailService(repo, nil)
 	service := NewBalanceNotifyService(emailService, repo, nil)
+	service.redisClient = redis.NewClient(&redis.Options{Addr: miniredis.RunT(t).Addr()})
+	t.Cleanup(func() { _ = service.redisClient.Close() })
 	outboxRepo := &alertEmailOutboxRepositoryStub{}
 	outbox := NewAlertEmailOutboxService(outboxRepo, emailService, AlertEmailOutboxOptions{})
 	service.insufficientBalanceOutbox = outbox
@@ -49,23 +54,22 @@ func TestNotifyUserInsufficientBalanceSendsOneEmailPerRequest(t *testing.T) {
 	for range 3 {
 		service.NotifyUserInsufficientBalance(ctx, user, user.Balance)
 	}
-	require.Len(t, outboxRepo.enqueued, 4)
+	require.Len(t, outboxRepo.enqueued, 1)
+	notice, err := service.DesktopBalanceNotice(ctx, user.ID, 0)
+	require.NoError(t, err)
+	require.EqualValues(t, 4, notice.Rejections)
 	require.Zero(t, smtpServer.messageCount())
-	keys := make(map[string]struct{})
-	for i, input := range outboxRepo.enqueued {
-		require.Equal(t, AlertEmailSourceUserInsufficientBalance, input.SourceType)
-		require.Equal(t, input.CreatedAt, input.AvailableAt)
-		require.NotContains(t, keys, input.SourceKey)
-		keys[input.SourceKey] = struct{}{}
-		outboxRepo.claimed = append(outboxRepo.claimed, &AlertEmailOutboxItem{
-			ID: int64(i + 1), SourceType: input.SourceType, Recipient: input.Recipient,
-			Subject: input.Subject, BodyHTML: input.BodyHTML,
-		})
-	}
+	input := outboxRepo.enqueued[0]
+	require.Equal(t, AlertEmailSourceUserInsufficientBalance, input.SourceType)
+	require.Equal(t, input.CreatedAt, input.AvailableAt)
+	outboxRepo.claimed = []*AlertEmailOutboxItem{{
+		ID: 1, SourceType: input.SourceType, Recipient: input.Recipient,
+		Subject: input.Subject, BodyHTML: input.BodyHTML,
+	}}
 	processed, err := outbox.RunOnce(ctx, time.Now())
 	require.NoError(t, err)
-	require.Equal(t, 4, processed)
-	require.EqualValues(t, 4, smtpServer.messageCount())
+	require.Equal(t, 1, processed)
+	require.EqualValues(t, 1, smtpServer.messageCount())
 
 	// 检查解码后的正文，不能把 MIME 传输编码当作中文明文。
 	parsed, err := mail.ReadMessage(strings.NewReader(smtpServer.lastMessage()))
@@ -82,4 +86,32 @@ func TestNotifyUserInsufficientBalanceSendsOneEmailPerRequest(t *testing.T) {
 	require.Equal(t, "user@example.com", recipient.Address)
 	require.NotContains(t, body, "<img")
 	require.NotContains(t, body, "二维码")
+	billing := &BillingCacheService{balanceNotifyService: service, userRepo: &balanceLoadUserRepoStub{balance: 10}}
+	_, err = billing.getUserBalanceFromDB(ctx, user.ID)
+	require.NoError(t, err)
+	service.NotifyUserInsufficientBalance(ctx, user, 0)
+	require.Len(t, outboxRepo.enqueued, 2)
+	require.NotEqual(t, outboxRepo.enqueued[0].SourceKey, outboxRepo.enqueued[1].SourceKey)
+}
+
+func TestNotifyUserInsufficientBalanceRetriesSameEventAcrossNodes(t *testing.T) {
+	ctx := context.Background()
+	mr := miniredis.RunT(t)
+	outbox := &balanceCenterAlertOutboxStub{err: errors.New("入队失败")}
+	newNode := func() *BalanceNotifyService {
+		client := redis.NewClient(&redis.Options{Addr: mr.Addr()})
+		t.Cleanup(func() { _ = client.Close() })
+		return &BalanceNotifyService{redisClient: client, insufficientBalanceOutbox: outbox}
+	}
+	a, b := newNode(), newNode()
+	user := &User{ID: 42, Email: "user@example.com"}
+	a.NotifyUserInsufficientBalance(ctx, user, 0)
+	key, err := a.redisClient.HGet(ctx, desktopBalanceKey(user.ID), "email_event").Result()
+	require.NoError(t, err)
+	require.NotEmpty(t, key)
+	outbox.err = nil
+	b.NotifyUserInsufficientBalance(ctx, user, 0)
+	a.NotifyUserInsufficientBalance(ctx, user, 0)
+	require.Len(t, outbox.inputs, 1)
+	require.Equal(t, key, outbox.inputs[0].SourceKey)
 }

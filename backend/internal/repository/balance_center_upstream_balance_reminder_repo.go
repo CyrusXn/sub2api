@@ -16,15 +16,19 @@ func NewUpstreamSiteBalanceReminderRepository(db *sql.DB) service.UpstreamSiteBa
 	return &balanceCenterRepository{db: db}
 }
 
-func upstreamAutomaticRechargeAmount(delta float64) int64 {
+func upstreamAutomaticRechargeAmount(host string, delta float64) float64 {
 	// 与余额中心的充值预填档位一致。只容忍浮点差值误差，避免恰好在档位的金额被抬到下一档。
 	const tolerance = 1e-9
-	for _, tier := range [...]int64{1, 5, 10, 20, 50, 100, 200, 300, 500} {
-		if delta <= float64(tier)+tolerance {
+	// ZQuant 实付满 50 赠 1%，自定义金额也适用。两次采样间有消费时，净增可能略低于 50.50。
+	if strings.EqualFold(strings.TrimSuffix(host, "."), "sub2api.zquant.site") && delta >= 50 {
+		return max(50, math.Round(delta/1.01*100)/100)
+	}
+	for _, tier := range [...]float64{1, 5, 10, 20, 50, 100, 200, 300, 500} {
+		if delta <= tier+tolerance {
 			return tier
 		}
 	}
-	return int64(math.Ceil((delta-tolerance)/100) * 100)
+	return math.Ceil((delta-tolerance)/100) * 100
 }
 
 func (r *balanceCenterRepository) EnsureUpstreamSiteBalanceObservations(ctx context.Context, items []service.UpstreamSiteBalanceObservation) error {
@@ -141,7 +145,7 @@ func (r *balanceCenterRepository) SaveUpstreamSiteBalanceObservation(ctx context
 		if scale <= 0 || math.IsNaN(scale) || math.IsInf(scale, 0) {
 			scale = 1
 		}
-		amount := upstreamAutomaticRechargeAmount(observedDelta * scale)
+		amount := upstreamAutomaticRechargeAmount(item.Host, observedDelta*scale)
 		if amount > 0 {
 			key := fmt.Sprintf("%s:%s", strings.ToLower(item.Host), item.ObservedAt.UTC().Format(time.RFC3339Nano))
 			if err = insertUpstreamAutomaticRecharge(ctx, tx, item, key, amount, item.ObservedAt, "余额增加自动识别，待审核"); err != nil {

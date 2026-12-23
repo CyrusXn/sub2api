@@ -110,6 +110,8 @@ type BalanceCenterSnapshot struct {
 	ProbedAt         time.Time       `json:"probed_at"`
 	LastUsedAt       *time.Time      `json:"last_used_at,omitempty"`
 	Payload          json.RawMessage `json:"payload,omitempty"`
+
+	InitializeMultiplier bool `json:"-"`
 }
 
 type BalanceCenterRepository interface {
@@ -184,6 +186,18 @@ func (s *BalanceCenterService) PersistSnapshot(ctx context.Context, snapshot *Ba
 }
 
 func (s *BalanceCenterService) processSnapshotEmailAlerts(ctx context.Context, persisted *BalanceCenterSnapshot, settings *BalanceCenterSettings) error {
+	// 手动探测与定时探测可在不同节点并发。只在持久队列模式下将判定、入队和状态推进放进同一事务。
+	if repo, ok := s.repository.(interface {
+		WithBalanceAlertTx(context.Context, *BalanceCenterSnapshot, func(context.Context) error) error
+	}); ok && s.alertEmailOutbox != nil {
+		return repo.WithBalanceAlertTx(ctx, persisted, func(txCtx context.Context) error {
+			return s.applySnapshotEmailAlerts(txCtx, persisted, settings)
+		})
+	}
+	return s.applySnapshotEmailAlerts(ctx, persisted, settings)
+}
+
+func (s *BalanceCenterService) applySnapshotEmailAlerts(ctx context.Context, persisted *BalanceCenterSnapshot, settings *BalanceCenterSettings) error {
 	alertRepo, ok := s.repository.(BalanceCenterAlertRepository)
 	if !ok {
 		return errors.New("余额告警仓储不可用")
@@ -192,6 +206,10 @@ func (s *BalanceCenterService) processSnapshotEmailAlerts(ctx context.Context, p
 	state, err := alertRepo.GetAlertState(ctx, identityKey, persisted.SiteID, persisted.AccountID)
 	if err != nil {
 		return fmt.Errorf("读取余额告警状态失败: %w", err)
+	}
+	// 复制后可能先探测到源账号，随后才换成新配置。只更新倍率基线，不屏蔽低余额。
+	if persisted.InitializeMultiplier && persisted.RateMultiplier != nil {
+		state.MultiplierBaseline = nil
 	}
 	decisions, next := EvaluateBalanceCenterAlerts(state, BalanceCenterSuccessfulSnapshot{
 		ConvertedBalance: persisted.ConvertedBalance,
@@ -231,7 +249,7 @@ func (s *BalanceCenterService) processSnapshotEmailAlerts(ctx context.Context, p
 			attemptedAt := time.Now().UTC()
 			delivery := &BalanceCenterAlertDeliveryInput{
 				IdentityKey: identityKey, SiteID: persisted.SiteID, AccountID: persisted.AccountID,
-				SnapshotID: persisted.ID, AlertType: decision.Type, Recipient: recipient, Subject: subject,
+				SnapshotID: persisted.ID, AlertType: decision.Type, Recipient: strings.ToLower(recipient), Subject: subject,
 				OldValue: decision.OldValue, NewValue: decision.NewValue, Threshold: decision.Threshold,
 				Status: BalanceCenterAlertDeliveryAccepted, AttemptedAt: attemptedAt,
 			}

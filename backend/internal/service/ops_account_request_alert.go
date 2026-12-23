@@ -107,11 +107,9 @@ func buildOpsAccountRequestAlertSignals(entry *OpsInsertErrorLogInput) []*opsAcc
 		if upstream.AtUnixMs > 0 {
 			cloned.At = time.UnixMilli(upstream.AtUnixMs).UTC()
 		}
-		cloned.BalanceEvidence = hasOpsUpstreamBalanceEvidence(upstream, cloned.EffectiveStatus)
+		// 每次切号独立归因，不能继承其他尝试或最终汇总的错误。
+		cloned.BalanceEvidence = hasOpsUpstreamBalanceEvidence(upstream)
 		cloned.Attempt = upstream
-		if !cloned.BalanceEvidence && base.BalanceEvidence && base.AccountID != nil && *base.AccountID == accountID {
-			cloned.BalanceEvidence = true
-		}
 		signals = append(signals, &cloned)
 	}
 	if base.AccountID != nil && *base.AccountID > 0 {
@@ -153,7 +151,7 @@ func buildOpsAccountRequestAlertSignal(entry *OpsInsertErrorLogInput) *opsAccoun
 		Owner:           owner,
 		Source:          source,
 		EffectiveStatus: status,
-		BalanceEvidence: hasOpsAccountBalanceEvidence(entry, status),
+		BalanceEvidence: hasOpsAccountBalanceEvidence(entry),
 		ErrorSample:     sample,
 	}
 	if sample != nil && sample.Detail != nil {
@@ -209,38 +207,21 @@ func opsAccountRequestEffectiveStatus(entry *OpsInsertErrorLogInput) int {
 	return entry.StatusCode
 }
 
-func hasOpsAccountBalanceEvidence(entry *OpsInsertErrorLogInput, status int) bool {
+func hasOpsAccountBalanceEvidence(entry *OpsInsertErrorLogInput) bool {
 	if entry == nil {
 		return false
 	}
-	if status == 402 {
-		return true
-	}
-
-	values := []string{
-		entry.ErrorType,
-		entry.ErrorMessage,
-		entry.ErrorBody,
-	}
+	var values []string
 	if entry.UpstreamErrorMessage != nil {
 		values = append(values, *entry.UpstreamErrorMessage)
 	}
 	if entry.UpstreamErrorDetail != nil {
 		values = append(values, *entry.UpstreamErrorDetail)
 	}
-	for _, upstream := range opsAccountRequestUpstreamErrors(entry) {
-		if upstream == nil {
-			continue
-		}
-		values = append(values,
-			upstream.Reason,
-			upstream.Message,
-			upstream.Detail,
-			upstream.UpstreamResponseBody,
-		)
+	if len(values) == 0 {
+		values = append(values, entry.ErrorType, entry.ErrorMessage, entry.ErrorBody)
 	}
-
-	return containsOpsAccountBalanceEvidence(values)
+	return opsExplicitBalanceEvidence(values...)
 }
 
 func opsAccountRequestUpstreamErrors(entry *OpsInsertErrorLogInput) []*OpsUpstreamErrorEvent {
@@ -257,21 +238,24 @@ func opsAccountRequestUpstreamErrors(entry *OpsInsertErrorLogInput) []*OpsUpstre
 	return upstreamErrors
 }
 
-func hasOpsUpstreamBalanceEvidence(upstream *OpsUpstreamErrorEvent, status int) bool {
-	if upstream == nil {
-		return false
+func hasOpsUpstreamBalanceEvidence(upstream *OpsUpstreamErrorEvent) bool {
+	// 网关的通用失败原因也覆盖配额错误，优先使用实际返回内容。
+	if upstream.Message != "" || upstream.Detail != "" || upstream.UpstreamResponseBody != "" {
+		return opsExplicitBalanceEvidence(upstream.Message, upstream.Detail, upstream.UpstreamResponseBody)
 	}
-	if status == 402 {
-		return true
-	}
-	return containsOpsAccountBalanceEvidence([]string{
-		upstream.Reason,
-		upstream.Message,
-		upstream.Detail,
-		upstream.UpstreamResponseBody,
-	})
+	return upstream.Reason != string(openAIUpstreamInsufficientBalanceReason) && opsExplicitBalanceEvidence(upstream.Reason)
 }
 
+func opsExplicitBalanceEvidence(values ...string) bool {
+	for _, value := range values {
+		if value != "" && upstreamBillingStopMessage([]byte(value)) == openAIUpstreamInsufficientBalanceMessage {
+			return true
+		}
+	}
+	return false
+}
+
+// 请求重试策略沿用较宽的计费限制判断，不作为告警余额证据。
 func containsOpsAccountBalanceEvidence(values []string) bool {
 	for _, value := range values {
 		normalized := strings.ToLower(strings.TrimSpace(value))
@@ -495,7 +479,7 @@ func opsAccountRequestSpecificReason(signal *opsAccountRequestAlertSignal) strin
 	if signal != nil && signal.Attempt != nil {
 		values = append(values, signal.Attempt.Detail, signal.Attempt.Message, signal.Attempt.Reason, signal.Attempt.UpstreamResponseBody)
 	}
-	if signal != nil && signal.ErrorSample != nil && signal.ErrorSample.Detail != nil {
+	if signal != nil && signal.Attempt == nil && signal.ErrorSample != nil && signal.ErrorSample.Detail != nil {
 		detail := signal.ErrorSample.Detail
 		values = append(values, detail.UpstreamErrorDetail, detail.UpstreamErrorMessage, detail.Message, detail.ErrorBody)
 	}
@@ -512,8 +496,8 @@ func normalizeOpsAccountReasonText(value string) string {
 	if value == "" {
 		return ""
 	}
-	if extracted := extractOpsAccountReasonFromJSON(value); extracted != "" {
-		value = extracted
+	if strings.HasPrefix(value, "{") || strings.HasPrefix(value, "[") {
+		value = extractOpsAccountReasonFromJSON(value)
 	}
 	value = strings.Join(strings.Fields(value), " ")
 	value = strings.TrimSpace(value)
@@ -538,7 +522,7 @@ func extractOpsAccountReasonFromJSON(value string) string {
 func findOpsAccountReasonJSONValue(value any) string {
 	switch typed := value.(type) {
 	case map[string]any:
-		for _, key := range []string{"message", "detail", "reason", "error_description"} {
+		for _, key := range []string{"message", "detail", "reason", "error_description", "code"} {
 			if text, ok := typed[key].(string); ok && strings.TrimSpace(text) != "" {
 				return redactOpsAlertEmailText(text)
 			}

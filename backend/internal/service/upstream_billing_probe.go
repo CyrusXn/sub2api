@@ -2399,6 +2399,10 @@ func buildBalanceCenterProbeSnapshot(account *Account, snapshot *UpstreamBilling
 	if result.SiteName == "" {
 		result.SiteName = normalizedDomain
 	}
+	// 仅副本的前两个默认探测周期属于配置期，后续变化按正常规则通知。
+	if _, copied := account.Extra[duplicateAccountOperationIDExtraKey]; copied && !account.CreatedAt.IsZero() {
+		result.InitializeMultiplier = result.ProbedAt.Before(account.CreatedAt.Add(2 * upstreamBillingProbeDefaultIntervalMinutes * time.Minute))
+	}
 	payload := map[string]any{}
 	if snapshot.HTTPStatus != 0 {
 		payload["http_status"] = snapshot.HTTPStatus

@@ -166,6 +166,7 @@ func TestDuplicateAccountCopiesConfigurationAndResetsRuntimeState(t *testing.T) 
 		"quota_limit":                       float64(1000),
 		"codex_cli_only":                    true,
 		UpstreamBillingProbeEnabledExtraKey: true,
+		duplicateAccountOperationIDExtraKey: "",
 	}, duplicate.Extra)
 	require.NotContains(t, duplicate.Extra, UpstreamBillingRateSyncEnabledExtraKey)
 	require.NotNil(t, duplicate.ExpiresAt)

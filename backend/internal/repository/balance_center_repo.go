@@ -90,6 +90,7 @@ RETURNING id`,
 	}
 
 	identityKey := balanceCenterIdentityKey(snapshot)
+	// 手动和定时探测可能乱序完成。旧结果保留历史，但不能倒退当前倍率并再次触发告警。
 	if _, err = tx.ExecContext(ctx, `
 INSERT INTO balance_center_current_states (
     identity_key, site_id, account_id, legacy_key_id, snapshot_id, status,
@@ -111,7 +112,8 @@ ON CONFLICT (identity_key) DO UPDATE SET
     probed_at = EXCLUDED.probed_at,
     last_used_at = COALESCE(EXCLUDED.last_used_at, balance_center_current_states.last_used_at),
     source = EXCLUDED.source,
-    updated_at = NOW()`,
+    updated_at = NOW()
+WHERE (EXCLUDED.probed_at, EXCLUDED.snapshot_id) >= (balance_center_current_states.probed_at, balance_center_current_states.snapshot_id)`,
 		identityKey, siteID, snapshot.AccountID, snapshot.LegacyKeyID, snapshotID,
 		snapshot.Status, snapshot.Balance, snapshot.ConvertedBalance, snapshot.RateMultiplier,
 		conversionScale, snapshot.Currency, snapshot.Reason, snapshot.ProbedAt,
@@ -130,16 +132,45 @@ ON CONFLICT (identity_key) DO UPDATE SET
 	return &result, nil
 }
 
+type balanceAlertTxKey struct{}
+
+func balanceAlertExecutor(ctx context.Context, db *sql.DB) sqlExecutor {
+	if tx, ok := ctx.Value(balanceAlertTxKey{}).(*sql.Tx); ok {
+		return tx
+	}
+	return db
+}
+
+// 锁住已持久化的当前快照，第一次探测即使还没有告警状态行也能串行判定。
+func (r *balanceCenterRepository) WithBalanceAlertTx(ctx context.Context, snapshot *service.BalanceCenterSnapshot, apply func(context.Context) error) error {
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	var current int64
+	if err = tx.QueryRowContext(ctx, `SELECT snapshot_id FROM balance_center_current_states WHERE identity_key=$1 FOR UPDATE`, balanceCenterIdentityKey(snapshot)).Scan(&current); err != nil {
+		return err
+	}
+	if current != snapshot.ID {
+		return nil
+	}
+	if err = apply(context.WithValue(ctx, balanceAlertTxKey{}, tx)); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
 func (r *balanceCenterRepository) GetAlertState(ctx context.Context, identityKey string, _ int64, _ *int64) (service.BalanceCenterAlertState, error) {
 	if r == nil || r.db == nil {
 		return service.BalanceCenterAlertState{}, errors.New("余额中心仓储未初始化")
 	}
 	var lowBalanceActive bool
 	var lowBalanceThreshold, nextLowBalanceThreshold, multiplier sql.NullFloat64
-	err := r.db.QueryRowContext(ctx, `
+	err := scanSingleRow(ctx, balanceAlertExecutor(ctx, r.db), `
 SELECT low_balance_active, low_balance_threshold, next_low_balance_threshold, multiplier_baseline
 FROM balance_center_alert_states
-WHERE identity_key = $1`, identityKey).Scan(&lowBalanceActive, &lowBalanceThreshold, &nextLowBalanceThreshold, &multiplier)
+WHERE identity_key = $1 FOR UPDATE`, []any{identityKey}, &lowBalanceActive, &lowBalanceThreshold, &nextLowBalanceThreshold, &multiplier)
 	if errors.Is(err, sql.ErrNoRows) {
 		return service.BalanceCenterAlertState{}, nil
 	}
@@ -182,7 +213,7 @@ func (r *balanceCenterRepository) SaveAlertState(
 		alertThreshold = decision.Threshold
 	}
 	// CASE 的时间参数必须显式声明类型，避免 PostgreSQL 按文本推断而阻断后续邮件入队。
-	_, err := r.db.ExecContext(ctx, `
+	_, err := balanceAlertExecutor(ctx, r.db).ExecContext(ctx, `
 INSERT INTO balance_center_alert_states (
     identity_key, site_id, account_id, low_balance_active, low_balance_threshold,
     next_low_balance_threshold, multiplier_baseline,
@@ -252,7 +283,7 @@ func (r *balanceCenterRepository) RecordAlertDelivery(ctx context.Context, input
 	if input == nil || strings.TrimSpace(input.IdentityKey) == "" || strings.TrimSpace(input.AlertType) == "" {
 		return errors.New("余额告警投递记录不能为空")
 	}
-	_, err := r.db.ExecContext(ctx, `
+	_, err := balanceAlertExecutor(ctx, r.db).ExecContext(ctx, `
 INSERT INTO balance_center_alert_deliveries (
     identity_key, site_id, account_id, snapshot_id, alert_type,
     recipient_email, subject, old_value, new_value, threshold,

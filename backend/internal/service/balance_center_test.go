@@ -527,6 +527,39 @@ func TestBalanceCenterServiceEmailDisabledKeepsNotificationStatePending(t *testi
 	require.Equal(t, 0.3, *repo.state.MultiplierBaseline, "首次倍率基线与邮件开关无关")
 }
 
+func TestBalanceCenterCopiedAccountSetupOnlyResetsRate(t *testing.T) {
+	now := time.Now().UTC()
+	account := &Account{ID: 17, CreatedAt: now, Credentials: map[string]any{"base_url": "https://example.com"}, Extra: map[string]any{duplicateAccountOperationIDExtraKey: "copy"}}
+	repo := &balanceCenterServiceRepositoryStub{}
+	outbox := &balanceCenterAlertOutboxStub{}
+	svc := NewBalanceCenterService(repo, &balanceCenterSettingRepoStub{values: map[string]string{
+		SettingKeyBalanceCenterEmailEnabled: "true", SettingKeyBalanceCenterEmailRecipient: "ops@example.com", SettingKeyBalanceCenterLowBalanceThreshold: "10",
+	}})
+	svc.SetAlertEmailOutbox(outbox)
+	probe := func(minute int, rate, balance float64) {
+		snapshot, err := buildBalanceCenterProbeSnapshot(account, &UpstreamBillingProbeSnapshot{
+			Status: "ok", LastAttemptAt: now.Add(time.Duration(minute) * time.Minute), Data: map[string]any{"resolved_rate_multiplier": rate},
+			Balance: &UpstreamAccountBalanceSnapshot{Status: "ok", Amount: &balance},
+		})
+		require.NoError(t, err)
+		_, err = svc.PersistSnapshot(context.Background(), snapshot)
+		require.NoError(t, err)
+	}
+	probe(0, 1, 11)
+	probe(1, 2, 9)
+	probe(5, 3, 8)
+	require.Len(t, outbox.inputs, 1)
+	require.Equal(t, BalanceCenterAlertLowBalance, outbox.inputs[0].AlertType)
+	probe(15, 3, 8)
+	probe(16, 4, 8)
+	probe(17, 4, 8)
+	require.Len(t, outbox.inputs, 2)
+	require.Contains(t, outbox.inputs[1].BodyHTML, "3->4")
+	probe(18, 4, 10)
+	probe(19, 4, 9)
+	require.Len(t, outbox.inputs, 3)
+}
+
 func TestBalanceCenterServiceQueuesAlertBeforeAdvancingNotificationState(t *testing.T) {
 	settings := &balanceCenterSettingRepoStub{values: map[string]string{
 		SettingKeyBalanceCenterEnabled:             "true",

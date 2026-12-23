@@ -122,6 +122,28 @@ func TestBuildOpsAccountRequestReason(t *testing.T) {
 	}
 }
 
+func TestOpsAccountAlertOnlyUsesCurrentAttemptForBalance(t *testing.T) {
+	accountID := int64(2)
+	signals := buildOpsAccountRequestAlertSignals(&OpsInsertErrorLogInput{
+		ErrorPhase: "upstream", ErrorOwner: "provider", StatusCode: 402, AccountID: &accountID,
+		UpstreamErrors: []*OpsUpstreamErrorEvent{
+			{AccountID: 1, UpstreamStatusCode: 403, Message: "insufficient balance"},
+			{AccountID: 2, UpstreamStatusCode: 402, Message: "workspace deactivated"},
+			{AccountID: 3, UpstreamStatusCode: 429, Reason: "insufficient_quota"},
+			{AccountID: 4, UpstreamStatusCode: 503, UpstreamResponseBody: `{"input":"余额不足","error":{"message":"offline"}}`},
+		},
+	})
+	require.Len(t, signals, 4)
+	require.True(t, signals[0].BalanceEvidence)
+	for _, signal := range signals[1:] {
+		require.False(t, signal.BalanceEvidence)
+	}
+	for _, msg := range []string{"", "usage_limit_exceeded", "quota_exhausted", "insufficient balance or billing issue"} {
+		signal := buildOpsAccountRequestAlertSignal(&OpsInsertErrorLogInput{ErrorPhase: "upstream", ErrorOwner: "provider", StatusCode: 402, ErrorMessage: msg})
+		require.False(t, signal.BalanceEvidence)
+	}
+}
+
 func TestEvaluateAccountRequestAlertsCreatesPerAccountAndDeduplicatesByReason(t *testing.T) {
 	repo := newAccountRequestAlertRepoMock()
 	now := time.Now().UTC()

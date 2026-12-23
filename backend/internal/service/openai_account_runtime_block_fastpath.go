@@ -105,7 +105,7 @@ func (s *OpenAIGatewayService) handleOpenAIAccountUpstreamError(ctx context.Cont
 		if s != nil && s.rateLimitService != nil {
 			s.rateLimitService.HandleUpstreamError(stateCtx, account, statusCode, headers, responseBody)
 		} else if s != nil && s.accountRepo != nil {
-			if err := s.accountRepo.SetError(stateCtx, account.ID, openAIUpstreamInsufficientBalanceMessage); err != nil {
+			if err := s.accountRepo.SetError(stateCtx, account.ID, upstreamBillingStopMessage(responseBody)); err != nil {
 				slog.Warn("openai_upstream_balance_stop_failed", "account_id", account.ID, "error", err)
 			}
 		}

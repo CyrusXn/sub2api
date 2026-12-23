@@ -28,7 +28,7 @@ func (r *alertEmailOutboxRepository) EnqueueAlertEmail(ctx context.Context, inpu
 	if input == nil || input.CreatedAt.IsZero() || input.AvailableAt.IsZero() {
 		return errors.New("告警邮件队列内容无效")
 	}
-	_, err := r.db.ExecContext(ctx, `
+	_, err := balanceAlertExecutor(ctx, r.db).ExecContext(ctx, `
 INSERT INTO alert_email_outbox (
     source_type, source_id, source_key, alert_type, recipient_email,
     subject, body_html, aggregate_until, available_at, created_at
@@ -45,7 +45,7 @@ ON CONFLICT (source_type, source_key, recipient_email) DO NOTHING`,
 	return nil
 }
 
-// ClaimAlertEmailBatch 只领取最早到期收件人的一个原始窗口，并通过行锁支持多实例并发。
+// ClaimAlertEmailBatch 优先处理近期余额告警，避免被积压的逐封邮件阻塞。
 func (r *alertEmailOutboxRepository) ClaimAlertEmailBatch(ctx context.Context, now time.Time, lease time.Duration, limit int) ([]*service.AlertEmailOutboxItem, error) {
 	if r == nil || r.db == nil {
 		return nil, errors.New("告警邮件队列仓储未初始化")
@@ -59,12 +59,16 @@ func (r *alertEmailOutboxRepository) ClaimAlertEmailBatch(ctx context.Context, n
 	}
 	rows, err := r.db.QueryContext(ctx, `
 WITH anchor AS (
-    SELECT id, source_type, recipient_email, aggregate_until
+    SELECT id, source_type, source_id, alert_type, recipient_email, aggregate_until
     FROM alert_email_outbox
     WHERE status = 'pending'
       AND available_at <= $1
       AND (claimed_at IS NULL OR claimed_at < $1 - ($2 * INTERVAL '1 second'))
-    ORDER BY available_at ASC, id ASC
+    ORDER BY CASE
+        WHEN source_type = 'balance_center' AND alert_type IN ('low_balance', 'multiplier_changed')
+            AND created_at > $1 - INTERVAL '15 minutes' THEN 0
+        WHEN source_type = 'user_insufficient_balance' THEN 2
+        ELSE 1 END, available_at ASC, id ASC
     LIMIT 1
     FOR UPDATE SKIP LOCKED
 ), candidates AS (
@@ -72,16 +76,21 @@ WITH anchor AS (
     FROM alert_email_outbox AS queued
     JOIN anchor ON anchor.recipient_email = queued.recipient_email
     WHERE queued.status = 'pending'
-      -- 欢迎、充值成功、余额不足请求及账号停调邮件独立投递，保留原始主题。
+      -- 余额和倍率分别汇总；不同账号保留明细，不能跨收件人或混入交易邮件。
       AND (queued.id = anchor.id OR (
-          anchor.source_type NOT IN ('user_welcome', 'balance_center_recharge', 'account_scheduling_error', 'user_insufficient_balance')
-          AND queued.source_type NOT IN ('user_welcome', 'balance_center_recharge', 'account_scheduling_error', 'user_insufficient_balance')
+          anchor.source_type IN ('balance_center','ops_alert','account_scheduling_error')
+          AND queued.source_type IN ('balance_center','ops_alert','account_scheduling_error')
+          AND queued.alert_type = anchor.alert_type
+          AND queued.created_at <= anchor.aggregate_until
+          -- 新事件等首封的聚合窗口即可。已失败的邮件必须等自己的重试时间。
+          AND (queued.available_at <= $1 OR (queued.attempt_count = 0 AND queued.available_at = queued.aggregate_until
+               AND queued.aggregate_until <= queued.created_at + INTERVAL '1 minute'))
+      ) OR (
+          anchor.source_type = 'user_insufficient_balance' AND queued.source_type = anchor.source_type
+          AND queued.source_id = anchor.source_id AND queued.available_at <= $1
       ))
-      -- 同批候选也必须到达重试时间，避免反复认领未到期或暂停的旧邮件。
-      AND queued.available_at <= $1
-      AND queued.created_at <= anchor.aggregate_until
       AND (queued.claimed_at IS NULL OR queued.claimed_at < $1 - ($2 * INTERVAL '1 second'))
-    ORDER BY queued.created_at ASC, queued.id ASC
+    ORDER BY (queued.id = anchor.id) DESC, queued.created_at ASC, queued.id ASC
     LIMIT $3
     FOR UPDATE OF queued SKIP LOCKED
 ), claimed AS (
@@ -117,6 +126,34 @@ ORDER BY created_at ASC, id ASC`, now.UTC(), leaseSeconds, limit)
 		return nil, fmt.Errorf("遍历告警邮件队列失败: %w", err)
 	}
 	return items, nil
+}
+
+// DiscardAlertEmailBatch 只移除待投递告警，保留投递审计，不能把丢弃记成成功。
+func (r *alertEmailOutboxRepository) DiscardAlertEmailBatch(ctx context.Context, ids []int64) error {
+	if r == nil || r.db == nil {
+		return errors.New("告警邮件队列仓储未初始化")
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+	_, err := r.db.ExecContext(ctx, `
+WITH dropped AS (
+    DELETE FROM alert_email_outbox
+    WHERE id = ANY($1) AND status = 'pending' AND sent_at IS NULL
+      AND source_type IN ('balance_center','ops_alert','account_scheduling_error','user_insufficient_balance')
+    RETURNING source_type, source_id, alert_type, recipient_email
+), balance_audit AS (
+    UPDATE balance_center_alert_deliveries d
+    SET status = 'failed', failure_reason = $2
+    FROM dropped a WHERE a.source_type = 'balance_center' AND d.snapshot_id::text = a.source_id
+      AND d.alert_type = a.alert_type AND d.recipient_email = a.recipient_email
+      AND d.status IN ('queued','failed') AND d.accepted_at IS NULL
+)
+UPDATE ops_alert_email_deliveries d
+SET status = 'failed', failure_reason = $2
+FROM dropped a WHERE a.source_type = 'ops_alert' AND d.alert_event_id::text = a.source_id
+  AND d.recipient_email = a.recipient_email AND d.status IN ('queued','failed') AND d.sent_at IS NULL`, pq.Array(ids), "历史告警已丢弃，不再投递")
+	return err
 }
 
 func (r *alertEmailOutboxRepository) MarkAlertEmailBatchSent(ctx context.Context, ids []int64, sentAt time.Time, subject, body string, mirror bool) error {

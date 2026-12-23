@@ -44,8 +44,8 @@ func TestAlertEmailOutboxRepositoryClaimsOneRecipientWindowWithSkipLocked(t *tes
 		"id", "source_type", "source_id", "source_key", "alert_type",
 		"recipient_email", "subject", "body_html", "attempt_count", "created_at",
 	}).AddRow(1, "balance_center", "15", "snapshot:15:low_balance", "low_balance", "ops@example.com", "余额不足", "<p>余额不足</p>", 0, createdAt).
-		AddRow(2, "ops_alert", "27", "event:27", "account_request_failure", "ops@example.com", "上游异常", "<p>上游异常</p>", 0, createdAt.Add(30*time.Second))
-	mock.ExpectQuery(`(?s)WITH anchor AS .*FOR UPDATE SKIP LOCKED.*anchor\.source_type NOT IN \([^)]*'user_insufficient_balance'\).*queued\.source_type NOT IN \([^)]*'user_insufficient_balance'\).*UPDATE alert_email_outbox.*RETURNING`).
+		AddRow(2, "balance_center", "27", "snapshot:27:low_balance", "low_balance", "ops@example.com", "另一账号低余额", "<p>上游异常</p>", 0, createdAt.Add(30*time.Second))
+	mock.ExpectQuery(`(?s)WITH anchor AS .*source_id, alert_type.*ORDER BY CASE WHEN source_type = 'balance_center'.*'low_balance', 'multiplier_changed'.*INTERVAL '15 minutes' THEN 0.*FOR UPDATE SKIP LOCKED.*anchor\.recipient_email = queued\.recipient_email.*queued.alert_type = anchor.alert_type.*queued.created_at <= anchor.aggregate_until.*queued.available_at <= \$1 OR .*queued.attempt_count = 0.*queued.source_id = anchor.source_id.*ORDER BY \(queued.id = anchor.id\) DESC.*UPDATE alert_email_outbox.*RETURNING`).
 		WithArgs(now, int64(120), 100).
 		WillReturnRows(rows)
 
@@ -75,5 +75,7 @@ func TestAlertEmailOutboxRepositoryMarksSentAndRetriesClaimedBatch(t *testing.T)
 		WithArgs(sqlmock.AnyArg(), "smtp timeout", nextRetry).
 		WillReturnResult(sqlmock.NewResult(0, 2))
 	require.NoError(t, repo.RetryAlertEmailBatch(context.Background(), []int64{3, 4}, "smtp timeout", nextRetry))
+	mock.ExpectExec(`(?s)WITH dropped AS .*DELETE FROM alert_email_outbox.*status = 'pending' AND sent_at IS NULL.*UPDATE balance_center_alert_deliveries.*accepted_at IS NULL.*UPDATE ops_alert_email_deliveries.*sent_at IS NULL`).WithArgs(sqlmock.AnyArg(), "历史告警已丢弃，不再投递").WillReturnResult(sqlmock.NewResult(0, 1))
+	require.NoError(t, repo.DiscardAlertEmailBatch(context.Background(), []int64{3}))
 	require.NoError(t, mock.ExpectationsWereMet())
 }

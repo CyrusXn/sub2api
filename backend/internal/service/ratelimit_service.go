@@ -348,7 +348,7 @@ func (s *RateLimitService) HandleUpstreamError(ctx context.Context, account *Acc
 	}
 	if account.Platform == PlatformOpenAI && isUpstreamInsufficientBalanceError(statusCode, responseBody) {
 		// 上游账号余额是本站的供应侧故障，不能让用户换号重放后继续撞同一欠费账号。
-		s.handleAuthError(ctx, account, openAIUpstreamInsufficientBalanceMessage)
+		s.handleAuthError(ctx, account, upstreamBillingStopMessage(responseBody))
 		return true
 	}
 	if account.Platform == PlatformOpenAI && statusCode == http.StatusNotFound {
@@ -587,7 +587,7 @@ func (s *RateLimitService) HandleUpstreamError(ctx context.Context, account *Acc
 			break
 		}
 		// 支付要求：余额不足或计费问题，停止调度
-		msg := "Payment required (402): insufficient balance or billing issue"
+		msg := "Payment required (402): 上游要求付款，具体原因未确认"
 		if upstreamMsg != "" {
 			msg = "Payment required (402): " + upstreamMsg
 		}

@@ -28,7 +28,7 @@ func TestBalanceCenterRepositoryPersistSnapshotUsesOneTransaction(t *testing.T) 
 		WillReturnResult(sqlmock.NewResult(0, 1))
 	mock.ExpectQuery(regexp.QuoteMeta("INSERT INTO balance_center_snapshots")).
 		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(int64(9)))
-	mock.ExpectExec(regexp.QuoteMeta("INSERT INTO balance_center_current_states")).
+	mock.ExpectExec(`(?s)INSERT INTO balance_center_current_states.*WHERE \(EXCLUDED.probed_at, EXCLUDED.snapshot_id\) >= \(balance_center_current_states.probed_at, balance_center_current_states.snapshot_id\)`).
 		WillReturnResult(sqlmock.NewResult(0, 1))
 	mock.ExpectCommit()
 
@@ -47,6 +47,38 @@ func TestBalanceCenterRepositoryPersistSnapshotUsesOneTransaction(t *testing.T) 
 	require.NoError(t, err)
 	require.Equal(t, int64(3), result.SiteID)
 	require.Equal(t, int64(9), result.ID)
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+func TestBalanceCenterRepositorySerializesEmailDecisions(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = db.Close() })
+	repo := &balanceCenterRepository{db: db}
+	for _, id := range []int64{8, 9, 10} {
+		mock.ExpectBegin()
+		mock.ExpectQuery(`SELECT snapshot_id FROM balance_center_current_states WHERE identity_key=\$1 FOR UPDATE`).WithArgs("account:17").WillReturnRows(sqlmock.NewRows([]string{"snapshot_id"}).AddRow(max(id, 9)))
+		if id == 9 {
+			mock.ExpectCommit()
+		} else {
+			mock.ExpectRollback()
+		}
+		called := false
+		err := repo.WithBalanceAlertTx(context.Background(), &service.BalanceCenterSnapshot{ID: id, AccountID: int64Ptr(17)}, func(ctx context.Context) error {
+			called = true
+			require.IsType(t, (*sql.Tx)(nil), balanceAlertExecutor(ctx, db))
+			if id == 10 {
+				return context.Canceled
+			}
+			return nil
+		})
+		require.Equal(t, id >= 9, called)
+		if id == 10 {
+			require.ErrorIs(t, err, context.Canceled)
+		} else {
+			require.NoError(t, err)
+		}
+	}
 	require.NoError(t, mock.ExpectationsWereMet())
 }
 

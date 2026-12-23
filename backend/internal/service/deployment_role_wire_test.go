@@ -87,7 +87,7 @@ func TestOpsAlertEvaluatorRequeuesPayloadWhenConsumerStopsBeforeDispatch(t *test
 	require.Equal(t, []string{payload}, rdb.LRange(ctx, opsAccountRequestAlertRelayKey, 0, -1).Val())
 }
 
-func TestProvideBalanceNotifyServicePersistsEveryAPIOnlyRejection(t *testing.T) {
+func TestProvideBalanceNotifyServiceReusesAPIOnlyRejectionKeyWithoutRedis(t *testing.T) {
 	repo := &alertEmailOutboxRepositoryStub{}
 	outbox := NewAlertEmailOutboxService(repo, nil, AlertEmailOutboxOptions{})
 	svc := ProvideBalanceNotifyService(nil, nil, nil, nil, nil, nil, nil, nil, nil, &config.Config{
@@ -101,8 +101,7 @@ func TestProvideBalanceNotifyServicePersistsEveryAPIOnlyRejection(t *testing.T) 
 	require.Len(t, repo.enqueued, 2)
 	first, second := repo.enqueued[0], repo.enqueued[1]
 	require.NotEmpty(t, first.SourceKey)
-	require.NotEmpty(t, second.SourceKey)
-	require.NotEqual(t, first.SourceKey, second.SourceKey)
+	require.Equal(t, first.SourceKey, second.SourceKey, "无 Redis 时由队列唯一约束去重")
 }
 
 func TestBalanceNotifyRelayPrimaryAcknowledgesBusinessNoop(t *testing.T) {

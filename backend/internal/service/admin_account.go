@@ -306,12 +306,11 @@ func (s *adminServiceImpl) DuplicateAccount(ctx context.Context, id int64, actor
 	if err != nil {
 		return nil, fmt.Errorf("clone account extra configuration: %w", err)
 	}
-	if operationID != "" {
-		if extra == nil {
-			extra = make(map[string]any, 1)
-		}
-		extra[duplicateAccountOperationIDExtraKey] = operationID
+	if extra == nil {
+		extra = make(map[string]any, 1)
 	}
+	// 即使调用方没有幂等键，也保留复制来源标志；空值不参与操作恢复。
+	extra[duplicateAccountOperationIDExtraKey] = operationID
 
 	var expiresAt *int64
 	if source.ExpiresAt != nil {
@@ -923,8 +922,10 @@ func (s *adminServiceImpl) UpdateAccount(ctx context.Context, id int64, input *U
 		delete(normalizedExtra, grokObservedModelsExtraKey)
 		delete(normalizedExtra, UpstreamModelMetadataExtraKey)
 		delete(normalizedExtra, UpstreamModelCatalogExtraKey)
+		delete(normalizedExtra, duplicateAccountOperationIDExtraKey)
 		// 保留配额用量和专用服务受管字段，防止普通账号编辑意外覆盖。
 		for _, key := range []string{
+			duplicateAccountOperationIDExtraKey,
 			"quota_used",
 			"quota_daily_used",
 			"quota_daily_start",

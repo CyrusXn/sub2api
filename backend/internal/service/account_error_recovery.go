@@ -13,7 +13,7 @@ import (
 
 // AccountErrorRecoveryDelay 只为明确可重试的原因安排复查；未知、认证及封禁错误需要人工处理。
 func AccountErrorRecoveryDelay(message string) time.Duration {
-	if message == openAIUpstreamInsufficientBalanceMessage || strings.HasPrefix(message, "Stream data interval timeout (repeated failures) for model:") {
+	if isUpstreamBillingStopMessage(message) || strings.HasPrefix(message, "Stream data interval timeout (repeated failures) for model:") {
 		return 5 * time.Minute
 	}
 	if raw, ok := strings.CutPrefix(message, "Custom error code "); ok {
@@ -87,6 +87,9 @@ func (n *AccountSchedulingErrorNotifier) Notify(ctx context.Context, id int64, n
 }
 
 func buildAccountSchedulingErrorEmail(id int64, name, message string, occurredAt time.Time) (string, string) {
+	if message == legacyUpstreamBalanceMessage {
+		message = upstreamBillingUnknownMessage
+	}
 	name = strings.Join(strings.Fields(redactOpsAlertEmailText(name)), " ")
 	nameRunes := []rune(name)
 	name = string(nameRunes[:min(len(nameRunes), 100)])
@@ -111,6 +114,6 @@ func buildAccountSchedulingErrorEmail(id int64, name, message string, occurredAt
 	detail := []rune(message)
 	message = string(detail[:min(len(detail), 350)])
 	return fmt.Sprintf("[上游账号停止调度] %s（#%d）", name, id),
-		fmt.Sprintf("<p>账号：%s（ID：%d）</p><p>状态：错误；调度已关闭</p><p>错误：%s</p><p>时间：%s（北京时间）</p>",
+		fmt.Sprintf("<p>账号：%s（ID：%d）</p><p>当时状态：错误；调度已关闭</p><p>错误：%s</p><p>发生时间：%s（北京时间）</p>",
 			html.EscapeString(name), id, html.EscapeString(message), occurredAt.In(time.FixedZone("CST", 8*60*60)).Format("2006-01-02 15:04:05"))
 }
