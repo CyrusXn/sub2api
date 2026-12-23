@@ -18,6 +18,16 @@ type routingAccounts struct {
 }
 
 func (r routingAccounts) ListSchedulable(context.Context) ([]Account, error) {
+	var live []Account
+	for _, a := range r.pool {
+		if a.IsSchedulable() {
+			live = append(live, a)
+		}
+	}
+	return live, nil
+}
+
+func (r routingAccounts) ListActive(context.Context) ([]Account, error) {
 	return append([]Account(nil), r.pool...), nil
 }
 
@@ -68,6 +78,9 @@ func TestKeyRoutingFilters(t *testing.T) {
 		{"fallback_only", APIKeyRouting{FallbackGroupID: &fallback, ExcludedGroupIDs: []int64{2, 3}}, []int64{1}, false},
 		{"fallback_filtered", APIKeyRouting{MinRate: &one, FallbackGroupID: &fallback}, []int64{2, 3}, false},
 		{"private_fallback", APIKeyRouting{FallbackGroupID: &private}, nil, true},
+		{"private_excluded", APIKeyRouting{ExcludedGroupIDs: []int64{4}}, nil, true},
+		{"unknown_provider", APIKeyRouting{Providers: []string{"unknown"}}, nil, true},
+		{"duplicate_provider", APIKeyRouting{Providers: []string{"other", "other"}}, nil, true},
 		{"blocked_fallback", APIKeyRouting{ExcludedGroupIDs: []int64{1}, FallbackGroupID: &fallback}, nil, true},
 		{"range", APIKeyRouting{MinRate: &one, MaxRate: &half}, nil, true},
 		{"wildcard", APIKeyRouting{RequiredModels: []string{"*"}}, nil, true},
@@ -96,6 +109,57 @@ func TestKeyRoutingFilters(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestKeyRoutingDirectoryIsNotCapacity(t *testing.T) {
+	ctx := context.Background()
+	s, groups, accounts := routingFixture()
+	for i := range accounts.pool {
+		accounts.pool[i].Schedulable = false
+	}
+	groups.groups[0].Platform, accounts.pool[0].Platform = PlatformAnthropic, PlatformAnthropic
+	groups.groups[1].ModelAllowlist = GroupModelAllowlist{Enabled: true, Models: []string{"demo-b"}}
+	accounts.pool[3].Credentials = map[string]any{"model_mapping": map[string]any{"private-model": "private-model"}}
+	p := &APIKeyRouting{Mode: "smart", Preference: "balanced", Providers: []string{"openai"}, RequiredModels: []string{"demo-b"}}
+	got, err := s.PreviewKeyRouting(ctx, 1, p)
+	require.NoError(t, err)
+	require.True(t, got.DirectoryOnly)
+	require.Equal(t, []int64{2}, got.GroupIDs)
+	require.Equal(t, map[int64][]string{2: {"demo-b"}, 3: {"demo-a"}}, got.ModelsByGroup)
+	id, err := s.routeAnchor(ctx, 1, p)
+	require.NoError(t, err)
+	require.Equal(t, int64(2), *id)
+	key := &APIKey{UserID: 1, Routing: p}
+	_, err = s.ResolveKeyRoute(ctx, key, KeyRouteRequest{Model: "demo-b"})
+	require.ErrorIs(t, err, errRouteEmpty)
+	p.RequiredModels = nil
+	accounts.pool[0].Schedulable, accounts.pool[2].Schedulable = true, true
+	s.router.until = time.Time{}
+	got, err = s.PreviewKeyRouting(ctx, 1, p)
+	require.NoError(t, err)
+	require.False(t, got.DirectoryOnly)
+	require.Equal(t, []int64{3}, got.GroupIDs)
+	require.Equal(t, []string{"demo-a", "demo-b"}, got.Models)
+	for _, providers := range [][]string{{"openai"}, {"openai", "anthropic"}, nil} {
+		p.Providers = providers
+		chosen, e := s.ResolveKeyRoute(ctx, key, KeyRouteRequest{Model: "demo-a"})
+		require.NoError(t, e)
+		if len(providers) == 1 {
+			require.Equal(t, int64(3), *chosen.GroupID)
+		} else {
+			require.Equal(t, int64(1), *chosen.GroupID)
+		}
+	}
+	p.Providers = []string{"openai"}
+	p.FallbackGroupID = &groups.groups[0].ID
+	_, err = s.routeAnchor(ctx, 1, p)
+	require.ErrorIs(t, err, ErrGroupNotAllowed)
+	p.FallbackGroupID = nil
+	s.userRepo.(*visibilityUserRepo).user = &User{ID: 1, RestrictPublicGroups: true, AllowedGroups: []int64{4}}
+	got, err = s.PreviewKeyRouting(ctx, 1, p)
+	require.NoError(t, err)
+	require.Equal(t, []string{"private-model"}, got.Models)
+	require.Equal(t, []int64{4}, got.GroupIDs)
 }
 
 type routeLifecycleGroups struct{ *visibilityGroupRepo }

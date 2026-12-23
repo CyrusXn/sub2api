@@ -274,7 +274,7 @@ export default {
       },
       smart: {
         title: 'Smart selection',
-        description: 'Balanced is the default. Choose Save money or Fast & stable, then optionally set required models, excluded groups, rate bounds and a fallback. Picks change with the model and channel health.'
+        description: 'Choose one or more platforms above, or leave all unchecked for any platform. Balanced is the default. Try Save money or Fast & stable, and optionally set required models, excluded groups, rate limits and a fallback.'
       },
       manual: {
         title: 'Manual selection',

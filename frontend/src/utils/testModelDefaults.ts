@@ -6,13 +6,19 @@ function modelVersion(id: string): number[] {
   return (name.match(pattern)?.[0] || '').split(/[.-]/).filter(Boolean).map(Number)
 }
 
-export function compareTestModelIds(a: string, b: string): number {
+export function compareModelVersions(a: string, b: string): number {
   const left = modelVersion(a)
   const right = modelVersion(b)
   for (let index = 0; index < Math.max(left.length, right.length); index++) {
     const difference = (right[index] ?? 0) - (left[index] ?? 0)
     if (difference) return difference
   }
+  return 0
+}
+
+export function compareTestModelIds(a: string, b: string): number {
+  const version = compareModelVersions(a, b)
+  if (version) return version
   // 同版本使用统一权重，混合平台列表也能稳定保证 GPT Sol、Astra 优先。
   const preference = (id: string) => /gpt/i.test(id) && /\bsol\b/i.test(id) ? 0 : /gpt/i.test(id) && /\bastra\b/i.test(id) ? 1 : 2
   return preference(a) - preference(b)

@@ -35,6 +35,20 @@ async function enter() {
 }
 
 describe('Select highlight after result changes', () => {
+  it('保留命中模型的平台标题，同名模型共用一个选中值', async () => {
+    await open({ multiple: true, modelValue: ['shared'], options: [
+      { value: -1, kind: 'group', disabled: true, label: 'A' },
+      { value: 'shared', label: 'Shared', optionKey: 'a:shared' },
+      { value: -2, kind: 'group', disabled: true, label: 'B' },
+      { value: 'shared', label: 'Shared', optionKey: 'b:shared' },
+      { value: 'other', label: 'Other' },
+    ] })
+    expect(wrapper.get('.select-value').text()).toBe('Shared')
+    await search('other')
+    expect(document.querySelector('.select-option-group')?.textContent).toBe('B')
+    await enter()
+    expect(wrapper.emitted('update:modelValue')).toEqual([[['shared', 'other']]])
+  })
   it('selects a filtered result when the previous highlight index is no longer valid', async () => {
     await open()
     await search('alpha')

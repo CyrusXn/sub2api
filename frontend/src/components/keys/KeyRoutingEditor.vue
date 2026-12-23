@@ -1,9 +1,53 @@
 <template>
   <section data-tour="key-form-group" :data-valid="!validationError" class="space-y-4">
+    <fieldset data-tour="key-form-provider">
+      <legend class="input-label">{{ t('keys.route.platforms') }}</legend>
+      <div class="grid grid-cols-2 gap-2 sm:grid-cols-4">
+        <label
+          v-for="provider in providers"
+          :key="provider.value"
+          class="relative min-w-0"
+          :class="provider.count === 0 ? 'cursor-not-allowed' : 'cursor-pointer'"
+        >
+          <input
+            type="checkbox"
+            name="key-provider"
+            :value="provider.value"
+            v-model="selectedProviders"
+            :disabled="provider.count === 0 && !selectedProviders.includes(provider.value)"
+            class="peer sr-only"
+          />
+          <span
+            class="flex h-full flex-col items-center gap-2 rounded-xl border border-gray-200 bg-white px-2 py-3 text-center transition-colors peer-checked:border-indigo-500 peer-checked:bg-indigo-50/60 peer-checked:ring-1 peer-checked:ring-indigo-500 peer-focus-visible:outline peer-focus-visible:outline-2 peer-focus-visible:outline-offset-2 peer-focus-visible:outline-indigo-500 peer-disabled:opacity-40 dark:border-dark-600 dark:bg-dark-800 dark:peer-checked:border-indigo-500 dark:peer-checked:bg-indigo-500/10"
+            :class="provider.count > 0 && 'hover:border-indigo-300 dark:hover:border-indigo-700'"
+          >
+            <span class="flex h-8 items-center justify-center gap-1.5" aria-hidden="true">
+              <span
+                v-for="platform in KEY_GROUP_PROVIDER_ICONS[provider.value]"
+                :key="platform"
+                class="flex h-8 w-8 items-center justify-center rounded-lg"
+                :class="platformBadgeLightClass(platform)"
+              >
+                <PlatformIcon :platform="platform" size="lg" />
+              </span>
+            </span>
+            <span class="text-sm font-semibold text-gray-800 dark:text-gray-100">{{ provider.label }}</span>
+          </span>
+          <span
+            v-if="selectedProviders.includes(provider.value)"
+            class="absolute right-1.5 top-1.5 flex h-4 w-4 items-center justify-center rounded-full bg-indigo-500 text-white"
+            aria-hidden="true"
+          >
+            <Icon name="check" size="xs" :stroke-width="3" />
+          </span>
+        </label>
+      </div>
+      <p class="mt-2 text-xs leading-5 text-gray-500 dark:text-gray-400">{{ groups.length ? t('keys.route.platformHint') : t('common.noGroupsAvailable') }}</p>
+    </fieldset>
     <div role="tablist" :aria-label="t('keys.route.title')" class="flex rounded-xl bg-gray-100 p-1 dark:bg-dark-900">
       <button v-for="tab in modes" :key="tab" type="button" role="tab" :aria-selected="mode === tab"
         :data-tour="`route-${tab}`" class="flex flex-1 items-center justify-center gap-2 rounded-lg py-2 text-sm font-semibold"
-        :class="mode === tab ? 'bg-white text-primary-700 shadow-sm dark:bg-dark-700 dark:text-primary-300' : 'text-gray-500 dark:text-gray-400'"
+        :class="mode === tab ? 'bg-white text-indigo-700 shadow-sm dark:bg-dark-700 dark:text-indigo-300' : 'text-gray-500 dark:text-gray-400'"
         @click="mode = tab">
         <Icon :name="tab === 'smart' ? 'sparkles' : 'dragHandle'" size="sm" />{{ t(`keys.route.${tab}`) }}
       </button>
@@ -11,57 +55,52 @@
     <div v-if="mode === 'smart'" class="space-y-3" role="tabpanel">
       <div class="grid grid-cols-3 gap-2">
         <button v-for="option in preferences" :key="option.id" type="button" :aria-pressed="preference === option.id"
-          :data-pref="option.id" class="flex flex-col items-center gap-2 rounded-xl border px-1 py-3 text-sm font-medium hover:border-primary-400"
-          :class="preference === option.id ? 'border-primary-500 bg-primary-50 text-primary-700 ring-1 ring-primary-500 dark:bg-primary-500/10 dark:text-primary-300' : 'border-gray-200 text-gray-700 dark:border-dark-600 dark:text-gray-200'"
+          :data-pref="option.id" class="flex flex-col items-center gap-2 rounded-xl border px-1 py-3 text-sm font-medium hover:border-indigo-400"
+          :class="preference === option.id ? 'border-indigo-500 bg-indigo-50 text-indigo-700 ring-1 ring-indigo-500 dark:bg-indigo-500/10 dark:text-indigo-300' : 'border-gray-200 text-gray-700 dark:border-dark-600 dark:text-gray-200'"
           @click="preference = option.id">
-          <Icon :name="option.icon" class="text-primary-500" />{{ t(`keys.route.${option.id}`) }}
+          <Icon :name="option.icon" class="text-indigo-500" />{{ t(`keys.route.${option.id}`) }}
         </button>
       </div>
       <p class="text-xs leading-5 text-gray-500 dark:text-gray-400">{{ t(`keys.route.${preference}Hint`) }} {{ t('keys.route.dynamic') }}</p>
       <details :open="filtersOpen" class="rounded-xl border border-gray-200 dark:border-dark-600" @toggle="filtersOpen = ($event.target as HTMLDetailsElement).open">
-        <summary class="cursor-pointer px-3 py-2.5 text-sm font-medium text-primary-700 dark:text-primary-300">{{ t('keys.route.filters') }}<span v-if="filterCount"> · {{ filterCount }}</span></summary>
-        <div class="space-y-3 px-3 pb-3">
+        <summary class="cursor-pointer px-3 py-2.5 text-sm font-medium text-indigo-700 dark:text-indigo-300">{{ t('keys.route.filters') }}<span v-if="filterCount"> · {{ filterCount }}</span></summary>
+        <div class="grid gap-3 px-3 pb-3 sm:grid-cols-2">
           <div>
             <label class="input-label" for="route-models">{{ t('keys.route.models') }}</label>
-            <Select id="route-models" v-model="required" multiple clearable :searchable="true" :options="modelOptions" :aria-label="t('keys.route.models')" :placeholder="t('keys.route.any')" />
+            <Select id="route-models" v-model="required" :loading="pending && !modelOptions.length" multiple clearable :searchable="true" :options="modelOptions" :aria-label="t('keys.route.models')" :placeholder="t('keys.route.any')" />
           </div>
           <div>
             <label class="input-label" for="route-excluded">{{ t('keys.route.excluded') }}</label>
             <Select id="route-excluded" v-model="excluded" multiple clearable :searchable="true" :options="options" :aria-label="t('keys.route.excluded')" :placeholder="t('keys.route.none')" />
           </div>
-          <div class="grid grid-cols-2 gap-3">
-            <label class="input-label mb-0">{{ t('keys.route.min') }}<input v-model.number="minRate" data-rate="min" type="number" step="any" min="0" class="input mt-1" :placeholder="t('keys.route.any')" /></label>
+          <div class="grid grid-cols-2 gap-3 [&_input]:mt-1.5">
+            <label class="input-label mb-0">{{ t('keys.route.min') }}<input v-model.number="minRate" data-rate="min" type="number" step="any" min="0" class="input mt-1" placeholder="0" /></label>
             <label class="input-label mb-0">{{ t('keys.route.max') }}<input v-model.number="maxRate" data-rate="max" type="number" step="any" min="0" class="input mt-1" :placeholder="t('keys.route.any')" /></label>
           </div>
           <div>
             <label class="input-label" for="route-fallback">{{ t('keys.route.fallback') }}</label>
             <Select id="route-fallback" v-model="fallback" clearable :searchable="true" :options="fallbackOptions" :aria-label="t('keys.route.fallback')" :placeholder="t('keys.route.none')" />
           </div>
-          <p class="text-xs text-gray-500 dark:text-gray-400">{{ t('keys.route.limits') }}</p>
+          <p class="text-xs leading-5 text-gray-500 dark:text-gray-400 sm:col-span-2">{{ t('keys.route.limits') }}</p>
         </div>
       </details>
-      <div class="rounded-xl bg-primary-50/70 px-3 py-2.5 text-xs dark:bg-primary-500/10" aria-live="polite">
-        <div class="flex items-center justify-between font-medium text-primary-700 dark:text-primary-300">
+      <div class="rounded-xl bg-indigo-50/70 px-3 py-2.5 text-xs dark:bg-indigo-500/10" aria-live="polite">
+        <div class="flex items-center justify-between font-medium text-indigo-700 dark:text-indigo-300">
           {{ t('keys.route.preview') }}
           <button type="button" :aria-label="t('common.refresh')" :disabled="pending" class="p-1" @click="revision++"><Icon name="refresh" size="sm" /></button>
         </div>
         <p v-if="validationError" class="text-red-600 dark:text-red-400">{{ validationError }}</p>
         <p v-else-if="pending">{{ t('common.loading') }}</p>
         <p v-else-if="failed">{{ t('keys.route.failed') }}</p>
-        <ol v-else class="space-y-1 text-gray-700 dark:text-gray-200">
-          <li v-for="(id, index) in recommended.slice(0, 3)" :key="id" class="flex gap-2"><span>{{ index + 1 }}.</span><span class="truncate">{{ label(id) }}</span><span v-if="id === fallback">{{ t('keys.route.fallback') }}</span></li>
+        <p v-else-if="!picks.length" class="text-gray-600 dark:text-gray-300">{{ t('keys.route.empty') }}</p>
+        <p v-else-if="directoryOnly" class="mb-2 leading-5 text-amber-700 dark:text-amber-300">{{ t('keys.route.directoryOnly') }}</p>
+        <ol v-if="!validationError && !pending && !failed" class="space-y-1 text-gray-700 dark:text-gray-200">
+          <li v-for="(id, index) in picks.slice(0, 3)" :key="id" class="flex gap-2"><span>{{ index + 1 }}.</span><span class="truncate">{{ label(id) }}</span><span v-if="id === fallback">{{ t('keys.route.fallback') }}</span></li>
         </ol>
       </div>
     </div>
     <div v-else class="space-y-3" role="tabpanel">
       <p class="text-xs leading-5 text-gray-500 dark:text-gray-400">{{ t('keys.route.manualHint') }}</p>
-      <div v-if="!initial" class="flex flex-wrap gap-1.5" data-tour="key-form-provider">
-        <label v-for="item in providers" :key="item.id">
-          <input type="radio" name="key-provider" class="peer sr-only" :value="item.id" v-model="provider" :disabled="!item.count" />
-          <span class="inline-flex cursor-pointer rounded-lg border border-gray-200 px-2 py-1.5 text-xs text-gray-600 peer-checked:border-primary-500 peer-checked:text-primary-600 peer-focus-visible:ring-2 peer-disabled:opacity-40 dark:border-dark-600 dark:text-gray-200 dark:peer-checked:text-primary-300">{{ t(`keys.providers.${item.id}`) }}</span>
-        </label>
-        <p v-if="!groups.length" class="text-xs">{{ t('common.noGroupsAvailable') }}</p>
-      </div>
       <Select data-test="add-route" :model-value="null" :options="addOptions" :searchable="true" :aria-label="t('keys.route.add')" :placeholder="t('keys.route.add')" @update:model-value="addGroup">
         <template #option="{ option }">
           <GroupOptionItem v-if="option.group" :name="option.group.name" :platform="option.group.platform"
@@ -72,13 +111,14 @@
         </template>
       </Select>
       <p v-if="validationError" role="alert" class="text-xs text-red-600 dark:text-red-400">{{ validationError }}</p>
-      <VueDraggable v-model="ordered" handle=".route-handle" class="space-y-2" :animation="0">
-        <div v-for="(id, index) in ordered" :key="id" :data-route-id="id" class="flex items-center gap-2 rounded-xl border border-gray-200 p-2 text-sm dark:border-dark-600">
-          <button type="button" class="route-handle cursor-grab touch-none p-1 text-gray-400 hover:text-primary-500" :aria-label="t('keys.route.move', { name: label(id) })" @keydown.up.prevent.stop="move(index, -1)" @keydown.down.prevent.stop="move(index, 1)"><Icon name="dragHandle" :stroke-width="3" /></button>
-          <span class="text-xs font-medium tabular-nums text-primary-600 dark:text-primary-300">{{ index + 1 }}</span>
+      <VueDraggable v-model="ordered" handle=".route-handle" class="space-y-2" :force-fallback="true" :fallback-on-body="true"
+        ghost-class="key-route-placeholder" fallback-class="key-route-drag" :fallback-tolerance="3">
+        <div v-for="(id, index) in ordered" :key="id" :data-route-id="id" class="flex items-center gap-2 rounded-xl border border-gray-200 bg-white p-2 text-sm dark:border-dark-600 dark:bg-dark-800">
+          <button type="button" class="route-handle cursor-grab touch-none p-1 text-gray-400 hover:text-indigo-500" :aria-label="t('keys.route.move', { name: label(id) })" @keydown.up.prevent.stop="move(index, -1)" @keydown.down.prevent.stop="move(index, 1)"><Icon name="dragHandle" :stroke-width="3" /></button>
+          <span class="text-xs font-medium tabular-nums text-indigo-600 dark:text-indigo-300">{{ index + 1 }}</span>
           <PlatformIcon v-if="byId.get(id)" :platform="byId.get(id)!.platform" size="sm" />
           <span class="min-w-0 flex-1 break-words" :title="byId.get(id)?.description || ''">{{ label(id) }}</span>
-          <button type="button" class="rounded-lg p-1.5 text-gray-400 hover:bg-red-50 hover:text-red-600 dark:hover:bg-red-900/20" :aria-label="t('keys.route.remove', { name: label(id) })" @click="ordered.splice(index, 1)"><Icon name="x" size="sm" /></button>
+          <button type="button" class="rounded-lg p-1.5 text-red-500 hover:bg-red-50 hover:text-red-700 dark:text-red-400 dark:hover:bg-red-900/20" :aria-label="t('keys.route.remove', { name: label(id) })" @click="ordered.splice(index, 1)"><Icon name="x" size="sm" /></button>
         </div>
       </VueDraggable>
     </div>
@@ -93,8 +133,9 @@ import { keysAPI } from '@/api'
 import Icon from '@/components/icons/Icon.vue'
 import PlatformIcon from '@/components/common/PlatformIcon.vue'
 import GroupOptionItem from '@/components/common/GroupOptionItem.vue'
-import Select from '@/components/common/Select.vue'
-import { KEY_GROUP_PROVIDERS, getKeyGroupProvider, type KeyGroupProvider } from '@/utils/keyGroupProviders'
+import Select, { type SelectOption } from '@/components/common/Select.vue'
+import { platformBadgeLightClass, platformLabel } from '@/utils/platformColors'
+import { KEY_GROUP_PROVIDERS, KEY_GROUP_PROVIDER_ICONS, compareKeyModels, getKeyGroupProvider, type KeyGroupProvider } from '@/utils/keyGroupProviders'
 import type { ApiKey, Group, KeyRouting } from '@/types'
 
 const props = defineProps<{ initial: ApiKey | null; groups: Group[]; rates: Record<number, number> }>()
@@ -108,25 +149,25 @@ const ordered = ref(saved?.mode === 'manual' ? [...saved.group_ids] : props.init
 const preference = ref(smart?.preference ?? 'balanced')
 const required = ref([...(smart?.required_models ?? [])])
 const excluded = ref([...(smart?.excluded_group_ids ?? [])])
-const minRate = ref<number | ''>(smart?.min_rate ?? '')
+const minRate = ref<number | ''>(smart?.min_rate ?? 0)
 const maxRate = ref<number | ''>(smart?.max_rate ?? '')
 const fallback = ref<number | null>(smart?.fallback_group_id ?? null)
 const byId = computed(() => new Map(props.groups.map(g => [g.id, g])))
 function label(id: number) {
   const g = byId.value.get(id)
-  return g ? `${g.name} · ${props.rates[id] ?? g.rate_multiplier}×` : `#${id} · ${t('keys.route.unavailable')}`
+  return g ? `${g.name} · ${props.rates[id] ?? g.rate_multiplier}×` : t('keys.route.unavailable')
 }
-const options = computed(() => [...new Set([...byId.value.keys(), ...excluded.value, ...(fallback.value ? [fallback.value] : [])])].map(value => ({ value, label: label(value), group: byId.value.get(value) })))
+const selectedProviders = ref<KeyGroupProvider[]>([...(smart?.providers ?? [])])
+const providers = computed(() => KEY_GROUP_PROVIDERS.map(value => ({
+  value, label: t(`keys.providers.${value}`),
+  count: props.groups.filter(g => getKeyGroupProvider(g.platform) === value).length
+})))
+// 候选只来自当前用户可绑定的分组，不能从旧密钥反向补回已撤销权限的组。
+const visibleGroups = computed(() => props.groups.filter(group => !selectedProviders.value.length ||
+  selectedProviders.value.includes(getKeyGroupProvider(group.platform))))
+const options = computed(() => visibleGroups.value.map(group => ({ value: group.id, label: label(group.id), group })))
 const fallbackOptions = computed(() => options.value.filter(g => !excluded.value.includes(g.value)))
-const provider = ref<KeyGroupProvider>('anthropic')
-const providers = computed(() => KEY_GROUP_PROVIDERS.map(id => ({ id, count: props.groups.filter(g => getKeyGroupProvider(g.platform) === id).length })))
-watch(providers, items => {
-  if (!items.some(p => p.id === provider.value && p.count)) provider.value = items.find(p => p.count)?.id ?? 'anthropic'
-}, { immediate: true })
-const addOptions = computed(() => options.value.filter(o => {
-  const group = byId.value.get(o.value)
-  return group && !ordered.value.includes(o.value) && (props.initial || getKeyGroupProvider(group.platform) === provider.value)
-}))
+const addOptions = computed(() => options.value.filter(o => !ordered.value.includes(o.value)))
 function addGroup(id: number) {
   if (addOptions.value.some(g => g.value === id)) ordered.value.push(id)
 }
@@ -135,19 +176,58 @@ function move(index: number, delta: number) {
   ordered.value.splice(index + delta, 0, ...ordered.value.splice(index, 1))
 }
 watch(excluded, ids => { if (fallback.value && ids.includes(fallback.value)) fallback.value = null })
-const filterCount = computed(() => required.value.length + excluded.value.length + Number(minRate.value !== '') + Number(maxRate.value !== '') + Number(!!fallback.value))
+const filterCount = computed(() => required.value.length + excluded.value.length + Number(!!minRate.value) + Number(maxRate.value !== '') + Number(!!fallback.value))
 const filtersOpen = ref(filterCount.value > 0)
 const routing = computed<KeyRouting>(() => mode.value === 'manual' ? { mode: 'manual', group_ids: [...ordered.value] } : {
-  mode: 'smart', preference: preference.value, required_models: [...required.value], excluded_group_ids: [...excluded.value],
-  min_rate: minRate.value === '' ? undefined : minRate.value, max_rate: maxRate.value === '' ? undefined : maxRate.value,
+  mode: 'smart', preference: preference.value,
+  providers: selectedProviders.value.length ? [...selectedProviders.value] : undefined,
+  required_models: [...required.value], excluded_group_ids: [...excluded.value],
+  min_rate: minRate.value === '' ? 0 : minRate.value, max_rate: maxRate.value === '' ? undefined : maxRate.value,
   fallback_group_id: fallback.value ?? undefined
 })
 const models = ref<string[]>([])
 // 仅编辑名称或额度时不迁移旧密钥，也不因临时缺少候选分组阻止用户停用密钥。
 const initialRouting = JSON.stringify(routing.value)
 const changed = computed(() => !props.initial || JSON.stringify(routing.value) !== initialRouting)
-const modelOptions = computed(() => [...new Set([...models.value, ...required.value])].map(value => ({ value, label: value })))
+const modelsByGroup = ref<Record<number, string[]> | undefined>()
+const modelOptions = computed<SelectOption[]>(() => {
+  if (!modelsByGroup.value) return selectedProviders.value.length ? [] : models.value.map(value => ({ value, label: value }))
+  const buckets = new Map<string, Set<string>>()
+  for (const group of visibleGroups.value) {
+    const names = modelsByGroup.value[group.id]
+    if (!names?.length) continue
+    const bucket = buckets.get(group.platform) ?? new Set<string>()
+    for (const name of names) bucket.add(name)
+    buckets.set(group.platform, bucket)
+  }
+  const result: SelectOption[] = []
+  let header = 0
+  for (const [platform, names] of buckets) {
+    result.push({ value: --header, label: platformLabel(platform), kind: 'group', disabled: true })
+    for (const value of [...names].sort(compareKeyModels)) {
+      result.push({ value, label: value, optionKey: `${platform}:${value}` })
+    }
+  }
+  return result
+})
+watch(selectedProviders, () => {
+  // 手动列表是明确选好的调用顺序，切换平台仅筛选待添加项。
+  const ids = new Set(visibleGroups.value.map(g => g.id))
+  excluded.value = excluded.value.filter(id => ids.has(id))
+  if (fallback.value && !ids.has(fallback.value)) fallback.value = null
+  if (modelsByGroup.value && required.value.length) {
+    const names = new Set(modelOptions.value.map(o => o.value))
+    required.value = required.value.filter(name => names.has(name))
+  } else if (!modelsByGroup.value) {
+    required.value = []
+  }
+})
+const directoryOnly = ref(false)
 const recommended = ref<number[]>([])
+const picks = computed(() => {
+  const ids = new Set(visibleGroups.value.map(g => g.id))
+  return recommended.value.filter(id => ids.has(id) && !excluded.value.includes(id))
+})
 const pending = ref(false)
 const failed = ref(false)
 const revision = ref(0)
@@ -156,10 +236,12 @@ const validationError = computed(() => {
   if (!changed.value) return ''
   if (mode.value === 'manual') return ordered.value.length ? '' : t('keys.groupRequired')
   if (badRange.value) return t('keys.route.rangeError')
-  if (!pending.value && !failed.value && !recommended.value.length) return t('keys.route.empty')
+  if (!pending.value && !failed.value && !picks.value.length) return t('keys.route.empty')
   return ''
 })
 watch([routing, revision], ([policy], _, cleanup) => {
+  pending.value = false
+  recommended.value = []
   if (policy.mode !== 'smart' || badRange.value) return
   const controller = new AbortController()
   pending.value = true
@@ -169,7 +251,9 @@ watch([routing, revision], ([policy], _, cleanup) => {
       const result = await keysAPI.previewRouting(policy, controller.signal)
       if (controller.signal.aborted) return
       recommended.value = result.group_ids
+      modelsByGroup.value = result.models_by_group
       models.value = result.models
+      directoryOnly.value = !!result.directory_only
     } catch {
       if (!controller.signal.aborted) failed.value = true
     } finally {
@@ -181,3 +265,17 @@ watch([routing, revision], ([policy], _, cleanup) => {
 
 defineExpose({ routing, validationError, changed })
 </script>
+
+<style scoped>
+.key-route-placeholder {
+  @apply border-dashed border-indigo-300 bg-indigo-50 dark:border-indigo-500 dark:bg-indigo-950;
+}
+.key-route-placeholder > * {
+  visibility: hidden;
+}
+.key-route-drag {
+  /* 覆盖拖拽库的内联半透明样式，避免透出下层文字。 */
+  opacity: 1 !important;
+  @apply cursor-grabbing border-indigo-400 shadow-xl;
+}
+</style>

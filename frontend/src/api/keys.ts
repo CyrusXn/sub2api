@@ -160,7 +160,12 @@ export async function toggleStatus(id: number, status: 'active' | 'inactive'): P
 }
 
 export async function previewRouting(routing: KeyRouting, signal?: AbortSignal) {
-  const { data } = await apiClient.post<{ group_ids: number[]; models: string[] }>(
+  const { data } = await apiClient.post<{
+    group_ids: number[]
+    models: string[]
+    models_by_group?: Record<number, string[]>
+    directory_only?: boolean
+  }>(
     '/keys/routing-preview', routing, { signal }
   )
   return data

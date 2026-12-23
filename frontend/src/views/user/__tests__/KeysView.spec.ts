@@ -761,7 +761,10 @@ describe('user KeysView column settings', () => {
     }))
     const groupSelect = (wrapper: VueWrapper) => wrapper.findComponent('[data-test="add-route"]')
     const optionIds = (wrapper: VueWrapper) => groupSelect(wrapper).props('options').map((option: { value: number }) => option.value)
-    const chooseProvider = (wrapper: VueWrapper, value: string) => wrapper.get(`input[name="key-provider"][value="${value}"]`).setValue()
+    const chooseProvider = (wrapper: VueWrapper, value: string) => {
+      const input = wrapper.get<HTMLInputElement>(`input[name="key-provider"][value="${value}"]`)
+      return input.setValue(!input.element.checked)
+    }
     const openCreate = async (manual = true) => {
       const wrapper = await mountView()
       await wrapper.get('[data-tour="keys-create-btn"]').trigger('click')
@@ -856,11 +859,15 @@ describe('user KeysView column settings', () => {
     it('classifies all configured platforms and retains the complete table filter', async () => {
       const wrapper = await openCreate()
       expect(wrapper.findAll('input[name="key-provider"]')).toHaveLength(4)
-      expect(optionIds(wrapper)).toEqual([1])
+      expect(optionIds(wrapper)).toHaveLength(12)
       await chooseProvider(wrapper, 'openai')
       expect(optionIds(wrapper)).toEqual([2])
       await chooseProvider(wrapper, 'domestic')
+      expect(optionIds(wrapper)).toEqual([2, 3, 4, 5, 6])
+      await chooseProvider(wrapper, 'openai')
       expect(optionIds(wrapper)).toEqual([3, 4, 5, 6])
+      await chooseProvider(wrapper, 'domestic')
+      expect(optionIds(wrapper)).toHaveLength(12)
       await chooseProvider(wrapper, 'other')
       expect(optionIds(wrapper)).toEqual([7, 8, 9, 10, 11, 12])
       expect(wrapper.findAllComponents({ name: 'Select' })[0].props('options')).toHaveLength(14)
@@ -887,7 +894,7 @@ describe('user KeysView column settings', () => {
       expect(keysAPI.create).not.toHaveBeenCalled()
       expect(showError).toHaveBeenCalledWith('keys.groupRequired')
       await groupSelect(wrapper).vm.$emit('update:modelValue', 1)
-      expect(optionIds(wrapper)).toEqual([])
+      expect(optionIds(wrapper)).not.toContain(1)
       await chooseProvider(wrapper, 'domestic')
       await groupSelect(wrapper).vm.$emit('update:modelValue', 5)
       await groupSelect(wrapper).vm.$emit('update:modelValue', 4)
@@ -941,10 +948,40 @@ describe('user KeysView column settings', () => {
       expect(keysAPI.create).not.toHaveBeenCalled()
     })
 
-    it('defaults to a provider with available groups and disables empty categories', async () => {
+    it('平台筛选作用于目录、黑名单、兜底和推荐，隐藏无权限分组并保存选择', async () => {
+      vi.mocked(keysAPI.previewRouting).mockResolvedValue({
+        group_ids: [99, 2, 1], models: [], directory_only: true,
+        models_by_group: {1: ['claude-sonnet-6.5', 'opus-5.5', 'claude-opus-6-5'], 2: ['gpt-6.2-sol', 'gpt-6.3-astra', 'gpt-6.2-astra'], 99: ['private']}
+      })
+      const wrapper = await openCreate(false)
+      const select = (name: string) => wrapper.findComponent(`#route-${name}`)
+      const values = (name: string) => select(name).props('options').map((o: {value: string}) => o.value)
+      expect(wrapper.get<HTMLInputElement>('[data-rate="min"]').element.value).toBe('0')
+      expect(wrapper.get<HTMLInputElement>('[data-rate="max"]').element.value).toBe('')
+      await vi.waitFor(() => expect(wrapper.text()).toContain('keys.route.directoryOnly'))
+      expect(values('models')).toEqual([-1, 'claude-opus-6-5', 'claude-sonnet-6.5', 'opus-5.5', -2, 'gpt-6.3-astra','gpt-6.2-astra','gpt-6.2-sol'])
+      select('models').vm.$emit('update:modelValue', ['opus-5.5'])
+      select('excluded').vm.$emit('update:modelValue', [3])
+      select('fallback').vm.$emit('update:modelValue', 1)
+      await chooseProvider(wrapper, 'openai')
+      expect(values('excluded')).toEqual([2])
+      expect(values('fallback')).toEqual([2])
+      await vi.waitFor(() => expect(wrapper.text()).toContain('Shared group 2'))
+      expect(wrapper.text()).not.toContain('Shared group 1')
+      expect(values('models')).toEqual([-1, 'gpt-6.3-astra','gpt-6.2-astra','gpt-6.2-sol'])
+      expect(keysAPI.previewRouting).toHaveBeenLastCalledWith(expect.objectContaining({providers:['openai'], required_models:[], excluded_group_ids:[], fallback_group_id:undefined}), expect.any(AbortSignal))
+      await wrapper.get('[data-tour="route-manual"]').trigger('click')
+      expect(optionIds(wrapper)).toEqual([2])
+      await wrapper.get('[data-tour="route-smart"]').trigger('click')
+      vi.mocked(keysAPI.create).mockResolvedValue(createApiKey())
+      await wrapper.get('#key-form').trigger('submit')
+      expect(vi.mocked(keysAPI.create).mock.calls[0][8]).toMatchObject({providers:['openai'], min_rate:0, max_rate:undefined})
+    })
+
+    it('默认全不选，禁用没有候选分组的平台', async () => {
       getAvailableGroups.mockResolvedValue([availableGroups[5]])
       const wrapper = await openCreate()
-      expect(wrapper.get<HTMLInputElement>('input[value="domestic"]').element.checked).toBe(true)
+      expect(wrapper.get<HTMLInputElement>('input[value="domestic"]').element.checked).toBe(false)
       expect(wrapper.get<HTMLInputElement>('input[value="anthropic"]').element.disabled).toBe(true)
       expect(optionIds(wrapper)).toEqual([6])
     })
@@ -957,13 +994,13 @@ describe('user KeysView column settings', () => {
       expect(wrapper.findAll<HTMLInputElement>('input[name="key-provider"]').every((input) => input.element.disabled)).toBe(true)
     })
 
-    it('selects an available provider when groups arrive after opening', async () => {
+    it('延迟加载分组时保持不限制平台', async () => {
       let resolveGroups!: (value: typeof availableGroups) => void
       getAvailableGroups.mockReturnValue(new Promise((resolve) => { resolveGroups = resolve }))
       const wrapper = await openCreate()
       resolveGroups([availableGroups[1]])
       await flushPromises()
-      expect(wrapper.get<HTMLInputElement>('input[value="openai"]').element.checked).toBe(true)
+      expect(wrapper.get<HTMLInputElement>('input[value="openai"]').element.checked).toBe(false)
       expect(optionIds(wrapper)).toEqual([2])
     })
 
@@ -974,11 +1011,11 @@ describe('user KeysView column settings', () => {
       await wrapper.get('[data-test="close-dialog"]').trigger('click')
       await wrapper.get('[data-tour="keys-create-btn"]').trigger('click')
       await wrapper.get('[data-tour="route-manual"]').trigger('click')
-      expect(optionIds(wrapper)).toEqual([1])
+      expect(optionIds(wrapper)).toHaveLength(12)
       expect(groupSelect(wrapper).props('modelValue')).toBeNull()
       await wrapper.get('[data-test="close-dialog"]').trigger('click')
       await getButtonByText(wrapper, 'common.edit').trigger('click')
-      expect(wrapper.find('[data-tour="key-form-provider"]').exists()).toBe(false)
+      expect(wrapper.find('[data-tour="key-form-provider"]').exists()).toBe(true)
       expect(optionIds(wrapper)).toHaveLength(12)
     })
   })

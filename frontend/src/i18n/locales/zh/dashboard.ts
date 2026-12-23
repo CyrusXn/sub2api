@@ -68,6 +68,9 @@ export default {
   keys: {
     route: {
       title: '密钥路由',
+      platforms: '平台（可多选）',
+      platformHint: '不选则不限平台，再次点击可取消。切换平台不会移除手动添加的分组。',
+      directoryOnly: '以下推荐来自模型目录。当前没有可调度账号，可以先保存，待账号可用后再调用。',
       smart: '智能选择',
       manual: '手动选择',
       economy: '省钱',

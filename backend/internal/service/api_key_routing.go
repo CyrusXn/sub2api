@@ -20,8 +20,10 @@ var errRouteEmpty = infraerrors.BadRequest("NO_KEY_ROUTE", "没有满足条件�
 
 // 配置与实时结果分开：group_id 仅供旧版列表、非推理接口使用，不作为故障兜底。
 type RoutingPreview struct {
-	Models   []string `json:"models"`
-	GroupIDs []int64  `json:"group_ids"`
+	Models        []string           `json:"models"`
+	GroupIDs      []int64            `json:"group_ids"`
+	ModelsByGroup map[int64][]string `json:"models_by_group,omitempty"`
+	DirectoryOnly bool               `json:"directory_only,omitempty"`
 }
 
 type KeyRouteRequest struct {
@@ -59,18 +61,35 @@ func validRouteIDs(ids []int64) bool {
 	return true
 }
 
+// 与密钥弹窗的厂商卡片对应，按分组平台而非名称归类。
+func routeProvider(platform string) string {
+	switch {
+	case platform == PlatformOpenAI || platform == PlatformAnthropic:
+		return platform
+	case domain.IsCNProviderPlatform(platform):
+		return "domestic"
+	default:
+		return "other"
+	}
+}
+
 func validateKeyRoute(p *APIKeyRouting) error {
 	if p == nil || len(p.GroupIDs) > 100 || len(p.ExcludedGroupIDs) > 500 || len(p.RequiredModels) > 64 {
 		return errRouteInvalid
 	}
 	if p.Mode == "manual" {
-		if len(p.GroupIDs) == 0 || !validRouteIDs(p.GroupIDs) || p.Preference != "" || len(p.RequiredModels)+len(p.ExcludedGroupIDs) > 0 || p.MinRate != nil || p.MaxRate != nil || p.FallbackGroupID != nil {
+		if len(p.GroupIDs) == 0 || !validRouteIDs(p.GroupIDs) || p.Preference != "" || len(p.Providers)+len(p.RequiredModels)+len(p.ExcludedGroupIDs) > 0 || p.MinRate != nil || p.MaxRate != nil || p.FallbackGroupID != nil {
 			return errRouteInvalid
 		}
 		return nil
 	}
 	if p.Mode != "smart" || len(p.GroupIDs) > 0 || !validRouteIDs(p.ExcludedGroupIDs) || (p.Preference != "economy" && p.Preference != "balanced" && p.Preference != "fast") {
 		return errRouteInvalid
+	}
+	for i, provider := range p.Providers {
+		if !slices.Contains([]string{PlatformAnthropic, PlatformOpenAI, "domestic", "other"}, provider) || slices.Contains(p.Providers[:i], provider) {
+			return errRouteInvalid
+		}
 	}
 	for _, v := range []*float64{p.MinRate, p.MaxRate} {
 		if v != nil && validateAPIKeyLimit(*v) != nil {
@@ -120,7 +139,15 @@ func (s *APIKeyService) routeAnchor(ctx context.Context, userID int64, p *APIKey
 }
 
 // 目录只用于缩小候选集合；真正发起请求前再读调度快照，不能用上次预览代替实时检查。
-func (r *keyRouter) catalog(ctx context.Context) (map[int64][]*Account, error) {
+func (r *keyRouter) catalog(ctx context.Context, preview bool) (map[int64][]*Account, error) {
+	// 编辑时与模型广场一样读取活跃账号的声明目录。不要把暂停账号写入实时调度缓存。
+	if preview {
+		accounts, err := r.accounts.ListActive(ctx)
+		if err != nil {
+			return nil, err
+		}
+		return indexRouteAccounts(accounts), nil
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if time.Now().Before(r.until) {
@@ -130,6 +157,12 @@ func (r *keyRouter) catalog(ctx context.Context) (map[int64][]*Account, error) {
 	if err != nil {
 		return nil, err
 	}
+	r.byGroup = indexRouteAccounts(accounts)
+	r.until = time.Now().Add(3 * time.Second)
+	return r.byGroup, nil
+}
+
+func indexRouteAccounts(accounts []Account) map[int64][]*Account {
 	index := make(map[int64][]*Account)
 	for i := range accounts {
 		a := &accounts[i]
@@ -138,9 +171,21 @@ func (r *keyRouter) catalog(ctx context.Context) (map[int64][]*Account, error) {
 			index[id] = append(index[id], a)
 		}
 	}
-	r.byGroup = index
-	r.until = time.Now().Add(3 * time.Second)
-	return index, nil
+	return index
+}
+
+func (r *keyRouter) directoryModels(ctx context.Context, g *Group, pool []*Account) []string {
+	filter := r.gateway.ChannelModelFilter(ctx, &g.ID)
+	var models []string
+	for _, a := range pool {
+		for _, m := range g.ModelAllowlist.FilterForListing(factoryAccountModelNames(a)) {
+			if strings.TrimSpace(m) != "" && !strings.ContainsAny(m, "*?") && (filter == nil || filter(m)) {
+				models = append(models, m)
+			}
+		}
+	}
+	slices.Sort(models)
+	return slices.Compact(models)
 }
 
 func routeHealth(card PublicGroupMonitorCard, now time.Time) float64 {
@@ -368,7 +413,7 @@ func (r *keyRouter) rank(ctx context.Context, candidates []*routeCandidate, p *A
 				}
 			}
 		}
-		c.quality = h + performance/float64(len(c.accounts))
+		c.quality = h + performance/float64(max(1, len(c.accounts)))
 		if !c.fallback {
 			if unit == "" {
 				unit = c.priceUnit
@@ -411,12 +456,9 @@ func (s *APIKeyService) PreviewKeyRouting(ctx context.Context, userID int64, p *
 	if err := validateKeyRoute(p); err != nil {
 		return nil, err
 	}
-	groups, err := s.GetAvailableGroups(ctx, userID)
+	groups, err := s.availableGroups(ctx, userID, true)
 	if err != nil {
 		return nil, err
-	}
-	if p.FallbackGroupID != nil && !slices.ContainsFunc(groups, func(g Group) bool { return g.ID == *p.FallbackGroupID }) {
-		return nil, ErrGroupNotAllowed
 	}
 	_, preview, err := s.routes(ctx, userID, groups, p, KeyRouteRequest{}, true)
 	return preview, err
@@ -427,7 +469,7 @@ func (s *APIKeyService) routes(ctx context.Context, userID int64, groups []Group
 	if r == nil {
 		return nil, nil, errRouteEmpty
 	}
-	catalog, err := r.catalog(ctx)
+	catalog, err := r.catalog(ctx, preview)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -443,7 +485,7 @@ func (s *APIKeyService) routes(ctx context.Context, userID int64, groups []Group
 	ids := []int64{}
 	for i := range groups {
 		g := &groups[i]
-		if g.IsActive() {
+		if g.IsActive() && (len(p.Providers) == 0 || slices.Contains(p.Providers, routeProvider(g.Platform))) {
 			byID[g.ID] = g
 			ids = append(ids, g.ID)
 		}
@@ -451,12 +493,19 @@ func (s *APIKeyService) routes(ctx context.Context, userID int64, groups []Group
 	if p.Mode == "manual" {
 		ids = p.GroupIDs
 	}
+	if preview {
+		result.ModelsByGroup = make(map[int64][]string)
+		if (p.FallbackGroupID != nil && byID[*p.FallbackGroupID] == nil) || slices.ContainsFunc(p.ExcludedGroupIDs, func(id int64) bool { return byID[id] == nil }) {
+			return nil, nil, ErrGroupNotAllowed
+		}
+	}
 	model := q.Model
 	if model == "" && len(p.RequiredModels) > 0 {
 		model = p.RequiredModels[0]
 	}
-	collect := preview || strings.HasSuffix(q.Path, "/models")
+	collect := strings.HasSuffix(q.Path, "/models")
 	var candidates []*routeCandidate
+	var directory []*routeCandidate
 	var loadReq []AccountWithConcurrency
 	seen := map[int64]bool{}
 	now := time.Now()
@@ -479,28 +528,31 @@ func (s *APIKeyService) routes(ctx context.Context, userID int64, groups []Group
 			rate = text
 		}
 		filtered := slices.Contains(p.ExcludedGroupIDs, id) || (p.MinRate != nil && rate < *p.MinRate) || (p.MaxRate != nil && rate > *p.MaxRate)
-		if filtered && !preview {
-			continue
-		}
-		// 预览下拉使用授权范围内的完整目录；筛选只缩小推荐结果，不清空可选模型。
-		policy := p
 		if preview {
-			policy = &APIKeyRouting{FallbackGroupID: p.FallbackGroupID}
+			models := r.directoryModels(ctx, g, catalog[id])
+			if len(models) == 0 {
+				continue
+			}
+			result.ModelsByGroup[id] = models
+			result.Models = append(result.Models, models...)
+			if slices.ContainsFunc(p.RequiredModels, func(m string) bool { return !slices.Contains(models, m) }) {
+				continue
+			}
+		}
+		if filtered {
+			continue
 		}
 		var threshold *float64
 		if q.tokenRequest() && g.ProfitControlEnabled && profitControlPlatformSupported(g.Platform) {
 			limit := clampProfitControlThreshold(text * (1 - g.ProfitMinMargin - g.ProfitSafetyBuffer))
 			threshold = &limit
 		}
-		c := r.match(ctx, g, catalog[id], policy, q, collect, threshold)
+		c := r.match(ctx, g, catalog[id], p, q, collect, threshold)
 		if c == nil {
-			continue
-		}
-		if preview {
-			result.Models = append(result.Models, c.models...)
-			if filtered || slices.ContainsFunc(p.RequiredModels, func(m string) bool { return !slices.Contains(c.models, m) }) {
-				continue
+			if preview {
+				directory = append(directory, &routeCandidate{group: g, rate: rate, fallback: p.FallbackGroupID != nil && *p.FallbackGroupID == id})
 			}
+			continue
 		}
 		c.rate = rate
 		if p.Mode == "smart" {
@@ -522,6 +574,14 @@ func (s *APIKeyService) routes(ctx context.Context, userID int64, groups []Group
 		candidates = slices.DeleteFunc(candidates, func(c *routeCandidate) bool { return !routeHasCapacity(c.accounts, loads) })
 		for _, c := range candidates {
 			c.loads = loads
+		}
+	}
+	// 仅配置预览可降级为按目录推荐；实际请求和 /models 绝不使用占位账号。
+	if preview && len(candidates) == 0 && len(directory) > 0 {
+		result.DirectoryOnly = true
+		candidates = directory
+		for _, c := range candidates {
+			r.price(ctx, c, c.rate, model)
 		}
 	}
 	if p.Mode == "smart" && len(candidates) > 1 {

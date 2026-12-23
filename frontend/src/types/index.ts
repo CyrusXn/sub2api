@@ -748,6 +748,7 @@ export type KeyRouting =
   | { mode: 'manual'; group_ids: number[] }
   | {
       mode: 'smart'
+      providers?: import('@/utils/keyGroupProviders').KeyGroupProvider[]
       preference: 'economy' | 'balanced' | 'fast'
       required_models?: string[]
       excluded_group_ids?: number[]

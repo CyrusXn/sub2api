@@ -5,6 +5,7 @@ type APIKeyRouting struct {
 	Mode             string   `json:"mode"`
 	GroupIDs         []int64  `json:"group_ids,omitempty"`
 	Preference       string   `json:"preference,omitempty"`
+	Providers        []string `json:"providers,omitempty"`
 	RequiredModels   []string `json:"required_models,omitempty"`
 	ExcludedGroupIDs []int64  `json:"excluded_group_ids,omitempty"`
 	MinRate          *float64 `json:"min_rate,omitempty"`

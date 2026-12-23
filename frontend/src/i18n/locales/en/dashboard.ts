@@ -67,6 +67,9 @@ export default {
   // API Keys
   keys: {
     route: {
+      platforms: 'Platforms (optional)',
+      platformHint: 'Select any number of platforms or leave all unchecked for no restriction. Click again to deselect. Manually added groups are kept.',
+      directoryOnly: 'These picks are based on the model catalog. No accounts are available right now. You can save the key and use it once an account becomes available.',
       title: 'Key routing',
       smart: 'Smart selection',
       manual: 'Manual selection',

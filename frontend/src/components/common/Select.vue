@@ -82,7 +82,7 @@
           <div class="select-options" ref="optionsListRef">
             <div
               v-for="(option, index) in filteredOptions"
-              :key="`${typeof getOptionValue(option)}:${String(getOptionValue(option) ?? '')}`"
+              :key="option?.optionKey ?? `${typeof getOptionValue(option)}:${String(getOptionValue(option) ?? '')}`"
               role="option"
               :aria-selected="isSelected(option)"
               :aria-disabled="isOptionDisabled(option)"
@@ -292,7 +292,7 @@ const selectedOptions = computed(() => {
 const selectedLabel = computed(() => {
   if (props.multiple && Array.isArray(props.modelValue)) {
     if (props.modelValue.length === 0) return placeholderText.value
-    const labels = selectedOptions.value.map((option) => getOptionLabel(option))
+    const labels = [...new Map(selectedOptions.value.map(option => [getOptionValue(option), getOptionLabel(option)])).values()]
     return labels.length > 2 ? `${labels.slice(0, 2).join('、')} +${labels.length - 2}` : labels.join('、')
   }
   if (selectedOption.value) {
@@ -316,13 +316,23 @@ const filteredOptions = computed(() => {
   // 远程搜索模式不在本地过滤（选项即服务端搜索结果的一页）。
   if (isSearchable.value && searchQuery.value && !props.remote) {
     const query = searchQuery.value.toLowerCase()
-    opts = opts.filter((opt) => {
-      // Match label
-      if (getOptionLabel(opt).toLowerCase().includes(query)) return true
-      // Also match description if present
-      if (opt.description && String(opt.description).toLowerCase().includes(query)) return true
-      return false
-    })
+    // 搜索保留命中项所属的标题，空分组不单独出现。
+    let header: SelectOption | undefined
+    const matches = (opt: SelectOption) => getOptionLabel(opt).toLowerCase().includes(query) ||
+      String(opt.description ?? '').toLowerCase().includes(query)
+    const results = []
+    let showHeader = false
+    for (const opt of opts) {
+      if (isGroupHeaderOption(opt)) {
+        header = opt
+        showHeader = true
+      } else if (matches(opt) || (header && matches(header))) {
+        if (showHeader) results.push(header)
+        showHeader = false
+        results.push(opt)
+      }
+    }
+    opts = results
     // In creatable mode, always prepend a fuzzy search option
     if (props.creatable && searchQuery.value.trim()) {
       const trimmed = searchQuery.value.trim()
