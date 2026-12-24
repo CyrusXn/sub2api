@@ -169,19 +169,17 @@
           </template>
 
           <template #cell-group="{ row }">
-            <button v-if="row.routing" class="inline-flex max-w-64 items-center gap-1.5 rounded-lg bg-primary-50 px-2 py-1 text-xs font-medium text-primary-700 hover:underline dark:bg-primary-500/15 dark:text-primary-300" @click="editKey(row)">
-              <Icon :name="row.routing.mode === 'smart' ? 'sparkles' : 'dragHandle'" size="sm" />
-              <span class="truncate">{{ row.routing.mode === 'smart' ? `${t('keys.route.smart')} · ${t(`keys.route.${row.routing.preference}`)}` : t('keys.route.ordered', { count: row.routing.group_ids.length }) }}</span>
-            </button>
-            <div v-else class="group/dropdown relative">
+            <div class="group/dropdown relative">
               <button
+                type="button"
                 :ref="(el) => setGroupButtonRef(row.id, el)"
-                @click="openGroupSelector(row)"
+                @click="row.routing ? editKey(row) : openGroupSelector(row)"
                 class="-mx-2 -my-1 flex cursor-pointer items-center gap-2 rounded-lg px-2 py-1 transition-all duration-200 hover:bg-gray-100 dark:hover:bg-dark-700"
                 :title="t('keys.clickToChangeGroup')"
               >
+                <KeyRouteBadge v-if="row.routing" :routing="row.routing" />
                 <GroupBadge
-                  v-if="row.group"
+                  v-else-if="row.group"
                   :name="row.group.name"
                   :platform="row.group.platform"
                   :subscription-type="row.group.subscription_type"
@@ -196,19 +194,13 @@
                   t('keys.noGroup')
                 }}</span>
                 <span class="text-xs text-gray-500 dark:text-gray-400">{{ t('keys.selectGroup') }}</span>
-                <svg
+                <Icon
+                  name="sort"
+                  size="sm"
+                  :stroke-width="2"
+                  aria-hidden="true"
                   class="h-3.5 w-3.5 text-gray-400 opacity-60 transition-opacity group-hover/dropdown:opacity-100"
-                  fill="none"
-                  stroke="currentColor"
-                  viewBox="0 0 24 24"
-                  stroke-width="2"
-                >
-                  <path
-                    stroke-linecap="round"
-                    stroke-linejoin="round"
-                    d="M8.25 15L12 18.75 15.75 15m-7.5-6L12 5.25 15.75 9"
-                  />
-                </svg>
+                />
               </button>
             </div>
           </template>
@@ -1161,6 +1153,7 @@ import type { BatchApiKeyUsageStats } from '@/api/usage'
 import { formatDateTime } from '@/utils/format'
 import { maskApiKey } from '@/utils/maskApiKey'
 import KeyRoutingEditor from '@/components/keys/KeyRoutingEditor.vue'
+import KeyRouteBadge from '@/components/keys/KeyRouteBadge.vue'
 import {
   CC_SWITCH_USAGE_SCRIPT,
   buildCcSwitchImportDeeplink,

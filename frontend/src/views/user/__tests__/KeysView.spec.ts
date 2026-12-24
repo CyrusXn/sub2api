@@ -176,6 +176,7 @@ const DataTableStub = {
           <slot name="cell-id" :value="row.id" :row="row" />
         </div>
         <slot name="cell-name" :value="row.name" :row="row" />
+        <div data-test="group-cell"><slot name="cell-group" :row="row" /></div>
         <div data-test="row-actions"><slot name="cell-actions" :row="row" /></div>
         <div data-test="current-concurrency">
           <slot name="cell-current_concurrency" :value="row.current_concurrency" :row="row" />
@@ -345,7 +346,7 @@ describe('user KeysView column settings', () => {
     const open = vi.spyOn(window, 'open').mockImplementation(() => null)
     vi.spyOn(document, 'hasFocus').mockReturnValue(false)
     getPublicSettings.mockResolvedValue({ api_base_url: 'https://default.example.com' })
-    const key = { ...createApiKey(), group: { platform } } as ApiKey
+    const key = { ...createApiKey(), group: { platform, name: 'Test group' } } as ApiKey
     listKeys.mockResolvedValue({ items: [key], total: 1, page: 1, page_size: 20, pages: 1 })
     const wrapper = await mountView()
     try {
@@ -817,6 +818,44 @@ describe('user KeysView column settings', () => {
       await wrapper.get('#key-form').trigger('submit')
       expect(updateKey.mock.calls[0][1]).not.toHaveProperty('routing')
       expect(updateKey.mock.calls[0][1]).not.toHaveProperty('group_id')
+    })
+
+    it.each([
+      ['economy', 'coinStack', 'text-amber-800'],
+      ['balanced', 'scale', 'text-indigo-700'],
+      ['fast', 'gauge', 'text-sky-700'],
+    ] as const)('智能分组 %s 在列表与编辑器显示同款图标和主题色', async (preference, icon, color) => {
+      listKeys.mockResolvedValue({ items: [{ ...createApiKey(), group_id: 1, routing: { mode: 'smart', preference } }], total: 1 })
+      const wrapper = await mountView()
+      const groupButton = wrapper.get('[data-test="group-cell"] button')
+      expect(groupButton.text()).toContain('keys.selectGroup')
+      expect(groupButton.text()).toContain(`keys.route.${preference}`)
+      expect(groupButton.findAll('[data-test="icon"]').map(item => item.text())).toEqual([icon, 'sort'])
+      expect(groupButton.find('[class*="underline"]').exists()).toBe(false)
+      expect(groupButton.find(`.${color}`).exists()).toBe(true)
+      await groupButton.trigger('click')
+      const card = wrapper.get(`[data-pref="${preference}"]`)
+      expect(card.attributes('aria-pressed')).toBe('true')
+      expect(card.get('[data-test="icon"]').text()).toBe(icon)
+      expect(card.classes()).toContain(color)
+      expect(updateKey).not.toHaveBeenCalled()
+    })
+
+    it('手动路由从列表打开排序编辑器，普通单组仍打开快捷分组选择', async () => {
+      listKeys.mockResolvedValue({ items: [
+        { ...createApiKey(), group_id: 2, routing: { mode: 'manual', group_ids: [2, 1] } },
+        { ...createApiKey(), id: 2, group_id: 1, group: availableGroups[0] },
+      ], total: 2 })
+      const wrapper = await mountView()
+      const [manual, single] = wrapper.findAll('[data-test="group-cell"] button')
+      await single.trigger('click')
+      expect(wrapper.find('input[placeholder="keys.searchGroup"]').exists()).toBe(true)
+      expect(wrapper.find('#key-form').exists()).toBe(false)
+      await single.trigger('click')
+      await manual.trigger('click')
+      expect(wrapper.find('input[placeholder="keys.searchGroup"]').exists()).toBe(false)
+      expect(wrapper.findAll('[data-route-id]').map(el => el.attributes('data-route-id'))).toEqual(['2', '1'])
+      expect(updateKey).not.toHaveBeenCalled()
     })
 
     it('编辑回显原有智能筛选并更新偏好', async () => {

@@ -23,10 +23,10 @@ let modelIds: string[]
 const testPrompt = 'hi'
 const emitData = (payload: unknown) => stream.enqueue(encoder.encode(`data: ${JSON.stringify(payload)}\n\n`))
 
-async function openModal() {
+async function openModal(routing?: ApiKey['routing']) {
   wrapper = mount(KeyTestModal, {
     props: {
-      apiKey: { name: '测试密钥', key: 'test-only-key', group_id: 7, status: 'active', group: { name: '当前分组' } } as ApiKey,
+      apiKey: { name: '测试密钥', key: 'test-only-key', group_id: 7, status: 'active', group: { name: '当前分组' }, routing } as ApiKey,
       baseUrl: 'https://relay.example'
     },
     global: {
@@ -68,6 +68,13 @@ afterEach(async () => {
 })
 
 describe('密钥测试对话', () => {
+  it('智能密钥展示保存的策略，不把兼容绑定组误报为实际命中组', async () => {
+    const view = await openModal({ mode: 'smart', preference: 'balanced' })
+    expect(view.text()).toContain('智能选择 · 日常均衡')
+    expect(view.text()).not.toContain('当前分组')
+    expect(view.text()).toContain('实际分组由请求模型和路由配置决定')
+  })
+
   it('Gemini 模型测试请求原生流式端点并展示实际回复', async () => {
     modelIds = ['gemini-4-argon-high']
     const view = await openModal()

@@ -94,6 +94,8 @@ func TestKeyRoutingGatewayRequests(t *testing.T) {
 		{"reordered", chat, body, service.APIKeyRouting{Mode: "manual", GroupIDs: []int64{2, 1}}, 2, 200},
 		{"missing_model", chat, `{"model":"second"}`, manual, 2, 200},
 		{"disabled", chat, body, manual, 2, 200},
+		{"missing_upstream_key", chat, body, manual, 2, 200},
+		{"no_upstream_key", chat, body, service.APIKeyRouting{Mode: "manual", GroupIDs: []int64{1}}, 0, 503},
 		{"busy", chat, body, manual, 2, 200},
 		{"busy_with_spare", chat, body, manual, 1, 200},
 		{"all_busy", chat, body, service.APIKeyRouting{Mode: "manual", GroupIDs: []int64{1}}, 0, 503},
@@ -114,6 +116,7 @@ func TestKeyRoutingGatewayRequests(t *testing.T) {
 		{"messages", "/v1/messages", body, manual, 1, 200},
 		{"gemini", "/v1beta/models/shared:generateContent", `{"contents":[]}`, manual, 3, 200},
 		{"catalog", "/v1/models", "", manual, 1, 200},
+		{"catalog_ignores_empty_upstream_key", "/v1/models", "", manual, 1, 200},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg := &config.Config{RunMode: config.RunModeStandard}
@@ -128,7 +131,11 @@ func TestKeyRoutingGatewayRequests(t *testing.T) {
 				if id == 2 {
 					mapping["second"] = "second"
 				}
-				accounts.pool = append(accounts.pool, service.Account{ID: id, GroupIDs: []int64{id}, Status: service.StatusActive, Platform: platform, Type: service.AccountTypeAPIKey, Schedulable: id != 1 || tc.name != "disabled", Concurrency: 1, Credentials: map[string]any{"model_mapping": mapping}})
+				credentials := map[string]any{"api_key": "fixture", "model_mapping": mapping}
+				if id == 1 && (tc.name == "missing_upstream_key" || tc.name == "no_upstream_key") || id == 2 && tc.name == "catalog_ignores_empty_upstream_key" {
+					delete(credentials, "api_key")
+				}
+				accounts.pool = append(accounts.pool, service.Account{ID: id, GroupIDs: []int64{id}, Status: service.StatusActive, Platform: platform, Type: service.AccountTypeAPIKey, Schedulable: id != 1 || tc.name != "disabled", Concurrency: 1, Credentials: credentials})
 			}
 			if tc.name == "busy_with_spare" {
 				spare := accounts.pool[0]
@@ -151,6 +158,9 @@ func TestKeyRoutingGatewayRequests(t *testing.T) {
 				require.Equal(t, tc.want, key.Group.ID)
 				if tc.name == "catalog" {
 					require.Equal(t, []string{"second", "shared"}, key.RouteModels)
+				}
+				if tc.name == "catalog_ignores_empty_upstream_key" {
+					require.Equal(t, []string{"shared"}, key.RouteModels)
 				}
 				raw, e := io.ReadAll(c.Request.Body)
 				require.NoError(t, e)
@@ -200,7 +210,7 @@ func TestKeyRoutingBillingGroup(t *testing.T) {
 				for i, model := range []string{"first", "target", "target"} {
 					id := int64(i + 1)
 					groups.groups = append(groups.groups, service.Group{ID: id, Platform: service.PlatformOpenAI, Hydrated: true, Status: service.StatusActive})
-					accounts.pool = append(accounts.pool, service.Account{ID: id, GroupIDs: []int64{id}, Status: service.StatusActive, Platform: service.PlatformOpenAI, Type: service.AccountTypeAPIKey, Schedulable: true, Credentials: map[string]any{"model_mapping": map[string]any{model: model}}})
+					accounts.pool = append(accounts.pool, service.Account{ID: id, GroupIDs: []int64{id}, Status: service.StatusActive, Platform: service.PlatformOpenAI, Type: service.AccountTypeAPIKey, Schedulable: true, Credentials: map[string]any{"api_key": "fixture", "model_mapping": map[string]any{model: model}}})
 				}
 				now := time.Now()
 				limit := 1.

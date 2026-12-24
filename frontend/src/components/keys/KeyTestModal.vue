@@ -2,9 +2,13 @@
   <BaseDialog :show="true" :title="t('keys.testModal.title')" width="wide" @close="close">
     <div class="space-y-4">
       <div class="rounded-xl bg-gray-50 p-3 text-sm dark:bg-dark-900">
-        <div class="font-medium text-gray-900 dark:text-gray-100">{{ apiKey.name }} · {{ apiKey.group?.name || t('keys.testModal.noGroup') }}</div>
+        <div class="flex flex-wrap items-center gap-2 font-medium text-gray-900 dark:text-gray-100">
+          <span class="break-all">{{ apiKey.name }}</span>
+          <KeyRouteBadge v-if="apiKey.routing" :routing="apiKey.routing" />
+          <span v-else>· {{ apiKey.group?.name || t('keys.testModal.noGroup') }}</span>
+        </div>
         <p class="mt-1 break-all text-xs text-gray-500">{{ baseUrl || origin }}</p>
-        <p class="mt-2 text-xs text-gray-500">{{ t('keys.testModal.hint') }}</p>
+        <p class="mt-2 text-xs text-gray-500">{{ t(apiKey.routing ? 'keys.testModal.routingHint' : 'keys.testModal.hint') }}</p>
       </div>
 
       <div>
@@ -58,6 +62,7 @@ import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import BaseDialog from '@/components/common/BaseDialog.vue'
 import Select from '@/components/common/Select.vue'
+import KeyRouteBadge from './KeyRouteBadge.vue'
 import { fetchKeyTestModels, KeyTestError, protocolForKeyTestModel, streamKeyTest } from '@/api/keyTest'
 import { compareTestModelIds } from '@/utils/testModelDefaults'
 import { renderMarkdown } from '@/utils/markdown'

@@ -60,6 +60,7 @@ func resolveAPIKeyRoute(c *gin.Context, s *service.APIKeyService, key *service.A
 		c.Abort()
 		return nil, false
 	}
+	c.Request = c.Request.WithContext(service.WithKeyRouteScheduling(c.Request.Context()))
 	SetOpsFallbackAPIKey(c, selected)
 	return selected, true
 }

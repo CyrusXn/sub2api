@@ -54,11 +54,15 @@
     </div>
     <div v-if="mode === 'smart'" class="space-y-3" role="tabpanel">
       <div class="grid grid-cols-3 gap-2">
-        <button v-for="option in preferences" :key="option.id" type="button" :aria-pressed="preference === option.id"
-          :data-pref="option.id" class="flex flex-col items-center gap-2 rounded-xl border px-1 py-3 text-sm font-medium hover:border-indigo-400"
-          :class="preference === option.id ? 'border-indigo-500 bg-indigo-50 text-indigo-700 ring-1 ring-indigo-500 dark:bg-indigo-500/10 dark:text-indigo-300' : 'border-gray-200 text-gray-700 dark:border-dark-600 dark:text-gray-200'"
-          @click="preference = option.id">
-          <Icon :name="option.icon" class="text-indigo-500" />{{ t(`keys.route.${option.id}`) }}
+        <button v-for="(option, id) in routingPreferences" :key="id" type="button" :aria-pressed="preference === id"
+          :data-pref="id" class="relative flex flex-col items-center gap-2 rounded-xl border px-1 py-3 text-sm font-semibold focus-visible:outline-offset-4"
+          :class="[option.text, preference === id ? [option.selected, option.tint, 'ring-1'] : [option.hover, 'border-gray-200 dark:border-dark-600']]"
+          @click="preference = id">
+          <span class="grid h-8 w-8 place-items-center rounded-[10px] bg-gradient-to-br text-white shadow-sm" :class="option.emblem">
+            <Icon :name="option.icon" :stroke-width="1.8" aria-hidden="true" />
+          </span>
+          {{ t(`keys.route.${id}`) }}
+          <Icon v-if="preference === id" name="check" size="sm" :stroke-width="2.5" class="absolute right-2 top-2" aria-hidden="true" />
         </button>
       </div>
       <p class="text-xs leading-5 text-gray-500 dark:text-gray-400">{{ t(`keys.route.${preference}Hint`) }} {{ t('keys.route.dynamic') }}</p>
@@ -67,7 +71,22 @@
         <div class="grid gap-3 px-3 pb-3 sm:grid-cols-2">
           <div>
             <label class="input-label" for="route-models">{{ t('keys.route.models') }}</label>
-            <Select id="route-models" v-model="required" :loading="pending && !modelOptions.length" multiple clearable :searchable="true" :options="modelOptions" :aria-label="t('keys.route.models')" :placeholder="t('keys.route.any')" />
+            <Select id="route-models" v-model="required" :loading="pending && !modelOptions.length" multiple clearable :searchable="true" :options="modelOptions" :aria-label="t('keys.route.models')" :placeholder="t('keys.route.any')">
+              <template #option="{ option, selected }">
+                <div
+                  v-if="option.kind === 'group'"
+                  class="-mx-4 -my-2.5 flex flex-1 items-center gap-2 border-l-[3px] border-indigo-500 bg-indigo-50 px-3 py-2 text-[13px] font-bold normal-case tracking-normal text-indigo-800 dark:border-indigo-400 dark:bg-indigo-950 dark:text-indigo-200"
+                >
+                  <PlatformIcon :platform="option.platform" size="md" aria-hidden="true" />
+                  {{ option.label }}
+                  <span class="h-px flex-1 bg-indigo-200 dark:bg-indigo-800" aria-hidden="true" />
+                </div>
+                <template v-else>
+                  <span class="select-option-label pl-3">{{ option.label }}</span>
+                  <Icon v-if="selected" name="check" size="sm" class="text-indigo-500 dark:text-indigo-300" />
+                </template>
+              </template>
+            </Select>
           </div>
           <div>
             <label class="input-label" for="route-excluded">{{ t('keys.route.excluded') }}</label>
@@ -137,11 +156,11 @@ import Select, { type SelectOption } from '@/components/common/Select.vue'
 import { platformBadgeLightClass, platformLabel } from '@/utils/platformColors'
 import { KEY_GROUP_PROVIDERS, KEY_GROUP_PROVIDER_ICONS, compareKeyModels, getKeyGroupProvider, type KeyGroupProvider } from '@/utils/keyGroupProviders'
 import type { ApiKey, Group, KeyRouting } from '@/types'
+import { routingPreferences } from './routingPreferences'
 
 const props = defineProps<{ initial: ApiKey | null; groups: Group[]; rates: Record<number, number> }>()
 const { t } = useI18n()
 const modes = ['smart', 'manual'] as const
-const preferences = [{ id: 'economy', icon: 'dollar' }, { id: 'balanced', icon: 'chartBar' }, { id: 'fast', icon: 'bolt' }] as const
 const saved = props.initial?.routing
 const smart = saved?.mode === 'smart' ? saved : null
 const mode = ref<KeyRouting['mode']>(saved?.mode ?? (props.initial ? 'manual' : 'smart'))
@@ -203,7 +222,7 @@ const modelOptions = computed<SelectOption[]>(() => {
   const result: SelectOption[] = []
   let header = 0
   for (const [platform, names] of buckets) {
-    result.push({ value: --header, label: platformLabel(platform), kind: 'group', disabled: true })
+    result.push({ value: --header, label: platformLabel(platform), platform, kind: 'group', disabled: true })
     for (const value of [...names].sort(compareKeyModels)) {
       result.push({ value, label: value, optionKey: `${platform}:${value}` })
     }

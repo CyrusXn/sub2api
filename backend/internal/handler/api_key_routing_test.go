@@ -77,7 +77,7 @@ func routingGatewayFixture(target *service.Account, groupID int64, policy *servi
 	repo.apiKey.GroupID = &firstID
 	repo.apiKey.Routing = policy
 	groups := routeGroupsRepo{groups: []service.Group{repo.group, {ID: groupID, Platform: target.Platform, RateMultiplier: 1, Hydrated: true, Status: service.StatusActive}}}
-	first := service.Account{ID: target.ID - 1, Platform: service.PlatformOpenAI, Type: service.AccountTypeAPIKey, Status: service.StatusActive, Schedulable: true, GroupIDs: []int64{firstID}, Credentials: map[string]any{"model_mapping": map[string]any{firstModel: firstModel}}}
+	first := service.Account{ID: target.ID - 1, Platform: service.PlatformOpenAI, Type: service.AccountTypeAPIKey, Status: service.StatusActive, Schedulable: true, GroupIDs: []int64{firstID}, Credentials: map[string]any{"api_key": "fixture", "model_mapping": map[string]any{firstModel: firstModel}}}
 	target.GroupIDs = []int64{groupID}
 	keys := service.NewAPIKeyService(repo, &cachedBillingUserRepo{balance: 10}, groups, &progressSnapshotRepo{}, nil, nil, &config.Config{RunMode: config.RunModeSimple})
 	keys.ConfigureRouting(routeAccountsRepo{accounts: []service.Account{first, *target}}, nil, nil, nil, nil, nil)
@@ -93,9 +93,11 @@ func TestKeyRoutingChatUpstream(t *testing.T) {
 				policy = &service.APIKeyRouting{Mode: "manual", GroupIDs: []int64{41010, 41011}}
 				firstModel = "other-model"
 			}
-			account := poolAnthropicAccount(42501, 41011, 0)
+			account := poolAnthropicAccount(42501, 41011, 1)
+			placeholder := poolAnthropicAccount(42500, 41011, 0)
+			delete(placeholder.Credentials, "api_key")
 			keys := routingGatewayFixture(account, 41011, policy, firstModel)
-			h := newCompositePoolMessagesHarness(t, []*service.Account{account})
+			h := newCompositePoolMessagesHarness(t, []*service.Account{placeholder, account})
 			h.group.Platform = service.PlatformAnthropic
 			h.gwUpstream.respond = func(compositePoolUpstreamCall, int) *http.Response {
 				// 缓冲转换要先打开文本块，再接收分片；只返回 delta 的旧夹具仅能测试用量。
@@ -133,7 +135,7 @@ event: message_delta`, 1)
 
 func TestKeyRoutingResponsesWebSocket(t *testing.T) {
 	t.Run("model_change_requires_reconnect", func(t *testing.T) {
-		target := &service.Account{ID: 9901, Platform: service.PlatformOpenAI, Type: service.AccountTypeAPIKey, Status: service.StatusActive, Schedulable: true, Credentials: map[string]any{"model_mapping": map[string]any{"gpt-5.6-sol": "gpt-5.6-sol"}}}
+		target := &service.Account{ID: 9901, Platform: service.PlatformOpenAI, Type: service.AccountTypeAPIKey, Status: service.StatusActive, Schedulable: true, Credentials: map[string]any{"api_key": "fixture", "model_mapping": map[string]any{"gpt-5.6-sol": "gpt-5.6-sol"}}}
 		keys := routingGatewayFixture(target, 4201, &service.APIKeyRouting{Mode: "manual", GroupIDs: []int64{4200, 4201}}, "first-model")
 		runOpenAIResponsesWebSocketUsageLogCase(t, openAIResponsesWSUsageLogCase{firstPayload: wsGroupPricingFirst, apiKeyService: keys, apiKeyCredential: wsGroupPricingKey, secondPayload: `{"type":"response.create","model":"first-model"}`, secondTurnCloseExpected: true, closeReason: "model switch requires reconnect"})
 	})
@@ -147,7 +149,7 @@ func TestKeyRoutingResponsesWebSocket(t *testing.T) {
 			if mode == "no_match" {
 				model = "other-model"
 			}
-			target := &service.Account{ID: 9901, Platform: service.PlatformOpenAI, Type: service.AccountTypeAPIKey, Status: service.StatusActive, Schedulable: true, Credentials: map[string]any{"model_mapping": map[string]any{model: model}}}
+			target := &service.Account{ID: 9901, Platform: service.PlatformOpenAI, Type: service.AccountTypeAPIKey, Status: service.StatusActive, Schedulable: true, Credentials: map[string]any{"api_key": "fixture", "model_mapping": map[string]any{model: model}}}
 			keys := routingGatewayFixture(target, 4201, policy, "first-model")
 			got := runOpenAIResponsesWebSocketUsageLogCase(t, openAIResponsesWSUsageLogCase{firstPayload: wsGroupPricingFirst, apiKeyService: keys, apiKeyCredential: wsGroupPricingKey, firstFrameCloseExpected: mode == "no_match", closeReason: "No eligible group"})
 			if mode == "no_match" {

@@ -391,6 +391,35 @@ func (r *usageLogRepository) GetAccountWindowStatsBatch(ctx context.Context, acc
 // ops_error_logs 每个请求一行，account_id 为最终（或最后失败的）账号，故障转移中间尝试不单独计入。
 const accountUpstreamErrorPredicate = `error_owner = 'provider' AND NOT is_business_limited`
 
+// 只使用上游真实语义首字；首包可能是等待占位。错误仅计入供应商责任的请求。
+func (r *usageLogRepository) RecentRoutePerformance(ctx context.Context, since time.Time) (map[service.RouteSampleKey]service.RoutePerformance, error) {
+	rows, err := r.sql.QueryContext(ctx, `
+		WITH samples AS (
+			SELECT account_id, COALESCE(NULLIF(requested_model,''),model) AS model_id,
+			       first_token_ms, 0 AS failed
+			FROM usage_logs WHERE created_at >= $1 AND output_tokens > 0 AND image_count=0 AND video_count=0
+			UNION ALL
+			SELECT account_id, COALESCE(NULLIF(requested_model,''),model), NULL, 1
+			FROM ops_error_logs WHERE created_at >= $1 AND NOT is_count_tokens AND `+accountUpstreamErrorPredicate+`
+		)
+		SELECT account_id, model_id, COALESCE(AVG(first_token_ms) FILTER (WHERE first_token_ms > 0),0), AVG(failed)
+		FROM samples WHERE account_id > 0 AND model_id <> '' GROUP BY account_id, model_id`, since)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	result := make(map[service.RouteSampleKey]service.RoutePerformance)
+	for rows.Next() {
+		var k service.RouteSampleKey
+		var v service.RoutePerformance
+		if err := rows.Scan(&k.AccountID, &k.Model, &v.FirstTokenMS, &v.FailureRate); err != nil {
+			return nil, err
+		}
+		result[k] = v
+	}
+	return result, rows.Err()
+}
+
 // GetAccountUpstreamErrorCountsBatch 批量统计多个账号自 startTime 起的上游错误次数。
 // 未命中的账号返回 0。
 func (r *usageLogRepository) GetAccountUpstreamErrorCountsBatch(ctx context.Context, accountIDs []int64, startTime time.Time) (map[int64]int64, error) {

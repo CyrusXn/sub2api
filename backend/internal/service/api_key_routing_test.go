@@ -47,7 +47,7 @@ func routingFixture() (*APIKeyService, *visibilityGroupRepo, *routingAccounts) {
 		if id == 2 {
 			mapping["demo-b"] = "demo-b"
 		}
-		accounts.pool = append(accounts.pool, Account{ID: id, GroupIDs: []int64{id}, Platform: PlatformOpenAI, Status: StatusActive, Type: AccountTypeAPIKey, Schedulable: true, Concurrency: 1, Credentials: map[string]any{"model_mapping": mapping}})
+		accounts.pool = append(accounts.pool, Account{ID: id, GroupIDs: []int64{id}, Platform: PlatformOpenAI, Status: StatusActive, Type: AccountTypeAPIKey, Schedulable: true, Concurrency: 1, Credentials: map[string]any{"api_key": "fixture", "model_mapping": mapping}})
 	}
 	groups.groups[3].IsExclusive = true
 	groups.groups[4].SubscriptionType = SubscriptionTypeSubscription
@@ -106,6 +106,101 @@ func TestKeyRoutingFilters(t *testing.T) {
 			} else {
 				require.NoError(t, err)
 				require.Equal(t, tt.ids[0], *id)
+			}
+		})
+	}
+}
+
+func TestKeyRoutingMissingUpstreamCredentials(t *testing.T) {
+	ctx := context.Background()
+	for _, pref := range []string{"economy", "balanced", "fast"} {
+		t.Run(pref, func(t *testing.T) {
+			s, _, accounts := routingFixture()
+			delete(accounts.pool[0].Credentials, "api_key")
+			accounts.pool[1].Credentials["api_key"] = " \t"
+			policy := &APIKeyRouting{Mode: "smart", Preference: pref}
+			key := &APIKey{UserID: 1, Routing: policy}
+			q := KeyRouteRequest{Model: "demo-a", Path: "/v1/chat/completions"}
+			got, err := s.ResolveKeyRoute(ctx, key, q)
+			require.NoError(t, err)
+			require.Equal(t, int64(3), *got.GroupID)
+			policy.RequiredModels = []string{"demo-b"}
+			preview, err := s.PreviewKeyRouting(ctx, 1, policy)
+			require.NoError(t, err)
+			require.True(t, preview.DirectoryOnly)
+			require.Contains(t, preview.Models, "demo-b")
+			_, err = s.ResolveKeyRoute(ctx, key, q)
+			require.ErrorIs(t, err, errRouteEmpty)
+		})
+	}
+}
+
+func TestKeyRoutingOpenAISchedulerCredentialAdmission(t *testing.T) {
+	ctx := context.Background()
+	routed := WithKeyRouteScheduling(ctx)
+	parentID := int64(10)
+	for _, tc := range []struct {
+		name   string
+		kind   string
+		parent *int64
+		secret string
+		want   bool
+	}{
+		{name: "empty", kind: AccountTypeAPIKey},
+		{name: "whitespace", kind: AccountTypeAPIKey, secret: " \t"},
+		{name: "configured", kind: AccountTypeAPIKey, secret: "fixture", want: true},
+		{name: "oauth", kind: AccountTypeOAuth, want: true},
+		{name: "shadow", kind: AccountTypeOAuth, parent: &parentID, want: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a := &Account{ID: 11, Platform: PlatformOpenAI, Type: tc.kind, Status: StatusActive, Schedulable: true, ParentAccountID: tc.parent, Credentials: map[string]any{"api_key": tc.secret}}
+			const model = "gpt-5.4"
+			require.True(t, a.IsSchedulableForModelWithContext(ctx, model), "旧版密钥不受空凭据选路准入影响")
+			require.Equal(t, tc.want, a.IsSchedulableForModelWithContext(routed, model))
+			if tc.parent != nil {
+				return // 母账号健康由 OpenAI 调度器另行判断。
+			}
+			scheduler := defaultOpenAIAccountScheduler{}
+			ok, reason := scheduler.isAccountRequestCompatibleReason(routed, a, OpenAIAccountScheduleRequest{RequestedModel: model})
+			require.Equal(t, tc.want, ok)
+			legacyReason := openAICompatibleAccountEligibilityFailureReasonBeforeProfit(routed, a, PlatformOpenAI, model, false, "")
+			require.Equal(t, tc.want, legacyReason == "")
+			if !tc.want {
+				require.Equal(t, "missing_upstream_credential", reason)
+				require.Equal(t, reason, legacyReason)
+			}
+		})
+	}
+}
+
+func TestKeyRoutingOpenAIMixedPool(t *testing.T) {
+	for _, mode := range []string{"legacy", "batch", "advanced"} {
+		t.Run(mode, func(t *testing.T) {
+			resetOpenAIAdvancedSchedulerSettingCacheForTest()
+			t.Cleanup(resetOpenAIAdvancedSchedulerSettingCacheForTest)
+			if mode == "advanced" {
+				EnableOpenAIAdvancedSchedulerStickyWeightedForTest(t)
+			}
+			ctx := WithKeyRouteScheduling(context.Background())
+			group := int64(1)
+			const model = "gpt-6.3-astra"
+			placeholder := Account{ID: 1, GroupIDs: []int64{group}, Platform: PlatformOpenAI, Type: AccountTypeAPIKey, Status: StatusActive, Schedulable: true, Concurrency: 1, Credentials: map[string]any{"model_mapping": map[string]any{model: model}}}
+			ready := placeholder
+			ready.ID, ready.Priority = 2, 5
+			ready.Credentials = map[string]any{"api_key": "fixture", "model_mapping": map[string]any{model: model}}
+			cfg := newSchedulerTestSubscriptionPriorityConfig()
+			cfg.Gateway.Scheduling.LoadBatchEnabled = mode != "legacy"
+			svc := &OpenAIGatewayService{
+				accountRepo: schedulerTestOpenAIAccountRepo{accounts: []Account{placeholder, ready}},
+				cache:       &schedulerTestGatewayCache{}, cfg: cfg,
+				concurrencyService: NewConcurrencyService(schedulerTestConcurrencyCache{}),
+			}
+			require.Equal(t, mode == "advanced", svc.isOpenAIAdvancedSchedulerEnabled(ctx))
+			selected, _, err := svc.SelectAccountWithScheduler(ctx, &group, "", "", model, nil, OpenAIUpstreamTransportAny, false)
+			require.NoError(t, err)
+			require.Equal(t, ready.ID, selected.Account.ID)
+			if selected.ReleaseFunc != nil {
+				selected.ReleaseFunc()
 			}
 		})
 	}
@@ -231,7 +326,7 @@ func TestKeyRoutingProtocolAndCatalog(t *testing.T) {
 	resolve(2)
 	q.Path = "/v1/chat/completions"
 	resolve(1)
-	accounts.pool[0].Credentials = map[string]any{"model_mapping": map[string]any{"demo-*": "demo-*"}}
+	accounts.pool[0].Credentials = map[string]any{"api_key": "fixture", "model_mapping": map[string]any{"demo-*": "demo-*"}}
 	s.router.until = time.Time{}
 	resolve(2)
 	g.ModelAllowlist = GroupModelAllowlist{Enabled: true, Models: []string{"demo-a"}}
@@ -342,19 +437,58 @@ func TestKeyRoutingHealthAndRanking(t *testing.T) {
 	a := &routeCandidate{group: &Group{ID: 1}, accounts: []*Account{{ID: 1, Concurrency: 1}}, cost: 2, rate: 1, priceUnit: BillingModeToken}
 	b := &routeCandidate{group: &Group{ID: 2}, accounts: []*Account{{ID: 2}}, cost: 1, rate: 2, priceUnit: BillingModeToken}
 	list := []*routeCandidate{a, b}
-	r.rank(context.Background(), list, &APIKeyRouting{Preference: "economy"}, nil)
+	r.rank(context.Background(), list, &APIKeyRouting{Preference: "economy"}, nil, "demo-a")
 	require.Same(t, b, list[0])
 	for _, unit := range []BillingMode{"", BillingModePerRequest} {
 		a.cost, b.cost, b.priceUnit = 2, 1, unit
-		r.rank(context.Background(), list, &APIKeyRouting{Preference: "economy"}, nil)
+		r.rank(context.Background(), list, &APIKeyRouting{Preference: "economy"}, nil, "demo-a")
 		require.Same(t, a, list[0])
 	}
 	loads := map[int64]*AccountLoadInfo{1: {CurrentConcurrency: 1, LoadRate: 100}}
-	r.rank(context.Background(), list, &APIKeyRouting{Preference: "fast"}, loads)
+	r.rank(context.Background(), list, &APIKeyRouting{Preference: "fast"}, loads, "demo-a")
 	require.Same(t, b, list[0])
 	require.False(t, routeHasCapacity(a.accounts, loads))
 	require.True(t, routeHasCapacity(append(a.accounts, b.accounts...), loads))
 }
+
+type routeHistoryFixture struct {
+	UsageLogRepository
+	reads int
+	err   error
+}
+
+func (h *routeHistoryFixture) RecentRoutePerformance(context.Context, time.Time) (map[RouteSampleKey]RoutePerformance, error) {
+	h.reads++
+	return map[RouteSampleKey]RoutePerformance{
+		{1, "demo-a"}: {FirstTokenMS: 57393},
+		{2, "demo-a"}: {FirstTokenMS: 3000},
+		{3, "demo-a"}: {FirstTokenMS: 200, FailureRate: .8},
+		{1, "demo-b"}: {FirstTokenMS: 100},
+	}, h.err
+}
+
+func TestKeyRoutingFastRecentPerformance(t *testing.T) {
+	s, _, _ := routingFixture()
+	h := &routeHistoryFixture{}
+	s.router.gateway = &GatewayService{usageLogRepo: h}
+	choose := func(p *APIKeyRouting, want int64) {
+		t.Helper()
+		got, err := s.ResolveKeyRoute(context.Background(), &APIKey{Routing: p, UserID: 1}, KeyRouteRequest{Model: "demo-a"})
+		require.NoError(t, err)
+		require.Equal(t, want, *got.GroupID)
+	}
+	choose(&APIKeyRouting{Mode: "manual", GroupIDs: []int64{1, 2}}, 1)
+	choose(&APIKeyRouting{Mode: "smart", Preference: "economy"}, 1)
+	require.Zero(t, h.reads)
+	choose(&APIKeyRouting{Mode: "smart", Preference: "fast"}, 2)
+	choose(&APIKeyRouting{Mode: "smart", Preference: "fast", ExcludedGroupIDs: []int64{2}}, 3)
+	require.Equal(t, 1, h.reads)
+	s.router.historyUntil = time.Time{}
+	h.err = context.DeadlineExceeded
+	choose(&APIKeyRouting{Mode: "smart", Preference: "fast"}, 1)
+	require.Equal(t, 2, h.reads)
+}
+
 func TestKeyRoutingAuthSnapshot(t *testing.T) {
 	s, _, _ := routingFixture()
 	key := &APIKey{ID: 1, User: &User{ID: 1}, Routing: &APIKeyRouting{Mode: "manual", GroupIDs: []int64{3, 1}}}

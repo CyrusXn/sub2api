@@ -489,6 +489,9 @@ func openAICompatibleAccountEligibilityFailureReasonBeforeProfit(ctx context.Con
 		return "platform_mismatch"
 	}
 	if !account.IsSchedulableForModelWithContext(ctx, requestedModel) {
+		if account.blockedByKeyRoute(ctx) {
+			return "missing_upstream_credential"
+		}
 		if account.IsSchedulable() {
 			return "model_rate_limited"
 		}

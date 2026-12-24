@@ -31,19 +31,76 @@ type KeyRouteRequest struct {
 	WebSocket, ClaudeCode      bool
 }
 
+type keyRouteSchedulingKey struct{}
+
+// WithKeyRouteScheduling 让组内选号及粘性复检沿用选组时的凭据要求，不改变旧密钥的调度行为。
+func WithKeyRouteScheduling(ctx context.Context) context.Context {
+	return context.WithValue(ctx, keyRouteSchedulingKey{}, true)
+}
+
+// 仅有模型目录的 APIKey 账号不能转发请求；OAuth（含影子账号）仍走原有凭据流程。
+func (a *Account) missingRouteCredential() bool {
+	return a.Type == AccountTypeAPIKey && strings.TrimSpace(a.GetCredential("api_key")) == ""
+}
+
+func (a *Account) blockedByKeyRoute(ctx context.Context) bool {
+	return ctx != nil && ctx.Value(keyRouteSchedulingKey{}) == true && a.missingRouteCredential()
+}
+
 type keyRouter struct {
-	accounts    AccountRepository
-	monitor     *ChannelMonitorV2Service
-	gateway     *GatewayService
-	openAI      *OpenAIGatewayService
-	pricing     *ModelPricingResolver
-	scheduler   *SchedulerSnapshotService
-	mu          sync.Mutex
-	until       time.Time
-	byGroup     map[int64][]*Account
-	healthMu    sync.Mutex
-	healthUntil time.Time
-	health      map[int64]float64
+	accounts     AccountRepository
+	monitor      *ChannelMonitorV2Service
+	gateway      *GatewayService
+	openAI       *OpenAIGatewayService
+	pricing      *ModelPricingResolver
+	scheduler    *SchedulerSnapshotService
+	mu           sync.Mutex
+	until        time.Time
+	byGroup      map[int64][]*Account
+	healthMu     sync.Mutex
+	healthUntil  time.Time
+	health       map[int64]float64
+	historyMu    sync.Mutex
+	historyUntil time.Time
+	history      map[RouteSampleKey]RoutePerformance
+}
+
+type RouteSampleKey struct {
+	AccountID int64
+	Model     string
+}
+
+type RoutePerformance struct {
+	FirstTokenMS, FailureRate float64
+}
+
+type routeHistoryReader interface {
+	RecentRoutePerformance(context.Context, time.Time) (map[RouteSampleKey]RoutePerformance, error)
+}
+
+// 高级调度关闭或节点刚重启时也需要真实首字。所有平台共享短缓存，避免每个请求聚合日志。
+func (r *keyRouter) recentPerformance(ctx context.Context) map[RouteSampleKey]RoutePerformance {
+	if r.gateway == nil {
+		return nil
+	}
+	repo, ok := r.gateway.usageLogRepo.(routeHistoryReader)
+	if !ok {
+		return nil
+	}
+	r.historyMu.Lock()
+	defer r.historyMu.Unlock()
+	now := time.Now()
+	if now.Before(r.historyUntil) {
+		return r.history
+	}
+	readCtx, cancel := context.WithTimeout(ctx, 200*time.Millisecond)
+	defer cancel()
+	data, err := repo.RecentRoutePerformance(readCtx, now.Add(-15*time.Minute))
+	if err != nil {
+		data = nil
+	}
+	r.history, r.historyUntil = data, now.Add(10*time.Second)
+	return data
 }
 
 func (s *APIKeyService) ConfigureRouting(accounts AccountRepository, monitor *ChannelMonitorV2Service, gateway *GatewayService, openAI *OpenAIGatewayService, pricing *ModelPricingResolver, scheduler *SchedulerSnapshotService) {
@@ -314,7 +371,7 @@ func (r *keyRouter) match(ctx context.Context, g *Group, pool []*Account, p *API
 	c := &routeCandidate{group: g, fallback: p.FallbackGroupID != nil && *p.FallbackGroupID == g.ID, threshold: threshold}
 	eligible := make([]*Account, 0, len(pool))
 	for _, a := range pool {
-		if !a.IsSchedulable() || !routeGroupAccount(g, a) {
+		if !a.IsSchedulable() || !routeGroupAccount(g, a) || a.missingRouteCredential() {
 			continue
 		}
 		eligible = append(eligible, a)
@@ -385,8 +442,12 @@ func (r *keyRouter) price(ctx context.Context, c *routeCandidate, rate float64, 
 	}
 }
 
-func (r *keyRouter) rank(ctx context.Context, candidates []*routeCandidate, p *APIKeyRouting, loads map[int64]*AccountLoadInfo) {
+func (r *keyRouter) rank(ctx context.Context, candidates []*routeCandidate, p *APIKeyRouting, loads map[int64]*AccountLoadInfo, model string) {
 	health := r.signals(ctx)
+	var recent map[RouteSampleKey]RoutePerformance
+	if p.Preference == "fast" && model != "" {
+		recent = r.recentPerformance(ctx)
+	}
 	var stats *openAIAccountRuntimeStats
 	if r.openAI != nil {
 		if scheduler, ok := r.openAI.getOpenAIAccountScheduler(ctx).(*defaultOpenAIAccountScheduler); ok {
@@ -405,8 +466,21 @@ func (r *keyRouter) rank(ctx context.Context, candidates []*routeCandidate, p *A
 			if load := loads[a.ID]; load != nil {
 				performance += math.Min(1, float64(load.LoadRate)/100)
 			}
-			if stats != nil {
-				fail, ms, known := stats.snapshot(a.ID)
+			fail, ms, known := stats.snapshot(a.ID)
+			if p.Preference == "fast" {
+				if sample, ok := recent[RouteSampleKey{a.ID, model}]; ok {
+					fail = math.Max(fail, sample.FailureRate)
+					if sample.FirstTokenMS > 0 {
+						ms, known = sample.FirstTokenMS, true
+					}
+				}
+				// 无样本不是零延迟；超过 10 秒的慢线路也应当继续区分。
+				latency := .75
+				if known {
+					latency = 2 * ms / (ms + 10000)
+				}
+				performance += latency + 1.5*fail
+			} else {
 				performance += fail
 				if known {
 					performance += math.Min(1, ms/10000)
@@ -585,7 +659,7 @@ func (s *APIKeyService) routes(ctx context.Context, userID int64, groups []Group
 		}
 	}
 	if p.Mode == "smart" && len(candidates) > 1 {
-		r.rank(ctx, candidates, p, loads)
+		r.rank(ctx, candidates, p, loads, model)
 	}
 	for _, c := range candidates {
 		result.GroupIDs = append(result.GroupIDs, c.group.ID)
