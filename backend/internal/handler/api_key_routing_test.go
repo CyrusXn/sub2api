@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
@@ -68,6 +69,179 @@ type routeAccountsRepo struct {
 
 func (r routeAccountsRepo) ListSchedulable(context.Context) ([]service.Account, error) {
 	return r.accounts, nil
+}
+
+func (r routeAccountsRepo) ListActive(context.Context) ([]service.Account, error) {
+	return r.accounts, nil
+}
+
+// 两次入站共用标准计费仓库，防止首组失败后仍按首组记账，或已输出后再次转发。
+func TestKeyRoutingCrossModelBilling(t *testing.T) {
+	const source, target = "gpt-5.2", "claude-sonnet-4.5"
+	for _, tc := range []struct {
+		name, tail string
+		output     int
+	}{
+		{"complete", compatStreamUsageCompletion, 7}, {"partial", "", 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := &config.Config{RunMode: config.RunModeStandard}
+			keyRepo := routeKeyRepo{newWSGroupPricingAPIKeyRepoStub(.25)}
+			keyRepo.apiKey.User.Balance = 100
+			keyRepo.apiKey.Routing = &service.APIKeyRouting{Mode: "smart", Preference: "economy", CrossModelFallback: true, RequiredModels: []string{source, target}}
+			backup := service.Group{ID: keyRepo.group.ID + 1, Platform: service.PlatformAnthropic, RateMultiplier: 2.5, Status: service.StatusActive, Hydrated: true}
+			first := service.Account{ID: 9910, Platform: service.PlatformOpenAI, Type: service.AccountTypeAPIKey, Status: service.StatusActive, Schedulable: true, Concurrency: 1, GroupIDs: []int64{keyRepo.group.ID},
+				Credentials: map[string]any{"api_key": "fixture", "base_url": "https://provider.example/v1", "model_mapping": map[string]any{source: source}}}
+			second := poolAnthropicAccount(9911, backup.ID, 1)
+			second.GroupIDs = []int64{backup.ID}
+			second.Credentials["model_mapping"] = map[string]any{target: target}
+			keys := service.NewAPIKeyService(keyRepo, &cachedBillingUserRepo{balance: 100}, routeGroupsRepo{groups: []service.Group{keyRepo.group, backup}}, &progressSnapshotRepo{}, nil, nil, cfg)
+			keys.ConfigureRouting(routeAccountsRepo{accounts: []service.Account{first, *second}}, nil, nil, nil, nil, nil)
+
+			logs, charges := &cachedBillingUsageRepo{}, &compatStreamUsageBillingRepo{}
+			cache := service.NewBillingCacheService(newHandlerInflightCache(100), nil, nil, nil, nil, nil, cfg, nil)
+			t.Cleanup(cache.Stop)
+			prices := service.NewBillingService(cfg, nil)
+			repo := &requestErrorRoutingRepo{}
+			repo.accounts = []service.Account{first}
+			primary := &requestErrorRoutingUpstream{status: 503, allAccounts: true, body: `{"error":{"type":"upstream_error","message":"temporary upstream failure"}}`}
+			oai := service.NewOpenAIGatewayService(repo, logs, charges, nil, nil, nil, nil, cfg, nil, nil, prices,
+				service.NewRateLimitService(repo, nil, cfg, nil, nil), nil, primary, &service.DeferredService{},
+				nil, nil, nil, nil, nil, nil, nil)
+			concurrency := service.NewConcurrencyService(&fakeConcurrencyCache{})
+			openAI := NewOpenAIGatewayHandler(oai, concurrency, cache, keys, nil, nil, nil, nil, cfg)
+			upstream := &compatStreamUsageUpstream{response: &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"text/event-stream"}}, Body: io.NopCloser(strings.NewReader(compatStreamUsagePartialStream + tc.tail))}}
+			snapshot := service.NewSchedulerSnapshotService(&fakeSchedulerCache{accounts: []*service.Account{second}}, nil, nil, nil, nil)
+			gw := service.NewGatewayService(compatStreamUsageAccountRepo{}, &fakeGroupRepo{group: &backup}, logs, charges,
+				nil, nil, nil, nil, cfg, snapshot, nil, prices, nil, nil, nil, upstream, &service.DeferredService{},
+				nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+			claude := &GatewayHandler{gatewayService: gw, billingCacheService: cache, cfg: cfg, maxAccountSwitches: 1, concurrencyHelper: NewConcurrencyHelper(concurrency, SSEPingFormatClaude, 0)}
+			r := gin.New()
+			var attempts []int64
+			r.POST("/v1/responses", middleware.ClientRequestID(), middleware.CrossModelRetry(r), gin.HandlerFunc(middleware.NewAPIKeyAuthMiddleware(keys, nil, cfg)), middleware.GroupModelAllowlist(), middleware.RejectConflictingRequestFields(), func(c *gin.Context) {
+				key, _ := middleware.GetAPIKeyFromContext(c)
+				attempts = append(attempts, *key.GroupID)
+				if key.Group.Platform == service.PlatformOpenAI {
+					openAI.Responses(c)
+					return
+				}
+				claude.Responses(c)
+			})
+			req := httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader(`{"model":"gpt-5.2","input":"hello","stream":true,"store":false}`))
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set("x-api-key", wsGroupPricingKey)
+			w := httptest.NewRecorder()
+			r.ServeHTTP(w, req)
+			require.Equal(t, []int64{keyRepo.group.ID, backup.ID}, attempts, "HTTP %d, primary calls=%d", w.Code, len(primary.calls))
+			require.Equal(t, []int64{first.ID}, primary.calls)
+			require.Equal(t, 1, upstream.calls)
+			require.Equal(t, 200, w.Code)
+			require.Contains(t, w.Body.String(), "partial")
+			success, failure := compatStreamUsageMarkers("responses")
+			if tc.tail == "" {
+				success, failure = failure, success
+			}
+			require.Equal(t, 1, strings.Count(w.Body.String(), success))
+			require.NotContains(t, w.Body.String(), failure)
+			require.Len(t, logs.totals(), 1)
+			log := logs.first()
+			require.Equal(t, keyRepo.apiKey.ID, log.APIKeyID)
+			require.NotEmpty(t, w.Header().Get("X-Client-Request-ID"))
+			require.Equal(t, "client:"+w.Header().Get("X-Client-Request-ID"), log.RequestID)
+			require.Equal(t, &backup.ID, log.GroupID)
+			require.Equal(t, backup.RateMultiplier, log.RateMultiplier)
+			require.Equal(t, source, log.RequestedModel)
+			require.Equal(t, target, log.Model)
+			require.NotNil(t, log.ModelMappingChain)
+			require.Contains(t, *log.ModelMappingChain, "cross_model_retry")
+			charges.mu.Lock()
+			defer charges.mu.Unlock()
+			require.Len(t, charges.commands, 1)
+			cmd := charges.commands[0]
+			require.Equal(t, keyRepo.apiKey.ID, cmd.APIKeyID)
+			require.Equal(t, log.RequestID, cmd.RequestID)
+			require.Equal(t, second.ID, cmd.AccountID)
+			require.Equal(t, target, cmd.Model)
+			require.Equal(t, 12, cmd.InputTokens)
+			require.Equal(t, tc.output, cmd.OutputTokens)
+			require.Positive(t, cmd.BalanceCost)
+			require.InDelta(t, log.TotalCost*backup.RateMultiplier, cmd.BalanceCost, 1e-8)
+		})
+	}
+}
+
+func TestKeyRoutingGeminiPartialBilling(t *testing.T) {
+	for _, endpoint := range []string{"messages", "chat/completions", "responses"} {
+		for _, end := range []error{io.EOF, io.ErrUnexpectedEOF} {
+			t.Run(endpoint+"/"+end.Error(), func(t *testing.T) {
+				checkKeyRoutingGeminiPartialBilling(t, endpoint, end)
+			})
+		}
+	}
+}
+
+func checkKeyRoutingGeminiPartialBilling(t *testing.T, endpoint string, end error) {
+	const source, target = "gpt-5.2", "gemini-3.1-pro"
+	cfg := &config.Config{RunMode: config.RunModeStandard}
+	keyRepo := routeKeyRepo{newWSGroupPricingAPIKeyRepoStub(.25)}
+	backup := &service.Group{ID: keyRepo.group.ID + 1, Platform: service.PlatformGemini, RateMultiplier: 2.5, Status: service.StatusActive, Hydrated: true}
+	keyRepo.apiKey.User.Balance = 100
+	keyRepo.apiKey.Routing = &service.APIKeyRouting{Mode: "manual", GroupIDs: []int64{keyRepo.group.ID, backup.ID}, CrossModelFallback: true}
+	first := service.Account{ID: 9901, GroupIDs: []int64{keyRepo.group.ID}, Platform: service.PlatformOpenAI, Type: service.AccountTypeAPIKey,
+		Status: service.StatusActive, Schedulable: false, Credentials: map[string]any{"api_key": "fixture", "model_mapping": map[string]any{source: source}}}
+	second := &service.Account{ID: 9902, GroupIDs: []int64{backup.ID}, Platform: service.PlatformGemini, Type: service.AccountTypeAPIKey,
+		Status: service.StatusActive, Schedulable: true, Concurrency: 1, AccountGroups: []service.AccountGroup{{AccountID: 9902, GroupID: backup.ID}},
+		Credentials: map[string]any{"api_key": "fixture", "model_mapping": map[string]any{target: target}}}
+	keys := service.NewAPIKeyService(keyRepo, &cachedBillingUserRepo{balance: 100}, routeGroupsRepo{groups: []service.Group{keyRepo.group, *backup}}, &progressSnapshotRepo{}, nil, nil, cfg)
+	keys.ConfigureRouting(routeAccountsRepo{accounts: []service.Account{first, *second}}, nil, nil, nil, nil, nil)
+	upstream := &geminiResponsesHandlerUpstreamStub{respond: func(_ int, _ *http.Request, _ []byte) *http.Response {
+		data := `data: {"candidates":[{"content":{"parts":[{"text":"partial"}]}}],"usageMetadata":{"promptTokenCount":12,"candidatesTokenCount":2,"totalTokenCount":14}}` + "\n\n"
+		return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"text/event-stream"}}, Body: io.NopCloser(io.MultiReader(strings.NewReader(data), iotest.ErrReader(end)))}
+	}}
+	logs, charges := &cachedBillingUsageRepo{}, &compatStreamUsageBillingRepo{}
+	cache := service.NewBillingCacheService(newHandlerInflightCache(100), nil, nil, nil, nil, nil, cfg, nil)
+	t.Cleanup(cache.Stop)
+	groups := &fakeGroupRepo{group: backup}
+	snapshot := service.NewSchedulerSnapshotService(&fakeSchedulerCache{accounts: []*service.Account{second}}, nil, nil, nil, nil)
+	gw := service.NewGatewayService(compatStreamUsageAccountRepo{}, groups, logs, charges, nil, nil, nil, nil, cfg, snapshot,
+		nil, service.NewBillingService(cfg, nil), nil, nil, nil, upstream, &service.DeferredService{}, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+	h := &GatewayHandler{gatewayService: gw, billingCacheService: cache, cfg: cfg, maxAccountSwitches: 1, maxAccountSwitchesGemini: 1,
+		geminiCompatService: service.NewGeminiMessagesCompatService(nil, groups, nil, snapshot, nil, nil, upstream, nil, cfg),
+		concurrencyHelper:   NewConcurrencyHelper(service.NewConcurrencyService(&fakeConcurrencyCache{}), SSEPingFormatClaude, 0)}
+	body := `{"model":"gpt-5.2","stream":true,"max_tokens":32,"messages":[{"role":"user","content":"hello"}]}`
+	forward, failure, success := h.Messages, "event: error", "event: message_stop"
+	if endpoint == "responses" {
+		body = `{"model":"gpt-5.2","stream":true,"input":"hello","store":false}`
+		forward, failure, success = h.Responses, "event: response.failed", "event: response.completed"
+	} else if endpoint == "chat/completions" {
+		forward, failure, success = h.ChatCompletions, `"error":`, `"finish_reason":"stop"`
+	}
+	r := gin.New()
+	r.POST("/v1/"+endpoint, middleware.ClientRequestID(), middleware.CrossModelRetry(r), gin.HandlerFunc(middleware.NewAPIKeyAuthMiddleware(keys, nil, cfg)), middleware.GroupModelAllowlist(), middleware.RejectConflictingRequestFields(), forward)
+	req := httptest.NewRequest("POST", "/v1/"+endpoint, strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("x-api-key", wsGroupPricingKey)
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	require.Equal(t, 200, w.Code)
+	require.Len(t, upstream.bodies, 1)
+	require.Contains(t, w.Body.String(), "partial")
+	require.Equal(t, 1, strings.Count(w.Body.String(), failure))
+	require.NotContains(t, w.Body.String(), success)
+	require.Len(t, logs.totals(), 1)
+	log := logs.first()
+	require.Equal(t, source, log.RequestedModel)
+	require.Equal(t, target, log.Model)
+	require.Equal(t, &backup.ID, log.GroupID)
+	charges.mu.Lock()
+	defer charges.mu.Unlock()
+	require.Len(t, charges.commands, 1)
+	cmd := charges.commands[0]
+	require.Equal(t, log.RequestID, cmd.RequestID)
+	require.Equal(t, 12, cmd.InputTokens)
+	require.Equal(t, 2, cmd.OutputTokens)
+	require.Positive(t, cmd.BalanceCost)
+	require.InDelta(t, log.TotalCost*backup.RateMultiplier, cmd.BalanceCost, 1e-8)
 }
 
 func routingGatewayFixture(target *service.Account, groupID int64, policy *service.APIKeyRouting, firstModel string) *service.APIKeyService {

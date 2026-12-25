@@ -1640,6 +1640,7 @@ func (s *GatewayService) buildRecordUsageLog(
 		SubscriptionID:           optionalSubscriptionID(subscription),
 		CreatedAt:                time.Now(),
 	}
+	applyRouteModelAudit(usageLog, apiKey)
 	if result.ImageCount > 0 {
 		usageLog.RateMultiplier = imageUsageRateMultiplier(apiKey, cost, multiplier, imageMultiplier)
 	}

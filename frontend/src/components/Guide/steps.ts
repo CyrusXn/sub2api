@@ -258,7 +258,8 @@ export const getUserSteps = (t: (key: string) => string): DriveStep[] => {
   })
   return [
     step('welcome'), step('createKey', 'keys-create-btn', true), step('keyName', 'key-form-name'),
-    step('smart', 'route-smart'), step('manual', 'route-manual'), step('choose', 'key-form-group'),
+    step('smart', 'route-smart'), step('manual', 'route-manual'),
+    step('crossModelFallback', 'route-cross-model'), step('choose', 'key-form-group'),
     step('keySubmit', 'key-form-submit', true),
     step('copy', 'copy-key'), step('use', 'use-key')
   ]

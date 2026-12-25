@@ -57,6 +57,53 @@ func routingFixture() (*APIKeyService, *visibilityGroupRepo, *routingAccounts) {
 	return s, groups, accounts
 }
 
+func TestKeyRoutingSelectedGroupUsesOneBillingRecord(t *testing.T) {
+	router, groups, accounts := routingFixture()
+	const model = "gpt-5.1"
+	groups.groups[0].RateMultiplier = 0.25
+	groups.groups[1].RateMultiplier = 2.5
+	accounts.pool[1].Credentials["model_mapping"] = map[string]any{model: model}
+
+	key := &APIKey{
+		ID: 700, UserID: 1, GroupID: i64p(1), Group: &groups.groups[0],
+		Routing: &APIKeyRouting{Mode: "manual", GroupIDs: []int64{1, 2}},
+	}
+	routed, err := router.ResolveKeyRoute(context.Background(), key, KeyRouteRequest{
+		Model: model, Path: "/v1/chat/completions",
+	})
+	require.NoError(t, err)
+	require.Equal(t, int64(2), *routed.GroupID, "首选组缺少请求型号时应选第二组")
+	require.Equal(t, 2.5, routed.Group.RateMultiplier)
+
+	usageRepo := &openAIRecordUsageLogRepoStub{inserted: true}
+	billingRepo := &openAIRecordUsageBillingRepoStub{result: &UsageBillingApplyResult{Applied: true}}
+	userRepo := &openAIRecordUsageUserRepoStub{}
+	subRepo := &openAIRecordUsageSubRepoStub{}
+	billing := newOpenAIRecordUsageServiceWithBillingRepoForTest(usageRepo, billingRepo, userRepo, subRepo, nil)
+	usage := OpenAIUsage{InputTokens: 120, OutputTokens: 30}
+	err = billing.RecordUsage(context.Background(), &OpenAIRecordUsageInput{
+		Result: &OpenAIForwardResult{RequestID: "key-route-billing-once", Model: model, Usage: usage},
+		APIKey: routed,
+		User:   &User{ID: 1, Balance: 100},
+		Account: &Account{
+			ID: accounts.pool[1].ID, Platform: PlatformOpenAI, Type: AccountTypeAPIKey,
+		},
+	})
+	require.NoError(t, err)
+	require.Equal(t, 1, usageRepo.calls)
+	require.Equal(t, 1, billingRepo.calls)
+	require.NotNil(t, usageRepo.lastLog)
+	require.Equal(t, int64(2), *usageRepo.lastLog.GroupID)
+	require.Equal(t, 2.5, usageRepo.lastLog.RateMultiplier)
+	require.NotNil(t, billingRepo.lastCmd)
+	require.Equal(t, int64(2), billingRepo.lastCmd.AccountID)
+	require.Equal(t, model, billingRepo.lastCmd.Model)
+	want := expectedOpenAICost(t, billing, model, usage, 2.5)
+	require.Greater(t, want.ActualCost, 0.0)
+	require.InDelta(t, want.ActualCost, usageRepo.lastLog.ActualCost, 1e-12)
+	require.InDelta(t, want.ActualCost, billingRepo.lastCmd.BalanceCost, 1e-8)
+}
+
 func TestKeyRoutingFilters(t *testing.T) {
 	zero, one, half := 0., 1., .5
 	fallback, private := int64(1), int64(4)

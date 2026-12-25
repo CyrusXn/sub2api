@@ -280,11 +280,12 @@ func (s *GeminiMessagesCompatService) forwardClaudeBodyAsOpenAI(
 
 	var usage *ClaudeUsage
 	var firstTokenMs *int
+	var streamErr error
 	clientDisconnect := false
 	streamFinished := false
 	if clientStream {
 		streamRes, err := s.handleOpenAIStreamingResponseFromGemini(ctx, c, resp, startTime, originalModel, account.Type == AccountTypeOAuth, opts, account)
-		if err != nil {
+		if err != nil && streamRes == nil {
 			var failoverErr *UpstreamFailoverError
 			if ResponsesTextRecoveryActive(c) && errors.As(err, &failoverErr) && failoverErr.ShouldRetryNextAccount() {
 				failoverErr.ResponseHeaders = resp.Header.Clone()
@@ -296,6 +297,7 @@ func (s *GeminiMessagesCompatService) forwardClaudeBodyAsOpenAI(
 			}
 			return nil, err
 		}
+		streamErr = err
 		usage = streamRes.usage
 		firstTokenMs = streamRes.firstTokenMs
 		clientDisconnect = streamRes.clientDisconnect
@@ -337,7 +339,7 @@ func (s *GeminiMessagesCompatService) forwardClaudeBodyAsOpenAI(
 		imageCount = 1
 	}
 	// 客户端在收到结束分片前断开时只计已送达的图片：Chat 流不向客户端转发图片。
-	if clientDisconnect && !streamFinished {
+	if streamErr != nil || clientDisconnect && !streamFinished {
 		imageCount = 0
 	}
 
@@ -359,7 +361,7 @@ func (s *GeminiMessagesCompatService) forwardClaudeBodyAsOpenAI(
 		ClientDisconnect: clientDisconnect,
 
 		UpstreamPriceMultiplier: VertexUpstreamPriceMultiplier(account, mappedModel, ""),
-	}, nil
+	}, streamErr
 }
 
 func (s *GeminiMessagesCompatService) buildGeminiChatCompletionsUpstreamRequestFunc(
@@ -842,7 +844,7 @@ func (s *GeminiMessagesCompatService) handleOpenAIStreamingResponseFromGemini(
 								}
 							}
 							_ = resp.Body.Close()
-							return nil, writeStreamError(sig.Status, geminiSignalOpsErrorType(sig.Status), message)
+							return geminiCrossPartialResult(c, &usage, firstTokenMs), writeStreamError(sig.Status, geminiSignalOpsErrorType(sig.Status), message)
 						}
 						if firstTokenMs == nil && geminiPayloadHasSemanticOutput(rawBytes) {
 							ms := int(time.Since(startTime).Milliseconds())
@@ -997,7 +999,7 @@ func (s *GeminiMessagesCompatService) handleOpenAIStreamingResponseFromGemini(
 			if TextStreamAwaitingOutput(c) || !c.Writer.Written() || recoverTextStream(geminiStreamIdleMessage) != nil {
 				return nil, newUpstreamStreamIdleFailover(resp.Header)
 			}
-			return nil, writeStreamError(http.StatusGatewayTimeout, "upstream_error", geminiStreamIdleMessage)
+			return geminiCrossPartialResult(c, &usage, firstTokenMs), writeStreamError(http.StatusGatewayTimeout, "upstream_error", geminiStreamIdleMessage)
 		}
 
 		if errors.Is(err, io.EOF) {
@@ -1016,12 +1018,16 @@ func (s *GeminiMessagesCompatService) handleOpenAIStreamingResponseFromGemini(
 				clientDisconnect = true
 				return streamResult(), nil
 			}
-			if timing != nil && (c.Request == nil || c.Request.Context().Err() == nil) && !errors.Is(err, context.Canceled) {
+			crossStarted := geminiCrossStreamStarted(c, firstTokenMs)
+			if (timing != nil || crossStarted) && (c.Request == nil || c.Request.Context().Err() == nil) && !errors.Is(err, context.Canceled) {
 				if failover := recoverTextStream("Gemini 流读取中断"); failover != nil {
 					return nil, failover
 				}
 				if TextStreamAwaitingOutput(c) {
 					return nil, newTextStreamReadFailoverError(err)
+				}
+				if crossStarted {
+					return geminiCrossPartialResult(c, &usage, firstTokenMs), writeStreamError(http.StatusBadGateway, "upstream_error", "Gemini 流读取中断")
 				}
 				return nil, s.writeChatCompletionsError(c, http.StatusBadGateway, "upstream_error", "Gemini 流读取中断")
 			}
@@ -1038,6 +1044,10 @@ func (s *GeminiMessagesCompatService) handleOpenAIStreamingResponseFromGemini(
 		return nil, newTextStreamReadFailoverError(io.EOF)
 	}
 
+	if !clientDisconnect && geminiTruncatedStream(finishReason, sawToolUse, responseSignal) {
+		partial := geminiCrossPartialResult(c, &usage, firstTokenMs)
+		return partial, writeStreamError(http.StatusBadGateway, "upstream_error", "Gemini 输出不完整，已停止生成")
+	}
 	if opts.protocol == geminiOpenAIProtocolResponses && ResponsesTextRecoveryActive(c) && finishReason != "STOP" {
 		if finishReason == "MAX_TOKENS" {
 			return nil, NewResponsesTextRecoveryMismatch()

@@ -29,13 +29,21 @@ type RoutingPreview struct {
 type KeyRouteRequest struct {
 	Model, Path, ForcePlatform string
 	WebSocket, ClaudeCode      bool
+	Cross                      *CrossModelRequirements
+	SkipGroups                 []int64
+	alternatives               bool
 }
 
 type keyRouteSchedulingKey struct{}
 
 // WithKeyRouteScheduling 让组内选号及粘性复检沿用选组时的凭据要求，不改变旧密钥的调度行为。
 func WithKeyRouteScheduling(ctx context.Context) context.Context {
-	return context.WithValue(ctx, keyRouteSchedulingKey{}, true)
+	return context.WithValue(ctx, keyRouteSchedulingKey{}, map[int64]struct{}(nil))
+}
+
+// 只传递本次请求最终复检过的账号编号，不把请求内容写进账号或密钥缓存。
+func (k *APIKey) WithRouteScheduling(ctx context.Context) context.Context {
+	return context.WithValue(ctx, keyRouteSchedulingKey{}, k.routeAccountIDs)
 }
 
 // 仅有模型目录的 APIKey 账号不能转发请求；OAuth（含影子账号）仍走原有凭据流程。
@@ -44,7 +52,12 @@ func (a *Account) missingRouteCredential() bool {
 }
 
 func (a *Account) blockedByKeyRoute(ctx context.Context) bool {
-	return ctx != nil && ctx.Value(keyRouteSchedulingKey{}) == true && a.missingRouteCredential()
+	if ctx == nil {
+		return false
+	}
+	ids, routed := ctx.Value(keyRouteSchedulingKey{}).(map[int64]struct{})
+	_, eligible := ids[a.ID]
+	return routed && (a.missingRouteCredential() || ids != nil && !eligible)
 }
 
 type keyRouter struct {
@@ -71,7 +84,7 @@ type RouteSampleKey struct {
 }
 
 type RoutePerformance struct {
-	FirstTokenMS, FailureRate float64
+	FirstTokenMS, FailureRate, TokensPerSecond float64
 }
 
 type routeHistoryReader interface {
@@ -321,7 +334,7 @@ func (q KeyRouteRequest) eligible(g *Group, a *Account) bool {
 	case q.WebSocket:
 		return a.Platform == PlatformOpenAI || a.Platform == PlatformGrok
 	case strings.Contains(q.Path, "/v1beta/"):
-		return a.Platform == PlatformGemini || a.Platform == PlatformAntigravity
+		return a.Platform == PlatformGemini || a.Platform == PlatformAntigravity || q.alternatives && (domain.UsesOpenAIGateway(a.Platform) || a.Platform == PlatformAnthropic)
 	case strings.Contains(q.Path, "/images/"):
 		return g.AllowImageGeneration && (a.Platform == PlatformOpenAI || a.Platform == PlatformGrok)
 	case strings.Contains(q.Path, "/videos"), strings.HasSuffix(q.Path, "/realtime"), strings.HasSuffix(q.Path, "/tts"), strings.HasSuffix(q.Path, "/stt"), strings.Contains(q.Path, "/custom-voices"), strings.HasSuffix(q.Path, "/x_search"), strings.HasSuffix(q.Path, "/web_search"):
@@ -348,6 +361,7 @@ func routeSupports(ctx context.Context, g *Group, a *Account, model string) bool
 }
 
 type routeCandidate struct {
+	model               string
 	group               *Group
 	accounts            []*Account
 	rate, cost, quality float64
@@ -368,7 +382,7 @@ func (r *keyRouter) match(ctx context.Context, g *Group, pool []*Account, p *API
 	if q.Model != "" && !allowed(q.Model) {
 		return nil
 	}
-	c := &routeCandidate{group: g, fallback: p.FallbackGroupID != nil && *p.FallbackGroupID == g.ID, threshold: threshold}
+	c := &routeCandidate{model: q.Model, group: g, fallback: p.FallbackGroupID != nil && *p.FallbackGroupID == g.ID, threshold: threshold}
 	eligible := make([]*Account, 0, len(pool))
 	for _, a := range pool {
 		if !a.IsSchedulable() || !routeGroupAccount(g, a) || a.missingRouteCredential() {
@@ -385,6 +399,10 @@ func (r *keyRouter) match(ctx context.Context, g *Group, pool []*Account, p *API
 			if !routeSupports(ctx, g, a, q.Model) {
 				continue
 			}
+			// 组内最终选号由原调度器完成，不能只检查其中一个账号的能力。
+			if q.alternatives && !q.Cross.fits(a, q.Model) {
+				continue
+			}
 			if (a.Platform == PlatformOpenAI || a.Platform == PlatformGrok) && r.openAI != nil {
 				// 复用调度器对账号冷却、代理隔离、额度和渠道的准入，不能在这里抢槽。
 				check := defaultOpenAIAccountScheduler{service: r.openAI}
@@ -399,6 +417,9 @@ func (r *keyRouter) match(ctx context.Context, g *Group, pool []*Account, p *API
 		}
 		found := false
 		for _, m := range g.ModelAllowlist.FilterForListing(factoryAccountModelNames(a)) {
+			if !p.AllowsRouteModel(m) {
+				continue
+			}
 			if m == "" || strings.ContainsAny(m, "*?") || !allowed(m) || !a.IsModelSupported(m) || !a.IsSchedulableForModelWithContext(ctx, m) {
 				continue
 			}
@@ -414,6 +435,9 @@ func (r *keyRouter) match(ctx context.Context, g *Group, pool []*Account, p *API
 	}
 	if len(c.accounts) == 0 {
 		return nil
+	}
+	if p.CrossModelFallbackEnabled() {
+		return c
 	}
 	for _, model := range p.RequiredModels {
 		if !allowed(model) || !slices.ContainsFunc(eligible, func(a *Account) bool { return routeSupports(ctx, g, a, model) }) {
@@ -445,7 +469,7 @@ func (r *keyRouter) price(ctx context.Context, c *routeCandidate, rate float64, 
 func (r *keyRouter) rank(ctx context.Context, candidates []*routeCandidate, p *APIKeyRouting, loads map[int64]*AccountLoadInfo, model string) {
 	health := r.signals(ctx)
 	var recent map[RouteSampleKey]RoutePerformance
-	if p.Preference == "fast" && model != "" {
+	if (p.Preference == "fast" || (p.CrossModelFallbackEnabled() && p.Preference == "balanced")) && model != "" {
 		recent = r.recentPerformance(ctx)
 	}
 	var stats *openAIAccountRuntimeStats
@@ -467,11 +491,14 @@ func (r *keyRouter) rank(ctx context.Context, candidates []*routeCandidate, p *A
 				performance += math.Min(1, float64(load.LoadRate)/100)
 			}
 			fail, ms, known := stats.snapshot(a.ID)
-			if p.Preference == "fast" {
-				if sample, ok := recent[RouteSampleKey{a.ID, model}]; ok {
+			if p.Preference == "fast" || (p.CrossModelFallbackEnabled() && p.Preference == "balanced") {
+				if sample, ok := recent[RouteSampleKey{a.ID, c.model}]; ok {
 					fail = math.Max(fail, sample.FailureRate)
 					if sample.FirstTokenMS > 0 {
 						ms, known = sample.FirstTokenMS, true
+					}
+					if p.CrossModelFallbackEnabled() && sample.TokensPerSecond > 0 {
+						performance += 15 / (30 + sample.TokensPerSecond)
 					}
 				}
 				// 无样本不是零延迟；超过 10 秒的慢线路也应当继续区分。
@@ -588,6 +615,9 @@ func (s *APIKeyService) routes(ctx context.Context, userID int64, groups []Group
 		if g == nil || (g.ClaudeCodeOnly && q.Model != "" && !q.ClaudeCode && q.ForcePlatform == "") {
 			continue
 		}
+		if slices.Contains(q.SkipGroups, id) {
+			continue
+		}
 		rate, ok := rates[id]
 		if !ok {
 			rate = g.RateMultiplier
@@ -609,7 +639,7 @@ func (s *APIKeyService) routes(ctx context.Context, userID int64, groups []Group
 			}
 			result.ModelsByGroup[id] = models
 			result.Models = append(result.Models, models...)
-			if slices.ContainsFunc(p.RequiredModels, func(m string) bool { return !slices.Contains(models, m) }) {
+			if !p.MatchesDirectory(models) {
 				continue
 			}
 		}
@@ -621,24 +651,41 @@ func (s *APIKeyService) routes(ctx context.Context, userID int64, groups []Group
 			limit := clampProfitControlThreshold(text * (1 - g.ProfitMinMargin - g.ProfitSafetyBuffer))
 			threshold = &limit
 		}
-		c := r.match(ctx, g, catalog[id], p, q, collect, threshold)
-		if c == nil {
-			if preview {
-				directory = append(directory, &routeCandidate{group: g, rate: rate, fallback: p.FallbackGroupID != nil && *p.FallbackGroupID == id})
+		choices := []string{q.Model}
+		if q.alternatives {
+			choices = r.directoryModels(ctx, g, catalog[id])
+		}
+		for _, choice := range choices {
+			attempt := q
+			if q.alternatives {
+				if choice == q.Model || !p.AllowsRouteModel(choice) || !crossTextModel(choice) {
+					continue
+				}
+				attempt.Model = choice
 			}
-			continue
-		}
-		c.rate = rate
-		if p.Mode == "smart" {
-			r.price(ctx, c, rate, model)
-		}
-		for _, a := range c.accounts {
-			if !seen[a.ID] {
-				loadReq = append(loadReq, AccountWithConcurrency{ID: a.ID, MaxConcurrency: a.EffectiveLoadFactor()})
-				seen[a.ID] = true
+			c := r.match(ctx, g, catalog[id], p, attempt, collect, threshold)
+			if c == nil {
+				if preview {
+					directory = append(directory, &routeCandidate{group: g, rate: rate, fallback: p.FallbackGroupID != nil && *p.FallbackGroupID == id})
+				}
+				continue
 			}
+			c.rate = rate
+			if p.Mode == "smart" {
+				priceModel := model
+				if q.alternatives {
+					priceModel = choice
+				}
+				r.price(ctx, c, rate, priceModel)
+			}
+			for _, a := range c.accounts {
+				if !seen[a.ID] {
+					loadReq = append(loadReq, AccountWithConcurrency{ID: a.ID, MaxConcurrency: a.EffectiveLoadFactor()})
+					seen[a.ID] = true
+				}
+			}
+			candidates = append(candidates, c)
 		}
-		candidates = append(candidates, c)
 	}
 	var loads map[int64]*AccountLoadInfo
 	if s.concurrencyService != nil && len(loadReq) > 0 {
@@ -716,6 +763,26 @@ func (s *APIKeyService) ResolveKeyRoute(ctx context.Context, key *APIKey, q KeyR
 	if err != nil {
 		return nil, err
 	}
+	if q.Model != "" && !key.Routing.AllowsRouteModel(q.Model) {
+		return nil, errRouteEmpty
+	}
+	selected, err := s.resolveRoutePass(ctx, key, groups, q)
+	if err != errRouteEmpty || !key.Routing.CrossModelFallbackEnabled() || !q.canCross() {
+		return selected, err
+	}
+	// 只有确实在授权分组里声明过的型号才允许替代，拼错的型号不能悄悄扣费。
+	ok, err := s.crossSourceDeclared(ctx, key, groups, q)
+	if err != nil {
+		return nil, err
+	}
+	if !ok {
+		return nil, errRouteEmpty
+	}
+	q.alternatives = true
+	return s.resolveRoutePass(ctx, key, groups, q)
+}
+
+func (s *APIKeyService) resolveRoutePass(ctx context.Context, key *APIKey, groups []Group, q KeyRouteRequest) (*APIKey, error) {
 	candidates, preview, err := s.routes(ctx, key.UserID, groups, key.Routing, q, false)
 	if err != nil {
 		return nil, err
@@ -738,12 +805,30 @@ func (s *APIKeyService) ResolveKeyRoute(ctx context.Context, key *APIKey, q KeyR
 					current = append(current, &pool[i])
 				}
 			}
-			fresh := s.router.match(ctx, g, current, key.Routing, q, false, c.threshold)
+			attempt := q
+			attempt.Model = c.model
+			fresh := s.router.match(ctx, g, current, key.Routing, attempt, false, c.threshold)
 			if fresh == nil || !routeHasCapacity(fresh.accounts, c.loads) {
 				continue
 			}
+			c.accounts = fresh.accounts
 		}
 		selected := bindRoutedGroup(key, g)
+		if q.alternatives {
+			selected.routeAccountIDs = make(map[int64]struct{}, len(c.accounts))
+			for _, account := range c.accounts {
+				selected.routeAccountIDs[account.ID] = struct{}{}
+				if g.Platform == PlatformComposite && !slices.Contains(selected.routePlatforms, account.Platform) {
+					selected.routePlatforms = append(selected.routePlatforms, account.Platform)
+				}
+			}
+			selected.RouteRequestedModel = q.Model
+			selected.RouteTargetModel = c.model
+			selected.RouteReason = "cross_model_unavailable"
+			if len(q.SkipGroups) > 0 {
+				selected.RouteReason = "cross_model_retry"
+			}
+		}
 		if strings.HasSuffix(q.Path, "/models") && q.Model == "" {
 			selected.RouteModels = preview.Models
 		}

@@ -392,6 +392,9 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 						cls.Message = "No available accounts: " + err.Error()
 					}
 					cls = customizeCompositeNoAccountResponse(c, apiKey, err, cls)
+					if (cls.Status == 503 || cls.Status == 429) && middleware2.RetryCrossModel(c, nil) {
+						return
+					}
 					h.handleStreamingAwareError(c, cls.Status, cls.ErrType, cls.Message, streamStarted)
 					return
 				}
@@ -593,20 +596,23 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 					forwardFailedFields = append(forwardFailedFields, zap.Int64p("proxy_id", account.ProxyID))
 				}
 				reqLog.Error("gateway.forward_failed", forwardFailedFields...)
-				return
+				// 跨模型 Gemini 流已交付部分内容时，保留唯一一次用量记录，不作为成功续绑。
+				if result == nil || account.Platform != service.PlatformGemini || apiKey.RouteTargetModel == "" {
+					return
+				}
 			}
 
 			// RPM 计数递增（Forward 成功后）
 			// 注意：TOCTOU 竞态是已知且可接受的设计权衡，与 WindowCost 一致的 soft-limit 模式。
 			// 在高并发下可能短暂超出 RPM 限制，但不会导致请求失败。
-			if account.IsAnthropicOAuthOrSetupToken() && account.GetBaseRPM() > 0 {
+			if err == nil && account.IsAnthropicOAuthOrSetupToken() && account.GetBaseRPM() > 0 {
 				if err := h.gatewayService.IncrementAccountRPM(c.Request.Context(), account.ID); err != nil {
 					reqLog.Warn("gateway.rpm_increment_failed", zap.Int64("account_id", account.ID), zap.Error(err))
 				}
 			}
 
 			stickyGuard.MarkServed()
-			if stickyGuard.ShouldRefreshOnSuccess(apiKey.GroupID, account.ID) {
+			if err == nil && stickyGuard.ShouldRefreshOnSuccess(apiKey.GroupID, account.ID) {
 				bindCtx, cancelBind := context.WithTimeout(context.WithoutCancel(c.Request.Context()), 5*time.Second)
 				replaceable := stickyGuard.ReplaceableAccountIDs(apiKey.GroupID, account.ID, nil)
 				if bindErr := h.gatewayService.BindStickySessionUnlessRebound(bindCtx, apiKey.GroupID, sessionKey, account.ID, replaceable); bindErr != nil {
@@ -785,6 +791,9 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 						cls.Message = "No available accounts: " + err.Error()
 					}
 					cls = customizeCompositeNoAccountResponse(c, schedAPIKey, err, cls)
+					if (cls.Status == 503 || cls.Status == 429) && middleware2.RetryCrossModel(c, nil) {
+						return
+					}
 					h.handleStreamingAwareError(c, cls.Status, cls.ErrType, cls.Message, streamStarted)
 					return
 				}
@@ -2250,6 +2259,9 @@ func (h *GatewayHandler) handleConcurrencyError(c *gin.Context, err error, slotT
 }
 
 func (h *GatewayHandler) handleFailoverExhausted(c *gin.Context, failoverErr *service.UpstreamFailoverError, platform string, streamStarted bool) {
+	if failoverErr != nil && middleware2.RetryCrossModel(c, failoverErr) {
+		return
+	}
 	statusCode := failoverErr.StatusCode
 	responseBody := failoverErr.ResponseBody
 	if service.IsOpenAISilentRefusalErrorBody(responseBody) {

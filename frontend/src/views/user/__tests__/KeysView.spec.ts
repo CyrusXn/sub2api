@@ -806,7 +806,7 @@ describe('user KeysView column settings', () => {
       await wrapper.get('#key-form').trigger('submit')
       await flushPromises()
       expect(updateKey).toHaveBeenCalledOnce()
-      expect(updateKey.mock.calls[0][1].routing).toEqual({ mode: 'manual', group_ids: [1] })
+      expect(updateKey.mock.calls[0][1].routing).toEqual({ mode: 'manual', group_ids: [1], cross_model_fallback: false })
       expect(wrapper.vm.$router.currentRoute.value.path).toBe('/keys')
     })
 
@@ -825,12 +825,13 @@ describe('user KeysView column settings', () => {
       ['balanced', 'scale', 'text-indigo-700'],
       ['fast', 'gauge', 'text-sky-700'],
     ] as const)('智能分组 %s 在列表与编辑器显示同款图标和主题色', async (preference, icon, color) => {
-      listKeys.mockResolvedValue({ items: [{ ...createApiKey(), group_id: 1, routing: { mode: 'smart', preference } }], total: 1 })
+      listKeys.mockResolvedValue({ items: [{ ...createApiKey(), group_id: 1, routing: { mode: 'smart', preference, cross_model_fallback: true } }], total: 1 })
       const wrapper = await mountView()
       const groupButton = wrapper.get('[data-test="group-cell"] button')
       expect(groupButton.text()).toContain('keys.selectGroup')
       expect(groupButton.text()).toContain(`keys.route.${preference}`)
-      expect(groupButton.findAll('[data-test="icon"]').map(item => item.text())).toEqual([icon, 'sort'])
+      expect(groupButton.text()).toContain('keys.route.crossModelFallback')
+      expect(groupButton.findAll('[data-test="icon"]').map(item => item.text())).toEqual([icon, 'sparkles', 'sort'])
       expect(groupButton.find('[class*="underline"]').exists()).toBe(false)
       expect(groupButton.find(`.${color}`).exists()).toBe(true)
       await groupButton.trigger('click')
@@ -867,7 +868,58 @@ describe('user KeysView column settings', () => {
       expect(wrapper.get('details').attributes('open')).toBeDefined()
       await wrapper.get('[data-pref="economy"]').trigger('click')
       await wrapper.get('#key-form').trigger('submit')
-      expect(updateKey.mock.calls[0][1].routing).toEqual({ ...routing, preference: 'economy' })
+      expect(updateKey.mock.calls[0][1].routing).toEqual({ ...routing, preference: 'economy', cross_model_fallback: false })
+    })
+
+    it.each([
+      { mode: 'manual', group_ids: [2, 1] },
+      { mode: 'smart', preference: 'fast', required_models: ['a', 'b'], excluded_group_ids: [], min_rate: 0 },
+    ])('$mode 历史路由经用户升级后才启用跨平台兜底', async policy => {
+      const routing = { ...policy, cross_model_fallback: false }
+      listKeys.mockResolvedValue({ items: [{ ...createApiKey(), group_id: 2, routing }], total: 1 })
+      const wrapper = await mountView()
+      const badge = wrapper.get('[data-test="group-cell"] button')
+      expect(badge.text()).not.toContain('keys.route.crossModelFallback')
+      await badge.trigger('click')
+      expect(wrapper.text()).toContain('keys.route.legacyHint')
+      await wrapper.get('[data-test="upgrade-routing"]').trigger('click')
+      expect(wrapper.find('[data-tour="route-cross-model"] [role="switch"]').exists()).toBe(false)
+      expect(wrapper.get('[data-tour="route-cross-model"]').text()).toContain('keys.route.alwaysOn')
+      if (policy.mode === 'smart') expect(wrapper.get('label[for="route-models"]').text()).toBe('keys.route.modelAllowlist')
+      await wrapper.get('#key-form').trigger('submit')
+      expect(updateKey.mock.calls[0][1].routing).toEqual({ ...policy, cross_model_fallback: true })
+    })
+
+    it('智能跨平台兜底默认开启，可跨组选择白名单，预览与创建使用同一策略', async () => {
+      vi.mocked(keysAPI.previewRouting).mockResolvedValue({
+        group_ids: [1, 2], models: ['a', 'b'], models_by_group: { 1: ['a'], 2: ['b'] },
+      })
+      const wrapper = await openCreate(false)
+      expect(wrapper.find('[data-tour="route-cross-model"] [role="switch"]').exists()).toBe(false)
+      expect(wrapper.get('[data-tour="route-cross-model"]').text()).toContain('keys.route.alwaysOn')
+      await vi.waitFor(() => expect(wrapper.text()).toContain('Shared group 1'))
+      expect(wrapper.get('label[for="route-models"]').text()).toBe('keys.route.modelAllowlist')
+      expect(wrapper.text()).toContain('keys.route.crossModelLimits')
+      const models = wrapper.findComponent('#route-models')
+      expect(models.props('options').filter((o: { disabled?: boolean }) => !o.disabled).map((o: { value: string }) => o.value)).toEqual(['a', 'b'])
+      models.vm.$emit('update:modelValue', ['a', 'b'])
+      await vi.waitFor(() => expect(keysAPI.previewRouting).toHaveBeenLastCalledWith(
+        expect.objectContaining({ mode: 'smart', cross_model_fallback: true, required_models: ['a', 'b'] }), expect.any(AbortSignal)
+      ))
+      vi.mocked(keysAPI.create).mockResolvedValue(createApiKey())
+      await wrapper.get('#key-form').trigger('submit')
+      expect(vi.mocked(keysAPI.create).mock.calls[0][8]).toEqual(vi.mocked(keysAPI.previewRouting).mock.lastCall?.[0])
+    })
+
+    it('手动模式默认开启跨平台兜底，只提交有序分组，不携带智能筛选', async () => {
+      const wrapper = await openCreate(false)
+      wrapper.findComponent('#route-models').vm.$emit('update:modelValue', ['a'])
+      await wrapper.get('[data-tour="route-manual"]').trigger('click')
+      await groupSelect(wrapper).vm.$emit('update:modelValue', 2)
+      await groupSelect(wrapper).vm.$emit('update:modelValue', 1)
+      vi.mocked(keysAPI.create).mockResolvedValue(createApiKey())
+      await wrapper.get('#key-form').trigger('submit')
+      expect(vi.mocked(keysAPI.create).mock.calls[0][8]).toEqual({ mode: 'manual', group_ids: [2, 1], cross_model_fallback: true })
     })
 
     it('引导只在创建成功后前进，分页时仍可操作新密钥', async () => {
@@ -923,7 +975,7 @@ describe('user KeysView column settings', () => {
       await flushPromises()
       const args = vi.mocked(keysAPI.create).mock.calls[0]
       expect(args[1]).toBeUndefined()
-      expect(args[8]).toMatchObject({ mode: 'smart', preference })
+      expect(args[8]).toMatchObject({ mode: 'smart', preference, cross_model_fallback: true })
     })
 
     it('跨平台保留添加顺序、阻止重复、支持键盘排序和删除', async () => {
@@ -950,7 +1002,7 @@ describe('user KeysView column settings', () => {
       await flushPromises()
       const args = vi.mocked(keysAPI.create).mock.calls[0]
       expect(args.slice(0, 2)).toEqual(['My key', 5])
-      expect(args[8]).toEqual({ mode: 'manual', group_ids: [5, 1] })
+      expect(args[8]).toEqual({ mode: 'manual', group_ids: [5, 1], cross_model_fallback: true })
     })
 
     it('智能筛选保留零倍率、校验范围并阻止兜底与黑名单重叠', async () => {
@@ -973,7 +1025,7 @@ describe('user KeysView column settings', () => {
       vi.mocked(keysAPI.create).mockResolvedValue(createApiKey())
       await wrapper.get('#key-form').trigger('submit')
       await flushPromises()
-      expect(vi.mocked(keysAPI.create).mock.calls[0][8]).toEqual({mode: 'smart', preference: 'balanced', required_models: ['a','b'], excluded_group_ids: [2,3], min_rate: 0, max_rate: 1, fallback_group_id: 4})
+      expect(vi.mocked(keysAPI.create).mock.calls[0][8]).toEqual({mode: 'smart', preference: 'balanced', cross_model_fallback: true, required_models: ['a','b'], excluded_group_ids: [2,3], min_rate: 0, max_rate: 1, fallback_group_id: 4})
     })
 
     it('没有匹配时保留模型选项，允许重新筛选', async () => {

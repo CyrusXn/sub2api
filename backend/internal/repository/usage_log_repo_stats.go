@@ -395,14 +395,17 @@ const accountUpstreamErrorPredicate = `error_owner = 'provider' AND NOT is_busin
 func (r *usageLogRepository) RecentRoutePerformance(ctx context.Context, since time.Time) (map[service.RouteSampleKey]service.RoutePerformance, error) {
 	rows, err := r.sql.QueryContext(ctx, `
 		WITH samples AS (
-			SELECT account_id, COALESCE(NULLIF(requested_model,''),model) AS model_id,
-			       first_token_ms, 0 AS failed
+			SELECT account_id, CASE WHEN strpos(model_mapping_chain, '[cross_model_') > 0 THEN model
+			       ELSE COALESCE(NULLIF(requested_model,''),model) END AS model_id,
+			       first_token_ms, 0 AS failed,
+			       CASE WHEN first_token_ms > 0 AND duration_ms > first_token_ms AND output_tokens > 1
+			            THEN (output_tokens-1)*1000.0/(duration_ms-first_token_ms) END AS tps
 			FROM usage_logs WHERE created_at >= $1 AND output_tokens > 0 AND image_count=0 AND video_count=0
 			UNION ALL
-			SELECT account_id, COALESCE(NULLIF(requested_model,''),model), NULL, 1
+			SELECT account_id, COALESCE(NULLIF(requested_model,''),model), NULL, 1, NULL
 			FROM ops_error_logs WHERE created_at >= $1 AND NOT is_count_tokens AND `+accountUpstreamErrorPredicate+`
 		)
-		SELECT account_id, model_id, COALESCE(AVG(first_token_ms) FILTER (WHERE first_token_ms > 0),0), AVG(failed)
+		SELECT account_id, model_id, COALESCE(AVG(first_token_ms) FILTER (WHERE first_token_ms > 0),0), AVG(failed), COALESCE(AVG(tps),0)
 		FROM samples WHERE account_id > 0 AND model_id <> '' GROUP BY account_id, model_id`, since)
 	if err != nil {
 		return nil, err
@@ -412,7 +415,7 @@ func (r *usageLogRepository) RecentRoutePerformance(ctx context.Context, since t
 	for rows.Next() {
 		var k service.RouteSampleKey
 		var v service.RoutePerformance
-		if err := rows.Scan(&k.AccountID, &k.Model, &v.FirstTokenMS, &v.FailureRate); err != nil {
+		if err := rows.Scan(&k.AccountID, &k.Model, &v.FirstTokenMS, &v.FailureRate, &v.TokensPerSecond); err != nil {
 			return nil, err
 		}
 		result[k] = v

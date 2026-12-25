@@ -220,6 +220,9 @@ func (h *OpenAIGatewayHandler) ChatCompletions(c *gin.Context) {
 				cls := classifyOpenAICompatibleNoAccountErrorFromGin(c, h.gatewayService, apiKey, reqModel, reqModel)
 				cls = classifySelectionFailureError(err, cls)
 				cls = customizeCompositeNoAccountResponse(c, apiKey, err, cls)
+				if (cls.Status == 503 || cls.Status == 429) && middleware2.RetryCrossModel(c, nil) {
+					return
+				}
 				if !cls.ModelNotFound {
 					markOpsRoutingCapacityLimitedIfNoAvailable(c, err)
 				}
@@ -241,6 +244,9 @@ func (h *OpenAIGatewayHandler) ChatCompletions(c *gin.Context) {
 		if selection == nil || selection.Account == nil {
 			cls := classifyOpenAICompatibleNoAccountErrorFromGin(c, h.gatewayService, apiKey, reqModel, reqModel)
 			cls = customizeCompositeNoAccountResponse(c, apiKey, nil, cls)
+			if (cls.Status == 503 || cls.Status == 429) && middleware2.RetryCrossModel(c, nil) {
+				return
+			}
 			if !cls.ModelNotFound {
 				markOpsRoutingCapacityLimited(c)
 			}

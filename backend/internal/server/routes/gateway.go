@@ -54,6 +54,7 @@ func RegisterGatewayRoutes(
 	clientErrors := handler.GatewayClientErrorMiddleware()
 	opsErrorLogger := handler.OpsErrorLoggerMiddleware(opsService)
 	endpointNorm := handler.InboundEndpointMiddleware()
+	crossRetry := middleware.CrossModelRetry(r)
 	var videoReadEnabled func(context.Context, *service.APIKey) bool
 	if h != nil && h.OpenAIGateway != nil {
 		videoReadEnabled = h.OpenAIGateway.IsVideoReadBridgeEnabledForAPIKey
@@ -212,7 +213,7 @@ func RegisterGatewayRoutes(
 	gateway.Use(groupBodyLimit)
 	gateway.Use(clientRequestID)
 	gateway.Use(clientErrors, opsErrorLogger)
-	gateway.Use(endpointNorm)
+	gateway.Use(endpointNorm, crossRetry)
 	gateway.Use(gin.HandlerFunc(apiKeyAuth))
 	gateway.GET("/sub2api/billing", h.Gateway.KeyBillingInfo)
 	gateway.Use(groupModelAllowlist)
@@ -358,7 +359,7 @@ func RegisterGatewayRoutes(
 	gemini.Use(bodyLimit)
 	gemini.Use(clientRequestID)
 	gemini.Use(clientErrors, opsErrorLogger)
-	gemini.Use(endpointNorm)
+	gemini.Use(endpointNorm, crossRetry)
 	gemini.Use(middleware.APIKeyAuthWithSubscriptionGoogle(apiKeyService, subscriptionService, cfg, balanceNotifyService))
 	gemini.Use(groupModelAllowlist)
 	gemini.Use(rejectConflictingFields)
@@ -368,7 +369,7 @@ func RegisterGatewayRoutes(
 		gemini.GET("/models", h.Gateway.GeminiV1BetaListModels)
 		gemini.GET("/models/:model", h.Gateway.GeminiV1BetaGetModel)
 		// Gin treats ":" as a param marker, but Gemini uses "{model}:{action}" in the same segment.
-		gemini.POST("/models/*modelAction", h.Gateway.GeminiV1BetaModels)
+		gemini.POST("/models/*modelAction", routedGeminiV1BetaModels(h.Gateway.GeminiV1BetaModels, h.OpenAIGateway.ChatCompletions, h.Gateway.ChatCompletions, cfg.Gateway.MinOutputTokens, cfg.Gateway.MaxBodySize))
 		// 显式上下文缓存：网关自管资源 ID 与账号绑定，list/get 只读本地记录。
 		gemini.POST("/cachedContents", h.Gateway.GeminiCachedContentsCreate)
 		gemini.GET("/cachedContents", h.Gateway.GeminiCachedContentsList)
@@ -389,7 +390,7 @@ func RegisterGatewayRoutes(
 	// 根路径别名共用中间件链：白名单准入在 apiKeyAuth 之后、compositeTarget
 	// 之前，避免逐条路由手工维护链导致漏挂。
 	rootRoute := func(method, path string, limit gin.HandlerFunc, handler gin.HandlerFunc) {
-		r.Handle(method, path, limit, clientRequestID, clientErrors, opsErrorLogger, endpointNorm, gin.HandlerFunc(apiKeyAuth), groupModelAllowlist, rejectConflictingFields, compositeTarget, requireGroupAnthropic, handler)
+		r.Handle(method, path, limit, clientRequestID, clientErrors, opsErrorLogger, endpointNorm, crossRetry, gin.HandlerFunc(apiKeyAuth), groupModelAllowlist, rejectConflictingFields, compositeTarget, requireGroupAnthropic, handler)
 	}
 	for _, prefix := range []string{"/api/v3", "/v3", "/v1", ""} {
 		rootRoute(http.MethodPost, prefix+"/contents/generations/tasks", bodyLimit, h.OpenAIGateway.SeedanceTasks)
@@ -409,7 +410,7 @@ func RegisterGatewayRoutes(
 	rootRoute(http.MethodGet, "/models/:model", bodyLimit, h.Gateway.Models)
 	rootRoute(http.MethodPost, "/messages/count_tokens", bodyLimit, countTokensHandler)
 	codexDirect := r.Group("/backend-api/codex")
-	codexDirect.Use(groupBodyLimit, clientRequestID, clientErrors, opsErrorLogger, endpointNorm, gin.HandlerFunc(apiKeyAuth), groupModelAllowlist, rejectConflictingFields, compositeTarget, requireGroupAnthropic)
+	codexDirect.Use(groupBodyLimit, clientRequestID, clientErrors, opsErrorLogger, endpointNorm, crossRetry, gin.HandlerFunc(apiKeyAuth), groupModelAllowlist, rejectConflictingFields, compositeTarget, requireGroupAnthropic)
 	{
 		codexDirect.POST("/realtime/calls", h.OpenAIGateway.Live)
 		codexDirect.GET("/:call_id", h.OpenAIGateway.LiveSideband)
@@ -818,6 +819,20 @@ func compositeGeminiTargetPlatformMiddleware(resolver *service.CompositeRouteRes
 				if err != nil {
 					c.JSON(http.StatusInternalServerError, gin.H{"error": gin.H{"type": "server_error", "message": "Failed to resolve composite model route"}})
 					c.Abort()
+					return
+				}
+				if apiKey.RouteRequestedModel != "" && !middleware.HasForcePlatform(c) {
+					// 已经选定跨型号目标时，不能再把非 Gemini 的账号归属改钉为 Gemini。
+					narrowed, allowed := apiKey.NarrowCrossModelDecision(decision)
+					if !allowed {
+						if !middleware.RetryCrossModel(c, nil) {
+							middleware.GoogleErrorWriter(c, http.StatusServiceUnavailable, "跨平台目标没有符合条件的账号")
+						}
+						c.Abort()
+						return
+					}
+					c.Request = c.Request.WithContext(service.WithCompositeRouteDecision(c.Request.Context(), narrowed))
+					c.Next()
 					return
 				}
 				if decision.Matched {

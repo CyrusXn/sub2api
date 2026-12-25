@@ -43,7 +43,7 @@ describe('密钥新人指引', () => {
   it('创建、两种模式、确认、复制和使用按顺序出现', () => {
     const steps = getUserSteps(key => key)
     expect(steps.map(step => step.element)).toEqual([undefined, ...[
-      'keys-create-btn', 'key-form-name', 'route-smart', 'route-manual', 'key-form-group',
+      'keys-create-btn', 'key-form-name', 'route-smart', 'route-manual', 'route-cross-model', 'key-form-group',
       'key-form-submit', 'copy-key', 'use-key'
     ].map(id => `[data-tour="${id}"]`)])
   })

@@ -37,6 +37,7 @@ it('等待公告关闭再欢迎，用户确认后进入密钥页，不能跳过�
         <input data-tour="key-form-name" required />
         <div data-tour="key-form-group" data-valid="false">
           <button type="button" data-tour="route-smart" /><button type="button" data-tour="route-manual" />
+          <div data-tour="route-cross-model" />
         </div>
         <button data-tour="key-form-submit" type="submit" />
       </form>
@@ -68,7 +69,7 @@ it('等待公告关闭再欢迎，用户确认后进入密钥页，不能跳过�
     await next()
     expect(store.isCurrentStep('[data-tour="key-form-name"]')).toBe(true)
     await wrapper.get('input').setValue('日常编程')
-    for (const id of ['route-smart', 'route-manual', 'key-form-group', 'key-form-group']) {
+    for (const id of ['route-smart', 'route-manual', 'route-cross-model', 'key-form-group', 'key-form-group']) {
       await next()
       expect(store.isCurrentStep(`[data-tour="${id}"]`)).toBe(true)
     }

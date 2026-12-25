@@ -745,9 +745,10 @@ export interface CompositeRouteDecision {
 }
 
 export type KeyRouting =
-  | { mode: 'manual'; group_ids: number[] }
+  | { mode: 'manual'; group_ids: number[]; cross_model_fallback?: boolean }
   | {
       mode: 'smart'
+      cross_model_fallback?: boolean
       providers?: import('@/utils/keyGroupProviders').KeyGroupProvider[]
       preference: 'economy' | 'balanced' | 'fast'
       required_models?: string[]

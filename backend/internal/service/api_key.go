@@ -49,6 +49,13 @@ type APIKey struct {
 	Group               *Group
 	CurrentConcurrency  int
 
+	// 仅在本次请求的密钥副本上记录跨型号选路，不进入密钥配置或认证缓存。
+	RouteRequestedModel string `json:"-"`
+	RouteTargetModel    string `json:"-"`
+	RouteReason         string `json:"-"`
+	routeAccountIDs     map[int64]struct{}
+	routePlatforms      []string
+
 	// Quota fields
 	Quota     float64    // Quota limit in USD (0 = unlimited)
 	QuotaUsed float64    // Used quota amount

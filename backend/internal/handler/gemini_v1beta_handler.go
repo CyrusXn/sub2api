@@ -636,6 +636,9 @@ func (h *GatewayHandler) GeminiV1BetaModels(c *gin.Context) {
 					cls.Message = "No available Gemini accounts: " + err.Error()
 				}
 				cls = customizeCompositeNoAccountResponse(c, apiKey, err, cls)
+				if (cls.Status == 503 || cls.Status == 429) && middleware.RetryCrossModel(c, nil) {
+					return
+				}
 				googleError(c, cls.Status, cls.Message)
 				return
 			}
@@ -916,6 +919,9 @@ func parseGeminiModelAction(rest string) (model string, action string, err error
 }
 
 func (h *GatewayHandler) handleGeminiFailoverExhausted(c *gin.Context, failoverErr *service.UpstreamFailoverError) {
+	if failoverErr != nil && middleware.RetryCrossModel(c, failoverErr) {
+		return
+	}
 	if failoverErr == nil {
 		googleError(c, http.StatusBadGateway, "Upstream request failed")
 		return

@@ -318,6 +318,7 @@ func (s *OpenAIGatewayService) streamChatCompletionsAsResponses(
 		}
 	}
 
+	scan.checkCrossModelFinish(c, state.FinishReason)
 	if scan.Err != nil {
 		var failover *UpstreamFailoverError
 		if errors.As(scan.Err, &failover) {

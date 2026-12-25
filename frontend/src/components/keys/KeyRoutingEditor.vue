@@ -52,6 +52,20 @@
         <Icon :name="tab === 'smart' ? 'sparkles' : 'dragHandle'" size="sm" />{{ t(`keys.route.${tab}`) }}
       </button>
     </div>
+    <div data-tour="route-cross-model" class="rounded-xl border border-indigo-200 bg-indigo-50/70 px-3 py-2.5 dark:border-indigo-800 dark:bg-indigo-950/30">
+      <div class="flex items-center gap-2 text-sm font-semibold text-indigo-800 dark:text-indigo-200">
+        <span class="grid h-7 w-7 place-items-center rounded-lg bg-gradient-to-br from-indigo-500 to-violet-600 text-white shadow-sm">
+          <Icon name="sparkles" size="sm" :stroke-width="1.8" aria-hidden="true" />
+        </span>
+        <span>{{ t('keys.route.crossModelFallback') }}</span>
+        <span v-if="crossModel" class="ml-auto rounded-full bg-indigo-100 px-2 py-0.5 text-[11px] font-semibold text-indigo-700 dark:bg-indigo-900/70 dark:text-indigo-200">{{ t('keys.route.alwaysOn') }}</span>
+        <button v-else type="button" class="btn btn-primary ml-auto text-xs" data-test="upgrade-routing" @click="crossModel = true">{{ t('keys.route.upgrade') }}</button>
+      </div>
+      <div id="route-cross-model-info" class="mt-1.5 space-y-1 text-xs leading-5 text-gray-600 dark:text-gray-300">
+        <p>{{ t(crossModel ? 'keys.route.crossModelHint' : 'keys.route.legacyHint') }}</p>
+        <p class="text-amber-700 dark:text-amber-300">{{ t('keys.route.crossModelLimits') }}</p>
+      </div>
+    </div>
     <div v-if="mode === 'smart'" class="space-y-3" role="tabpanel">
       <div class="grid grid-cols-3 gap-2">
         <button v-for="(option, id) in routingPreferences" :key="id" type="button" :aria-pressed="preference === id"
@@ -67,11 +81,12 @@
       </div>
       <p class="text-xs leading-5 text-gray-500 dark:text-gray-400">{{ t(`keys.route.${preference}Hint`) }} {{ t('keys.route.dynamic') }}</p>
       <details :open="filtersOpen" class="rounded-xl border border-gray-200 dark:border-dark-600" @toggle="filtersOpen = ($event.target as HTMLDetailsElement).open">
-        <summary class="cursor-pointer px-3 py-2.5 text-sm font-medium text-indigo-700 dark:text-indigo-300">{{ t('keys.route.filters') }}<span v-if="filterCount"> · {{ filterCount }}</span></summary>
+        <summary class="cursor-pointer px-3 py-2.5 text-sm font-medium text-indigo-700 dark:text-indigo-300">{{ t(crossModel ? 'keys.route.allowlistFilters' : 'keys.route.filters') }}<span v-if="filterCount"> · {{ filterCount }}</span></summary>
         <div class="grid gap-3 px-3 pb-3 sm:grid-cols-2">
+          <p id="route-models-hint" class="text-xs leading-5 text-gray-500 dark:text-gray-400 sm:col-span-2">{{ t(crossModel ? 'keys.route.modelAllowlistHint' : 'keys.route.models') }}</p>
           <div>
-            <label class="input-label" for="route-models">{{ t('keys.route.models') }}</label>
-            <Select id="route-models" v-model="required" :loading="pending && !modelOptions.length" multiple clearable :searchable="true" :options="modelOptions" :aria-label="t('keys.route.models')" :placeholder="t('keys.route.any')">
+            <label class="input-label" for="route-models">{{ modelLabel }}</label>
+            <Select id="route-models" v-model="required" :loading="pending && !modelOptions.length" multiple clearable :searchable="true" :options="modelOptions" :aria-label="modelLabel" aria-describedby="route-models-hint" :placeholder="t('keys.route.any')">
               <template #option="{ option, selected }">
                 <div
                   v-if="option.kind === 'group'"
@@ -164,6 +179,8 @@ const modes = ['smart', 'manual'] as const
 const saved = props.initial?.routing
 const smart = saved?.mode === 'smart' ? saved : null
 const mode = ref<KeyRouting['mode']>(saved?.mode ?? (props.initial ? 'manual' : 'smart'))
+const crossModel = ref(!props.initial || !!saved?.cross_model_fallback)
+const modelLabel = computed(() => t(crossModel.value ? 'keys.route.modelAllowlist' : 'keys.route.models'))
 const ordered = ref(saved?.mode === 'manual' ? [...saved.group_ids] : props.initial?.group_id ? [props.initial.group_id] : [])
 const preference = ref(smart?.preference ?? 'balanced')
 const required = ref([...(smart?.required_models ?? [])])
@@ -197,8 +214,10 @@ function move(index: number, delta: number) {
 watch(excluded, ids => { if (fallback.value && ids.includes(fallback.value)) fallback.value = null })
 const filterCount = computed(() => required.value.length + excluded.value.length + Number(!!minRate.value) + Number(maxRate.value !== '') + Number(!!fallback.value))
 const filtersOpen = ref(filterCount.value > 0)
-const routing = computed<KeyRouting>(() => mode.value === 'manual' ? { mode: 'manual', group_ids: [...ordered.value] } : {
-  mode: 'smart', preference: preference.value,
+const routing = computed<KeyRouting>(() => mode.value === 'manual' ? {
+  mode: 'manual', group_ids: [...ordered.value], cross_model_fallback: crossModel.value
+} : {
+  mode: 'smart', preference: preference.value, cross_model_fallback: crossModel.value,
   providers: selectedProviders.value.length ? [...selectedProviders.value] : undefined,
   required_models: [...required.value], excluded_group_ids: [...excluded.value],
   min_rate: minRate.value === '' ? 0 : minRate.value, max_rate: maxRate.value === '' ? undefined : maxRate.value,
