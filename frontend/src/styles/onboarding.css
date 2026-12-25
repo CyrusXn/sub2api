@@ -228,6 +228,11 @@
 .dark .driver-popover-arrow-side-top.driver-popover-arrow { border-top-color: #1e293b !important; }
 .dark .driver-popover-arrow-side-bottom.driver-popover-arrow { border-bottom-color: #1e293b !important; }
 
+/* 等待弹窗时沿用同一层遮罩，暂时盖住上一目标的镂空和提示卡片。 */
+.driver-overlay.key-guide-waiting { background-color: rgb(0 0 0 / 70%) !important; }
+.driver-overlay.key-guide-waiting path { opacity: 0 !important; }
+body:has(.key-guide-waiting) .key-guide-popover { visibility: hidden; }
+
 /* 先给定位器一个稳定的宽度，避免右侧目标在滚动重算时反复挤窄浮层。 */
 .driver-popover.theme-tour-popover.key-guide-popover {
   width: min(440px, 90vw);

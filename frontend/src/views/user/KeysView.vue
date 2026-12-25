@@ -479,13 +479,15 @@
       width="wide"
       @close="closeModals"
     >
-      <form id="key-form" @submit.prevent="handleSubmit" class="space-y-5">
+      <form id="key-form" :aria-busy="groupsLoading" @submit.prevent="handleSubmit" class="space-y-5">
         <div>
-          <label class="input-label">{{ t('keys.nameLabel') }}</label>
+          <label class="input-label" for="key-form-name">{{ t('keys.nameLabel') }} <span aria-hidden="true" class="text-red-500">*</span></label>
           <input
+            id="key-form-name"
             v-model="formData.name"
             type="text"
             required
+            pattern=".*\S.*"
             class="input"
             :placeholder="t('keys.namePlaceholder')"
             data-tour="key-form-name"
@@ -505,7 +507,7 @@
           <template v-else>
             <KeyRouteBadge v-if="showEditModal && selectedKey?.routing" :routing="selectedKey.routing" />
             <template v-else-if="!showEditModal">
-              <label class="input-label" for="single-key-group">{{ t('keys.groupLabel') }}</label>
+              <label class="input-label" for="single-key-group">{{ t('keys.groupLabel') }} <span aria-hidden="true" class="text-red-500">*</span></label>
               <Select id="single-key-group" v-model="singleGroupId" :searchable="true" :options="groupOptions"
                 :placeholder="t('keys.selectGroup')" :aria-label="t('keys.groupLabel')">
                 <template #option="{ option }">
@@ -1308,6 +1310,7 @@ const handleBulkUpdated = (succeededIds: number[]) => {
 }
 
 const groups = ref<Group[]>([])
+const groupsLoading = ref(true)
 const loading = ref(false)
 const submitting = ref(false)
 const now = ref(new Date())
@@ -1600,6 +1603,8 @@ const loadGroups = async () => {
     groups.value = await userGroupsAPI.getAvailable()
   } catch (error) {
     console.error('Failed to load groups:', error)
+  } finally {
+    groupsLoading.value = false
   }
 }
 

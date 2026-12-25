@@ -1,5 +1,5 @@
 <template>
-  <section data-tour="key-form-group" :data-valid="!validationError" class="space-y-4">
+  <section data-tour="key-form-group" :aria-busy="pending" :data-valid="!validationError" class="space-y-4">
     <fieldset data-tour="key-form-provider">
       <legend class="input-label">{{ t('keys.route.platforms') }}</legend>
       <div class="grid grid-cols-2 gap-2 sm:grid-cols-4">

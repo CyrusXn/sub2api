@@ -263,7 +263,7 @@ export default {
     user: {
       welcome: {
         title: 'Create your first API key',
-        description: 'No need to fill out the form or create a key. Click outside the guide or select Next, or press Enter or → to continue. Press Esc to exit. Replay the guide from the header anytime.'
+        description: 'Name your key and choose how to route requests. Click outside the guide or select Next, or press Enter or → to continue. Press Esc to exit. Replay the guide from the header anytime.'
       },
       createKey: {
         title: 'Create an API key',
@@ -271,7 +271,7 @@ export default {
       },
       keyName: {
         title: 'Name your key',
-        description: 'A name like Daily coding helps you track usage and revoke access. You can leave this blank during the tour.'
+        description: 'Enter a name like Daily coding to help you track usage and revoke access. Then click Next.'
       },
       smart: {
         title: 'Smart selection',
@@ -287,10 +287,10 @@ export default {
       },
       choose: {
         title: 'Choose your routing mode',
-        description: 'Smart mode uses your preferences. Manual mode needs a group when you create a key. You can skip this selection during the tour.'
+        description: 'Smart mode recommends groups based on your preferences. Continue when you have a match. In manual mode, add at least one group.'
       },
       singleGroup: {
-        description: 'Choose a group when you create the key. To continue the tour without choosing one, click Next.'
+        description: 'Choose a group for your key, then click Next.'
       },
       keySubmit: {
         title: 'Confirm and create',

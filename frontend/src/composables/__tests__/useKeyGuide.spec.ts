@@ -20,8 +20,8 @@ afterEach(() => {
 })
 
 it.each([
-  [true, 'Enter'], [false, 'ArrowRight'], [true, 'overlay'], [true, 'button'], [true, 'create']
-] as const)('等待公告关闭后可空表单浏览，不代为创建（路由开启：%s，入口：%s）', async (enabled, entry) => {
+  [true, 'Enter'], [false, 'ArrowRight'], [true, 'overlay'], [true, 'button'], [true, 'create'], [true, 'cancel']
+] as const)('等待弹窗就绪，校验必填项且不代为创建（路由开启：%s，入口：%s）', async (enabled, entry) => {
   vi.useFakeTimers()
   vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue(new DOMRect(10, 10, 100, 40))
   const router = createRouter({ history: createMemoryHistory(), routes: ['/', '/keys'].map(path => ({ path, component: {} })) })
@@ -30,14 +30,14 @@ it.each([
   const wrapper = mount({
     setup() {
       useOnboardingTour({ autoStart: true })
-      return { open: ref(false), notice: ref(true), enabled }
+      return { open: ref(false), notice: ref(true), busy: ref(entry !== 'create'), valid: ref(false), enabled }
     },
     template: `<div>
       <div v-if="notice" role="dialog" />
       <button data-tour="keys-create-btn" @click="open = true">创建</button>
-      <form v-if="open">
-        <input data-tour="key-form-name" required />
-        <div data-tour="key-form-group" data-valid="false" :data-single-group="enabled ? undefined : ''">
+      <form v-if="open" class="modal-enter-active">
+        <input data-tour="key-form-name" required pattern=".*\\S.*" />
+        <div data-tour="key-form-group" :aria-busy="busy" :data-valid="valid" :data-single-group="enabled ? undefined : ''">
         <template v-if="enabled">
           <button type="button" data-tour="route-smart" /><button type="button" data-tour="route-manual" />
           <div data-tour="route-cross-model" />
@@ -75,16 +75,43 @@ it.each([
     await advance()
     expect(router.currentRoute.value.path).toBe('/keys')
     expect(document.querySelector('.driver-popover-close-btn')).toBeNull()
+    const overlay = document.querySelector('.driver-overlay')
     if (entry === 'create') await wrapper.get('button').trigger('click')
     else if (entry === 'overlay') await blank()
-    else if (entry === 'button') await next()
+    else if (entry === 'button' || entry === 'cancel') await next()
     else await key(entry, document.querySelector('.driver-popover-next-btn')!)
+    await vi.advanceTimersByTimeAsync(600)
+    expect(store.isCurrentStep('[data-tour="keys-create-btn"]')).toBe(true)
+    expect(document.querySelector('.driver-overlay')).toBe(overlay)
+    expect(overlay?.classList.contains('key-guide-waiting')).toBe(true)
+    wrapper.get('form').element.classList.remove('modal-enter-active')
+    if (wrapper.vm.busy) {
+      await blank()
+      expect(store.isCurrentStep('[data-tour="keys-create-btn"]')).toBe(true)
+      expect(overlay?.classList.contains('key-guide-waiting')).toBe(true)
+    }
+    if (entry === 'cancel') await key('Escape')
+    wrapper.vm.busy = false
     await vi.advanceTimersByTimeAsync(1000)
+    if (entry === 'cancel') {
+      expect(store.isDriverActive()).toBe(false)
+      expect(document.querySelector('.driver-overlay')).toBeNull()
+      return
+    }
+    expect(document.querySelector('.driver-overlay')).toBe(overlay)
+    expect(overlay?.classList.contains('key-guide-waiting')).toBe(false)
     expect(store.isCurrentStep('[data-tour="key-form-name"]')).toBe(true)
     const invalid = vi.fn()
     const submitted = vi.fn()
     wrapper.get('input').element.addEventListener('invalid', invalid)
     wrapper.get('form').element.addEventListener('submit', submitted)
+    await advance()
+    expect(store.isCurrentStep('[data-tour="key-form-name"]')).toBe(true)
+    expect(invalid).toHaveBeenCalledOnce()
+    await wrapper.get('input').setValue('   ')
+    await key('Enter', wrapper.get('input').element)
+    expect(store.isCurrentStep('[data-tour="key-form-name"]')).toBe(true)
+    await wrapper.get('input').setValue('日常编程')
     const routeSteps = enabled ? ['route-smart', 'route-manual', 'route-cross-model'] : []
     for (const id of [...routeSteps, 'key-form-group']) {
       if (entry !== 'button' && id === routeSteps[0]) await key('Enter', wrapper.get('input').element)
@@ -95,6 +122,10 @@ it.each([
       expect(document.querySelector('.key-guide-popover .driver-popover-description')?.textContent)
         .toContain('onboarding.user.singleGroup.description')
     }
+    await key('ArrowRight')
+    expect(store.isCurrentStep('[data-tour="key-form-group"]')).toBe(true)
+    wrapper.vm.valid = true
+    await vi.advanceTimersByTimeAsync(20)
     await advance()
     expect(store.isCurrentStep('[data-tour="key-form-submit"]')).toBe(true)
     if (entry === 'button') await next()
@@ -103,7 +134,7 @@ it.each([
     if (entry === 'button') await next()
     else await key('ArrowRight', document.querySelector('.driver-popover-next-btn')!)
     expect(store.getDriverInstance()?.getActiveIndex()).toBe(9)
-    expect(invalid).not.toHaveBeenCalled()
+    expect(invalid).toHaveBeenCalledTimes(2)
     expect(submitted).not.toHaveBeenCalled()
     expect(wrapper.get('input').element.required).toBe(true)
     await blank()

@@ -281,7 +281,7 @@ export default {
     user: {
       welcome: {
         title: '从创建密钥开始',
-        description: '无需填写或创建密钥，也能看完整个流程。点击空白处或「下一步」，也可以按 Enter 或 → 继续。按 Esc 退出，随时可从右上角「新人指引」重新开始。'
+        description: '先给密钥起名，再选择分组方式。点击空白处或「下一步」，也可以按 Enter 或 → 继续。按 Esc 退出，随时可从右上角「新人指引」重新开始。'
       },
       createKey: {
         title: '新建 API 密钥',
@@ -289,7 +289,7 @@ export default {
       },
       keyName: {
         title: '给密钥起名',
-        description: '创建时可以用「日常编程」这样的名称区分用途，方便查看用量和停用。现在可以留空，直接继续。'
+        description: '请填写密钥名称，例如「日常编程」，方便以后查看用量或停用密钥。填好后点击「下一步」。'
       },
       smart: {
         title: '智能选择',
@@ -305,10 +305,10 @@ export default {
       },
       choose: {
         title: '选择适合你的路由',
-        description: '智能模式可选择偏好，手动模式在创建时至少需要一个分组。只看指引时无需选择。'
+        description: '智能模式会按你的偏好推荐分组，有匹配结果即可继续。手动模式请至少添加一个分组。'
       },
       singleGroup: {
-        description: '创建密钥时，选择一个要使用的分组。只看指引时可以直接点击「下一步」。'
+        description: '请为密钥选择一个分组，再点击「下一步」。'
       },
       keySubmit: {
         title: '确认并创建',

@@ -115,11 +115,46 @@ export function useOnboardingTour(options: OnboardingOptions) {
       driverInstance.destroy()
     }
 
-    // 翻页只打开创建窗口，不校验或提交表单。真实创建成功仍由密钥页推进。
+    // 弹窗会随路由配置和推荐结果重新居中，不能在输入框刚挂载时取坐标。
+    let opening = false
+    let stopTrackingForm: (() => void) | undefined
+    const showKeyName = async (tour: Driver) => {
+      if (opening) return
+      opening = true
+      const index = tour.getActiveIndex()
+      const overlay = document.querySelector('.driver-overlay')
+      overlay?.classList.add('key-guide-waiting')
+      try {
+        await nextTick()
+        const name = document.querySelector<HTMLInputElement>('[data-tour="key-form-name"]')
+        if (!name) return
+        let previous: DOMRect | undefined
+        while (name.isConnected && onboardingStore.getDriverInstance() === tour && tour.getActiveIndex() === index) {
+          const group = name.form?.querySelector('[data-tour="key-form-group"]')
+          if (group && !name.closest('.modal-enter-active, [aria-busy="true"]') && !group.matches('[aria-busy="true"]')) {
+            const rect = name.getBoundingClientRect()
+            if (rect.height && previous && rect.top === previous.top && rect.left === previous.left &&
+              rect.width === previous.width && rect.height === previous.height) {
+              tour.moveTo(2)
+              return
+            }
+            previous = rect
+          } else {
+            previous = undefined
+          }
+          await new Promise(requestAnimationFrame)
+        }
+      } finally {
+        overlay?.classList.remove('key-guide-waiting')
+        opening = false
+      }
+    }
+
+    // 翻页校验必填项，但只有用户主动点击「创建」才会提交表单。
     let advancing = false
     const advanceUser = async () => {
       const tour = driverInstance
-      if (!tour?.isActive() || advancing || tour.isLastStep()) return
+      if (!tour?.isActive() || advancing || opening || tour.isLastStep()) return
       const index = tour.getActiveIndex()
       const stillHere = () => onboardingStore.getDriverInstance() === tour && tour.getActiveIndex() === index
       advancing = true
@@ -129,7 +164,7 @@ export function useOnboardingTour(options: OnboardingOptions) {
           if (router.currentRoute.value.path !== '/keys') await router.push('/keys')
           await nextTick()
           if (!stillHere()) return
-          if (document.querySelector('[data-tour="key-form-name"]')) tour.moveTo(2)
+          if (document.querySelector('[data-tour="key-form-name"]')) await showKeyName(tour)
           else if (await ensureElement('[data-tour="keys-create-btn"]') && stillHere()) tour.moveNext()
           return
         }
@@ -137,12 +172,9 @@ export function useOnboardingTour(options: OnboardingOptions) {
           active.click()
           return
         }
-        if (active?.matches('[data-tour="key-form-name"]')) {
+        if (active instanceof HTMLInputElement && active.matches('[data-tour="key-form-name"]')) {
+          if (!active.reportValidity()) return
           const target = '[data-tour="key-form-group"]'
-          if (document.querySelector(`${target}[aria-busy="true"]`)) {
-            await ensureElement(`${target}:not([aria-busy="true"])`)
-            if (!stillHere()) return
-          }
           const groupStep = steps.findIndex(step => step.element === target)
           if (document.querySelector(`${target}[data-single-group]`) && groupStep >= 0) {
             steps[groupStep].popover = {
@@ -151,6 +183,13 @@ export function useOnboardingTour(options: OnboardingOptions) {
               description: t('onboarding.user.singleGroup.description')
             }
             tour.moveTo(groupStep)
+            return
+          }
+        }
+        if (active?.matches('[data-tour="key-form-group"]')) {
+          if (active.matches('[aria-busy="true"]')) return
+          if (active.matches('[data-valid="false"]')) {
+            active.querySelector<HTMLElement>('.select-trigger:not(:disabled)')?.focus()
             return
           }
         }
@@ -325,8 +364,27 @@ export function useOnboardingTour(options: OnboardingOptions) {
         }
       },
 
+      onHighlighted: (element, _step, { driver: tour }) => {
+        if (isAdmin || !element) return
+        const dialog = element.closest('.modal-content')
+        if (!dialog) return
+        // driver 默认只跟踪窗口滚动，弹窗内部滚动和切换路由也会移动目标。
+        const refresh = () => tour.refresh()
+        const observer = new ResizeObserver(refresh)
+        observer.observe(dialog)
+        observer.observe(element)
+        dialog.addEventListener('scroll', refresh, true)
+        stopTrackingForm = () => {
+          observer.disconnect()
+          dialog.removeEventListener('scroll', refresh, true)
+        }
+        if (element instanceof HTMLInputElement) element.focus({ preventScroll: true })
+      },
+
       // 步骤高亮时触发
       onHighlightStarted: async (element, step) => {
+        stopTrackingForm?.()
+        stopTrackingForm = undefined
         // 清理之前的监听器
         cleanupClickListener()
 
@@ -334,10 +392,8 @@ export function useOnboardingTour(options: OnboardingOptions) {
           // 手点入口和翻页打开的是同一个弹窗。未创建时，复制、使用两步只显示说明。
           if (element instanceof HTMLElement && element.matches('[data-tour="keys-create-btn"]')) {
             const tour = driverInstance
-            const handler = async () => {
-              await nextTick()
-              if (tour && onboardingStore.getDriverInstance() === tour && tour.getActiveElement() === element &&
-                document.querySelector('[data-tour="key-form-name"]')) tour.moveNext()
+            const handler = () => {
+              if (tour && tour.getActiveElement() === element) void showKeyName(tour)
             }
             element.addEventListener('click', handler)
             currentClickListener = { element, handler, eventTypes: ['click'] }
@@ -469,6 +525,7 @@ export function useOnboardingTour(options: OnboardingOptions) {
       },
 
       onDestroyed: () => {
+        stopTrackingForm?.()
         cleanupClickListener()
         // 清理全局监听器 (由此处唯一管理)
         if (globalKeyboardHandler) {
