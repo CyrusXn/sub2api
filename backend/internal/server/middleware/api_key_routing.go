@@ -26,6 +26,11 @@ func resolveAPIKeyRoute(c *gin.Context, s *service.APIKeyService, key *service.A
 	if path == "/v1/usage" || path == "/v1/sub2api/billing" || isAsyncImageTaskRead(c.Request.Method, path) || isStagedFilesUploadRoute(c) || c.Request.Method == http.MethodDelete {
 		return key, true
 	}
+	if !s.KeyRoutingEnabled(c.Request.Context()) {
+		groupModelAllowlistErrorWriter(c)(c, http.StatusServiceUnavailable, service.ErrKeyRoutingPaused.Message)
+		c.Abort()
+		return nil, false
+	}
 	model := groupModelAllowlistModelFromParams(c)
 	validator := service.NewClaudeCodeValidator()
 	var bodyMap map[string]any

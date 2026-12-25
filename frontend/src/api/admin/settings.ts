@@ -1327,6 +1327,16 @@ export async function deleteAdminApiKey(): Promise<{ message: string }> {
 
 // ==================== Overload Cooldown Settings ====================
 
+export async function getKeyRoutingSettings() {
+  const { data } = await apiClient.get<{ enabled: boolean }>("/admin/settings/api-key-routing");
+  return data;
+}
+
+export async function updateKeyRoutingSettings(settings: { enabled: boolean }) {
+  const { data } = await apiClient.put<{ enabled: boolean }>("/admin/settings/api-key-routing", settings);
+  return data;
+}
+
 /**
  * Overload cooldown settings interface (529 handling)
  */
@@ -1660,6 +1670,8 @@ export const settingsAPI = {
   getAdminApiKey,
   regenerateAdminApiKey,
   deleteAdminApiKey,
+  getKeyRoutingSettings,
+  updateKeyRoutingSettings,
   getOverloadCooldownSettings,
   updateOverloadCooldownSettings,
   getRateLimit429CooldownSettings,

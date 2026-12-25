@@ -1110,6 +1110,15 @@ export default {
         securityWarning: '警告：此密钥拥有完整的管理员权限，请妥善保管。',
         usage: '使用方法：在请求头中添加 x-api-key: <your-admin-api-key>'
       },
+      keyRouting: {
+        title: 'API 密钥智能分组总开关',
+        hint: '关闭后，智能分组和手动路由密钥暂停新请求（503），已有配置保留，重新开启即可恢复。普通单组密钥不受影响，仍可新建。已开始的请求不会被强制中断。',
+        on: '当前状态：已开启',
+        off: '当前状态：已暂停',
+        save: '保存路由开关',
+        retry: '未能读取开关，点击重试',
+        failed: '未能确认保存结果，正在重新读取开关状态。',
+      },
       overloadCooldown: {
         title: '529 过载冷却',
         description: '配置上游返回 529（过载）时的账号调度暂停策略',

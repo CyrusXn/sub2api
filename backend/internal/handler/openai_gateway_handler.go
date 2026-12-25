@@ -4001,6 +4001,10 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 				return mapping.MappedModel, nil
 			},
 			BeforeTurn: func(turn int) error {
+				// 已建立的原生长连接不会逐轮经过 HTTP 鉴权，下一轮也要遵守暂停状态。
+				if apiKey.Routing != nil && !h.apiKeyService.KeyRoutingEnabled(wsAttemptCtx) {
+					return service.NewOpenAIWSClientCloseError(coderws.StatusTryAgainLater, "API key routing is temporarily paused", nil)
+				}
 				// turn==1 的会话屏蔽已由握手层检查覆盖；连接内 flag 只拦截后续 turn。
 				if cyberBlockedThisConn && !h.cyberPolicyLogOnly(c, apiKey) {
 					return service.NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, cyberSessionBlockedClientMsg, nil)

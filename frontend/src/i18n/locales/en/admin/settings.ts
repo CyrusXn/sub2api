@@ -1116,6 +1116,15 @@ export default {
         securityWarning: 'Warning: This key provides full admin access. Keep it secure.',
         usage: 'Usage: Add to request header - x-api-key: <your-admin-api-key>'
       },
+      keyRouting: {
+        title: 'API key routing master switch',
+        hint: 'Turning this off pauses new requests (503) for smart and manual routing keys without clearing their settings. Turn it back on to resume. Regular single-group keys can still be used and created. In-flight requests are not interrupted.',
+        on: 'Current status: Enabled',
+        off: 'Current status: Paused',
+        save: 'Save routing switch',
+        retry: 'Unable to read switch status. Retry',
+        failed: 'Save could not be confirmed. Checking the switch status again.',
+      },
       overloadCooldown: {
         title: '529 Overload Cooldown',
         description: 'Configure account scheduling pause strategy when upstream returns 529 (overloaded)',

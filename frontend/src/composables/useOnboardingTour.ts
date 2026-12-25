@@ -128,6 +128,16 @@ export function useOnboardingTour(options: OnboardingOptions) {
     const advanceUser = () => {
       const active = driverInstance?.getActiveElement()
       if (active instanceof HTMLInputElement && !active.reportValidity()) return
+      if (active?.matches('[data-tour="key-form-name"]')) {
+        const group = document.querySelector('[data-tour="key-form-group"]')
+        if (group?.getAttribute('aria-busy') === 'true') return
+        const groupStep = steps.findIndex(step => step.element === '[data-tour="key-form-group"]')
+        if (group?.hasAttribute('data-single-group') && groupStep >= 0) {
+          steps[groupStep].popover = { ...steps[groupStep].popover, title: t('keys.selectGroup'), description: t('keys.route.paused') }
+          driverInstance?.moveTo(groupStep)
+          return
+        }
+      }
       if (active?.matches('[data-tour="key-form-group"][data-valid="false"]')) {
         active.querySelector<HTMLElement>('.select-trigger')?.focus()
         return

@@ -15,6 +15,8 @@ const {
   getWebSearchEmulationConfig,
   updateWebSearchEmulationConfig,
   getAdminApiKey,
+  getKeyRoutingSettings,
+  updateKeyRoutingSettings,
   getOverloadCooldownSettings,
   getRateLimit429CooldownSettings,
   updateRateLimit429CooldownSettings,
@@ -43,6 +45,8 @@ const {
   getWebSearchEmulationConfig: vi.fn(),
   updateWebSearchEmulationConfig: vi.fn(),
   getAdminApiKey: vi.fn(),
+  getKeyRoutingSettings: vi.fn().mockResolvedValue({ enabled: true }),
+  updateKeyRoutingSettings: vi.fn().mockImplementation(async payload => payload),
   getOverloadCooldownSettings: vi.fn(),
   getRateLimit429CooldownSettings: vi.fn(),
   updateRateLimit429CooldownSettings: vi.fn(),
@@ -90,6 +94,8 @@ vi.mock("@/api", () => ({
       getWebSearchEmulationConfig,
       updateWebSearchEmulationConfig,
       getAdminApiKey,
+      getKeyRoutingSettings,
+      updateKeyRoutingSettings,
       getOverloadCooldownSettings,
       getRateLimit429CooldownSettings,
       updateRateLimit429CooldownSettings,
@@ -725,6 +731,30 @@ describe("admin SettingsView payment visible method controls", () => {
     });
     fetchPublicSettings.mockResolvedValue(undefined);
     adminSettingsFetch.mockResolvedValue(undefined);
+  });
+
+  it("网关开关单独保存，失败后重新读取真实状态", async () => {
+    const wrapper = mountView();
+    await flushPromises();
+    await wrapper.get('#settings-tab-gateway').trigger('click');
+    await flushPromises();
+    const toggle = () => wrapper.get<HTMLInputElement>('#key-routing-enabled');
+    const save = () => wrapper.get('#save-key-routing').trigger('click');
+    expect(toggle().element.checked).toBe(true);
+    await toggle().setValue(false);
+    expect(updateKeyRoutingSettings).not.toHaveBeenCalled();
+    await save();
+    await flushPromises();
+    expect(updateKeyRoutingSettings).toHaveBeenCalledWith({ enabled: false });
+    expect(toggle().element.checked).toBe(false);
+    updateKeyRoutingSettings.mockRejectedValueOnce(new Error('unavailable'));
+    getKeyRoutingSettings.mockResolvedValueOnce({ enabled: false });
+    await toggle().setValue(true);
+    await save();
+    await flushPromises();
+    expect(toggle().element.checked).toBe(false);
+    expect(updateSettings).not.toHaveBeenCalled();
+    wrapper.unmount();
   });
 
   it("loads and saves the open button visibility for each custom menu", async () => {

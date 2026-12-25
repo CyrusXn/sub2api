@@ -183,6 +183,9 @@ func validateKeyRoute(p *APIKeyRouting) error {
 }
 
 func (s *APIKeyService) routeAnchor(ctx context.Context, userID int64, p *APIKeyRouting) (*int64, error) {
+	if !s.KeyRoutingEnabled(ctx) {
+		return nil, ErrKeyRoutingPaused
+	}
 	if err := validateKeyRoute(p); err != nil {
 		return nil, err
 	}
@@ -554,6 +557,9 @@ func (r *keyRouter) rank(ctx context.Context, candidates []*routeCandidate, p *A
 }
 
 func (s *APIKeyService) PreviewKeyRouting(ctx context.Context, userID int64, p *APIKeyRouting) (*RoutingPreview, error) {
+	if !s.KeyRoutingEnabled(ctx) {
+		return nil, ErrKeyRoutingPaused
+	}
 	if err := validateKeyRoute(p); err != nil {
 		return nil, err
 	}
@@ -755,6 +761,9 @@ func (s *APIKeyService) RefreshRoutedBillingGroup(ctx context.Context, key *APIK
 func (s *APIKeyService) ResolveKeyRoute(ctx context.Context, key *APIKey, q KeyRouteRequest) (*APIKey, error) {
 	if key.Routing == nil {
 		return key, nil
+	}
+	if !s.KeyRoutingEnabled(ctx) {
+		return nil, ErrKeyRoutingPaused
 	}
 	if err := validateKeyRoute(key.Routing); err != nil {
 		return nil, err

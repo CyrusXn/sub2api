@@ -367,6 +367,10 @@ func ProvideRoutingAPIKeyHandler(keys *service.APIKeyService, accounts service.A
 	return NewAPIKeyHandler(keys)
 }
 
+func (h *APIKeyHandler) RoutingStatus(c *gin.Context) {
+	response.Success(c, gin.H{"enabled": h.apiKeyService.KeyRoutingEnabled(c.Request.Context())})
+}
+
 func (h *APIKeyHandler) RoutingPreview(c *gin.Context) {
 	subject, ok := middleware2.GetAuthSubjectFromContext(c)
 	if !ok {

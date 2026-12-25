@@ -67,6 +67,7 @@ export default {
   // API Keys
   keys: {
     route: {
+      paused: 'Smart and manual routing are temporarily unavailable. Saved routes are preserved. You can still create and use regular single-group keys.',
       platforms: 'Platforms (optional)',
       platformHint: 'Select any number of platforms or leave all unchecked for no restriction. Click again to deselect. Manually added groups are kept.',
       directoryOnly: 'These picks are based on the model catalog. No accounts are available right now. You can save the key and use it once an account becomes available.',

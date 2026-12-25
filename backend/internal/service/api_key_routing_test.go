@@ -57,6 +57,60 @@ func routingFixture() (*APIKeyService, *visibilityGroupRepo, *routingAccounts) {
 	return s, groups, accounts
 }
 
+func TestKeyRoutingEmergencySwitch(t *testing.T) {
+	ctx := context.Background()
+	keys, groups, _ := routingFixture()
+	repo := &panelRateLimitSettingRepo{}
+	settings := NewSettingService(repo, nil)
+	keys.routingSettings = settings
+	key := &APIKey{UserID: 1, GroupID: &groups.groups[0].ID, Group: &groups.groups[0]}
+	q := KeyRouteRequest{Model: "demo-a"}
+	require.True(t, keys.KeyRoutingEnabled(ctx))
+	require.NoError(t, settings.SetKeyRoutingEnabled(ctx, false))
+	for _, p := range []*APIKeyRouting{{Mode: "manual", GroupIDs: []int64{1}}, {Mode: "smart", Preference: "economy", CrossModelFallback: true}} {
+		key.Routing = p
+		got, err := keys.ResolveKeyRoute(ctx, key, q)
+		require.Nil(t, got)
+		require.ErrorIs(t, err, ErrKeyRoutingPaused)
+		_, err = keys.PreviewKeyRouting(ctx, 1, p)
+		require.ErrorIs(t, err, ErrKeyRoutingPaused)
+		_, err = keys.routeAnchor(ctx, 1, p)
+		require.ErrorIs(t, err, ErrKeyRoutingPaused)
+		require.Same(t, p, key.Routing)
+	}
+	require.NoError(t, settings.SetKeyRoutingEnabled(ctx, true))
+	got, err := keys.ResolveKeyRoute(ctx, key, q)
+	require.NoError(t, err)
+	require.NotNil(t, got)
+	repo.getValueErr = context.DeadlineExceeded
+	keys.routingSettings = NewSettingService(repo, nil)
+	require.False(t, keys.KeyRoutingEnabled(ctx))
+	key.Routing = nil
+	reads := repo.getValueCalls
+	got, err = keys.ResolveKeyRoute(ctx, key, q)
+	require.NoError(t, err)
+	require.Same(t, key, got)
+	require.Equal(t, reads, repo.getValueCalls)
+}
+
+func TestKeyRoutingSwitchRefreshAcrossInstances(t *testing.T) {
+	ctx := context.Background()
+	repo := &panelRateLimitSettingRepo{}
+	admin := NewSettingService(repo, nil)
+	keys := &APIKeyService{routingSettings: NewSettingService(repo, nil)}
+	reload := func() bool {
+		keys.routingSettings.keyRoutingSwitch.until = time.Time{}
+		return keys.KeyRoutingEnabled(ctx)
+	}
+	require.True(t, reload())
+	require.NoError(t, admin.SetKeyRoutingEnabled(ctx, false))
+	require.False(t, reload())
+	require.NoError(t, admin.SetKeyRoutingEnabled(ctx, true))
+	require.True(t, reload())
+	require.NoError(t, repo.Set(ctx, SettingKeyAPIKeyRoutingEnabled, "invalid"))
+	require.False(t, reload())
+}
+
 func TestKeyRoutingSelectedGroupUsesOneBillingRecord(t *testing.T) {
 	router, groups, accounts := routingFixture()
 	const model = "gpt-5.1"
@@ -341,6 +395,35 @@ func TestKeyRoutingLifecycle(t *testing.T) {
 	require.NoError(t, err)
 	require.Nil(t, key.Routing)
 	require.Equal(t, int64(1), *key.GroupID)
+}
+
+func TestKeyRoutingPausedLifecycle(t *testing.T) {
+	s, groups, _ := routingFixture()
+	s.groupRepo = routeLifecycleGroups{groups}
+	s.cfg = &config.Config{}
+	s.routingSettings = NewSettingService(&panelRateLimitSettingRepo{}, nil)
+	repo, _ := newCreateLimitStubs()
+	s.apiKeyRepo = repo
+	ctx := context.Background()
+	require.NoError(t, s.routingSettings.SetKeyRoutingEnabled(ctx, false))
+	p := &APIKeyRouting{Mode: "manual", GroupIDs: []int64{1, 2}}
+	_, err := s.Create(ctx, 1, CreateAPIKeyRequest{Name: "routed", Routing: p, GroupID: &groups.groups[0].ID})
+	require.ErrorIs(t, err, ErrKeyRoutingPaused)
+	require.Empty(t, repo.created)
+	key, err := s.Create(ctx, 1, CreateAPIKeyRequest{Name: "single", GroupID: &groups.groups[0].ID})
+	require.NoError(t, err)
+	require.Nil(t, key.Routing)
+	updates := &updateFieldsAPIKeyRepoStub{key: key}
+	s.apiKeyRepo = updates
+	_, err = s.Update(ctx, key.ID, 1, UpdateAPIKeyRequest{Routing: p})
+	require.ErrorIs(t, err, ErrKeyRoutingPaused)
+	require.Empty(t, updates.updateFields)
+	key.Routing = p
+	name := "renamed"
+	updated, err := s.Update(ctx, key.ID, 1, UpdateAPIKeyRequest{Name: &name})
+	require.NoError(t, err)
+	require.Equal(t, p, updated.Routing)
+	require.False(t, updates.updateFields[0].GroupID)
 }
 
 func TestKeyRoutingProtocolAndCatalog(t *testing.T) {

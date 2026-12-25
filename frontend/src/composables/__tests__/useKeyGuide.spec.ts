@@ -19,7 +19,7 @@ afterEach(() => {
   localStorage.clear()
 })
 
-it('等待公告关闭再欢迎，用户确认后进入密钥页，不能跳过创建和提交', async () => {
+it.each([true, false])('等待公告关闭再欢迎，确认后引导创建和提交密钥（路由开启：%s）', async (enabled) => {
   vi.useFakeTimers()
   vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue(new DOMRect(10, 10, 100, 40))
   const router = createRouter({ history: createMemoryHistory(), routes: ['/', '/keys'].map(path => ({ path, component: {} })) })
@@ -28,16 +28,18 @@ it('等待公告关闭再欢迎，用户确认后进入密钥页，不能跳过�
   const wrapper = mount({
     setup() {
       useOnboardingTour({ autoStart: true })
-      return { open: ref(false), notice: ref(true) }
+      return { open: ref(false), notice: ref(true), enabled }
     },
     template: `<div>
       <div v-if="notice" role="dialog" />
       <button data-tour="keys-create-btn" @click="open = true">创建</button>
       <form v-if="open">
         <input data-tour="key-form-name" required />
-        <div data-tour="key-form-group" data-valid="false">
+        <div data-tour="key-form-group" data-valid="false" :data-single-group="enabled ? undefined : ''">
+        <template v-if="enabled">
           <button type="button" data-tour="route-smart" /><button type="button" data-tour="route-manual" />
           <div data-tour="route-cross-model" />
+        </template>
         </div>
         <button data-tour="key-form-submit" type="submit" />
       </form>
@@ -69,7 +71,8 @@ it('等待公告关闭再欢迎，用户确认后进入密钥页，不能跳过�
     await next()
     expect(store.isCurrentStep('[data-tour="key-form-name"]')).toBe(true)
     await wrapper.get('input').setValue('日常编程')
-    for (const id of ['route-smart', 'route-manual', 'route-cross-model', 'key-form-group', 'key-form-group']) {
+    const routeSteps = enabled ? ['route-smart', 'route-manual', 'route-cross-model'] : []
+    for (const id of [...routeSteps, 'key-form-group', 'key-form-group']) {
       await next()
       expect(store.isCurrentStep(`[data-tour="${id}"]`)).toBe(true)
     }

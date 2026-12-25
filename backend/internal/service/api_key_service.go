@@ -301,6 +301,7 @@ type RateLimitCacheInvalidator interface {
 
 type APIKeyService struct {
 	router                    *keyRouter
+	routingSettings           *SettingService
 	apiKeyRepo                APIKeyRepository
 	userRepo                  UserRepository
 	groupRepo                 GroupRepository

@@ -22,6 +22,10 @@ type crossAccounts struct{ routeTestAccounts }
 func (r crossAccounts) ListActive(context.Context) ([]service.Account, error) { return r.pool, nil }
 
 func crossGateway(t *testing.T, active bool, policy *service.APIKeyRouting, endpoint gin.HandlerFunc) *gin.Engine {
+	return crossGatewayWithSettings(t, active, policy, endpoint, nil)
+}
+
+func crossGatewayWithSettings(t *testing.T, active bool, policy *service.APIKeyRouting, endpoint gin.HandlerFunc, settings *service.SettingService) *gin.Engine {
 	t.Helper()
 	cfg := &config.Config{RunMode: config.RunModeStandard}
 	user := &service.User{ID: 7, Role: service.RoleUser, Status: service.StatusActive, Balance: 10}
@@ -36,7 +40,7 @@ func crossGateway(t *testing.T, active bool, policy *service.APIKeyRouting, endp
 	repo := &stubApiKeyRepo{getByKey: func(context.Context, string) (*service.APIKey, error) {
 		return &service.APIKey{ID: 8, User: user, UserID: user.ID, Status: service.StatusActive, Group: &groups.groups[0], GroupID: &groups.groups[0].ID, Routing: policy}, nil
 	}}
-	svc := service.NewAPIKeyService(repo, routeTestUser{user: user}, groups, routeTestSubs{}, nil, nil, cfg)
+	svc := service.ProvideAPIKeyService(repo, routeTestUser{user: user}, groups, routeTestSubs{}, nil, nil, cfg, nil, nil, settings)
 	svc.ConfigureRouting(accounts, nil, nil, nil, nil, nil)
 	r := gin.New()
 	r.Use(ClientRequestID(), CrossModelRetry(r))
@@ -59,6 +63,22 @@ func crossSend(r *gin.Engine, path, body string) *httptest.ResponseRecorder {
 	r.ServeHTTP(w, req)
 	return w
 }
+func TestKeyRoutingPausedAtGateway(t *testing.T) {
+	settings := service.NewSettingService(fakeSettingRepo{values: map[string]string{service.SettingKeyAPIKeyRoutingEnabled: "false"}}, nil)
+	calls := 0
+	endpoint := func(c *gin.Context) { calls++; c.Status(200) }
+	r := crossGatewayWithSettings(t, true, &service.APIKeyRouting{Mode: "smart", Preference: "economy", CrossModelFallback: true}, endpoint, settings)
+	for _, path := range []string{"/v1/responses", "/v1/messages", "/v1/chat/completions", "/v1beta/models/gemini-4-neon:generateContent"} {
+		w := crossSend(r, path, `{"model":"gpt-6.3-astra"}`)
+		require.Equal(t, http.StatusServiceUnavailable, w.Code)
+		require.Contains(t, w.Body.String(), service.ErrKeyRoutingPaused.Message)
+	}
+	require.Zero(t, calls)
+	legacy := crossGatewayWithSettings(t, true, nil, endpoint, settings)
+	require.Equal(t, 200, crossSend(legacy, "/v1/responses", `{"model":"gpt-6.3-astra"}`).Code)
+	require.Equal(t, 1, calls)
+}
+
 func TestCrossModelRetryGateway(t *testing.T) {
 	for _, tc := range []struct {
 		name              string

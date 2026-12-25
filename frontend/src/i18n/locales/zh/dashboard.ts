@@ -67,6 +67,7 @@ export default {
   // API Keys
   keys: {
     route: {
+      paused: '智能分组和手动路由暂不可用，已有配置保留。普通单组密钥仍可创建和使用。',
       title: '密钥路由',
       platforms: '平台（可多选）',
       platformHint: '不选则不限平台，再次点击可取消。切换平台不会移除手动添加的分组。',

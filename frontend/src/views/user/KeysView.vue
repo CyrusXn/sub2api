@@ -3,6 +3,7 @@
     <TablePageLayout>
       <template #filters>
         <div class="flex flex-col gap-3">
+          <p v-if="routingEnabled === false" role="status" class="text-sm text-amber-700 dark:text-amber-300">{{ t('keys.route.paused') }}</p>
           <div v-if="guideKey" class="flex items-center gap-3 rounded-xl bg-primary-50 p-3 text-sm dark:bg-primary-500/10">
             <span class="min-w-0 flex-1 truncate font-medium">{{ guideKey.name }}</span>
             <button type="button" class="btn btn-secondary btn-sm" data-tour="copy-key" @click="copyToClipboard(guideKey.key, guideKey.id)">
@@ -493,11 +494,32 @@
         </div>
 
         <KeyRoutingEditor
+          v-if="routingEnabled"
           ref="routingEditor"
           :initial="showEditModal ? selectedKey : null"
           :groups="groups"
           :rates="userGroupRates"
         />
+        <section v-else data-tour="key-form-group" :data-single-group="routingEnabled === false ? '' : undefined"
+          :aria-busy="routingEnabled === null" :data-valid="showEditModal || !!singleGroupId" class="space-y-2">
+          <p v-if="routingEnabled === null" class="text-sm text-gray-500">{{ t('common.loading') }}</p>
+          <template v-else>
+            <p class="text-sm text-amber-700 dark:text-amber-300">{{ t('keys.route.paused') }}</p>
+            <KeyRouteBadge v-if="showEditModal && selectedKey?.routing" :routing="selectedKey.routing" />
+            <template v-else-if="!showEditModal">
+              <label class="input-label" for="single-key-group">{{ t('keys.groupLabel') }}</label>
+              <Select id="single-key-group" v-model="singleGroupId" :searchable="true" :options="groupOptions"
+                :placeholder="t('keys.selectGroup')" :aria-label="t('keys.groupLabel')">
+                <template #option="{ option }">
+                  <GroupOptionItem :name="option.label" :platform="option.platform" :description="option.description"
+                    :subscription-type="option.subscriptionType" :rate-multiplier="option.rate" :user-rate-multiplier="option.userRate"
+                    :peak-rate-enabled="option.peakRateEnabled" :peak-start="option.peakStart" :peak-end="option.peakEnd"
+                    :peak-rate-multiplier="option.peakRateMultiplier" />
+                </template>
+              </Select>
+            </template>
+          </template>
+        </section>
 
         <!-- Custom Key Section (only for create) -->
         <div v-if="!showEditModal" class="space-y-3">
@@ -536,6 +558,7 @@
           <label class="input-label">{{ t('keys.statusLabel') }}</label>
           <Select
             v-model="formData.status"
+            :searchable="true"
             :options="statusOptions"
             :placeholder="t('keys.selectStatus')"
           />
@@ -908,7 +931,7 @@
           <button
             form="key-form"
             type="submit"
-            :disabled="submitting"
+            :disabled="submitting || routingEnabled === null"
             class="btn btn-primary"
             data-tour="key-form-submit"
           >
@@ -1317,6 +1340,21 @@ watch(() => onboardingStore.getDriverInstance(), driver => {
 })
 const showCreateModal = ref(false)
 const showEditModal = ref(false)
+const singleGroupId = ref<number | null>(null)
+const routingEnabled = ref<boolean | null>(null)
+// 打开表单时复核，避免长期打开的页面在暂停后继续提供路由配置。
+watch(() => showCreateModal.value || showEditModal.value, async (open, _, onCleanup) => {
+  if (!open && routingEnabled.value !== null) return
+  routingEnabled.value = null
+  let stale = false
+  onCleanup(() => { stale = true })
+  try {
+    const status = await keysAPI.routingStatus()
+    if (!stale) routingEnabled.value = status.enabled === true
+  } catch {
+    if (!stale) routingEnabled.value = false
+  }
+}, { immediate: true })
 const showDeleteDialog = ref(false)
 const showResetQuotaDialog = ref(false)
 const showResetRateLimitDialog = ref(false)
@@ -1724,8 +1762,10 @@ const confirmDelete = (key: ApiKey) => {
 }
 
 const handleSubmit = async () => {
-  const routing = routingEditor.value?.routing
-  if (!routing || routingEditor.value?.validationError) {
+  if (routingEnabled.value === null) return
+  const routing = routingEnabled.value ? routingEditor.value?.routing : undefined
+  const groupRequired = !routingEnabled.value && !showEditModal.value && !singleGroupId.value
+  if (groupRequired || (routingEnabled.value && (!routing || routingEditor.value?.validationError))) {
     appStore.showError(routingEditor.value?.validationError || t('keys.groupRequired'))
     return
   }
@@ -1783,7 +1823,7 @@ const handleSubmit = async () => {
     if (showEditModal.value && selectedKey.value) {
       const updates: UpdateApiKeyRequest = {
         name: formData.value.name,
-        ...(routingEditor.value?.changed ? { routing } : {}),
+        ...(routing && routingEditor.value?.changed ? { routing } : {}),
         ip_whitelist: ipWhitelist,
         ip_blacklist: ipBlacklist,
         quota: quota,
@@ -1801,7 +1841,7 @@ const handleSubmit = async () => {
       const customKey = formData.value.use_custom_key ? formData.value.custom_key : undefined
       const created = await keysAPI.create(
         formData.value.name,
-        routing.mode === 'manual' ? routing.group_ids[0] : undefined,
+        routing ? (routing.mode === 'manual' ? routing.group_ids[0] : undefined) : singleGroupId.value,
         customKey,
         ipWhitelist,
         ipBlacklist,
@@ -1857,6 +1897,7 @@ const handleDelete = async () => {
 }
 
 const closeModals = () => {
+  singleGroupId.value = null
   showCreateModal.value = false
   showEditModal.value = false
   selectedKey.value = null

@@ -68,6 +68,30 @@ func (h *SettingHandler) DeleteAdminAPIKey(c *gin.Context) {
 	response.Success(c, gin.H{"message": "Admin API key deleted"})
 }
 
+func (h *SettingHandler) GetKeyRoutingSettings(c *gin.Context) {
+	enabled, err := h.settingService.GetKeyRoutingEnabled(c.Request.Context())
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	response.Success(c, gin.H{"enabled": enabled})
+}
+
+func (h *SettingHandler) UpdateKeyRoutingSettings(c *gin.Context) {
+	var req struct {
+		Enabled *bool `json:"enabled" binding:"required"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil || req.Enabled == nil {
+		response.BadRequest(c, "请明确指定是否启用密钥路由")
+		return
+	}
+	if err := h.settingService.SetKeyRoutingEnabled(c.Request.Context(), *req.Enabled); err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	response.Success(c, gin.H{"enabled": *req.Enabled})
+}
+
 // GetOverloadCooldownSettings 获取529过载冷却配置
 // GET /api/v1/admin/settings/overload-cooldown
 func (h *SettingHandler) GetOverloadCooldownSettings(c *gin.Context) {

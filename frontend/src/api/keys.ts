@@ -159,6 +159,11 @@ export async function toggleStatus(id: number, status: 'active' | 'inactive'): P
   return update(id, { status })
 }
 
+export async function routingStatus() {
+  const { data } = await apiClient.get<{ enabled: boolean }>('/keys/routing-status')
+  return data
+}
+
 export async function previewRouting(routing: KeyRouting, signal?: AbortSignal) {
   const { data } = await apiClient.post<{
     group_ids: number[]
@@ -172,6 +177,7 @@ export async function previewRouting(routing: KeyRouting, signal?: AbortSignal) 
 }
 
 export const keysAPI = {
+  routingStatus,
   previewRouting,
   list,
   getById,

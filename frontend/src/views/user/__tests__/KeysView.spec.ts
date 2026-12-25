@@ -64,6 +64,7 @@ vi.mock('@/api', () => ({
     list: listKeys,
     create: vi.fn(),
     previewRouting: vi.fn(),
+    routingStatus: vi.fn(),
     update: updateKey,
     delete: vi.fn(),
     toggleStatus: vi.fn(),
@@ -288,6 +289,7 @@ describe('user KeysView column settings', () => {
     listKeys.mockReset()
     updateKey.mockReset()
     vi.mocked(keysAPI.create).mockReset()
+    vi.mocked(keysAPI.routingStatus).mockReset().mockResolvedValue({ enabled: true })
     vi.mocked(keysAPI.previewRouting).mockReset().mockResolvedValue({ group_ids: [1, 2], models: ['a', 'b'] })
     getPublicSettings.mockReset()
     getDashboardApiKeysUsage.mockReset()
@@ -808,6 +810,34 @@ describe('user KeysView column settings', () => {
       expect(updateKey).toHaveBeenCalledOnce()
       expect(updateKey.mock.calls[0][1].routing).toEqual({ mode: 'manual', group_ids: [1], cross_model_fallback: false })
       expect(wrapper.vm.$router.currentRoute.value.path).toBe('/keys')
+    })
+
+    it('暂停路由时只能明确选择单组创建，不提交路由配置', async () => {
+      vi.mocked(keysAPI.routingStatus).mockResolvedValue({ enabled: false })
+      const wrapper = await openCreate(false)
+      expect(wrapper.find('[data-tour="route-smart"]').exists()).toBe(false)
+      await wrapper.get('[data-tour="key-form-name"]').setValue('Single')
+      await wrapper.get('#key-form').trigger('submit')
+      expect(keysAPI.create).not.toHaveBeenCalled()
+      wrapper.findComponent('#single-key-group').vm.$emit('update:modelValue', 2)
+      await flushPromises()
+      vi.mocked(keysAPI.create).mockResolvedValue(createApiKey())
+      await wrapper.get('#key-form').trigger('submit')
+      expect(vi.mocked(keysAPI.create).mock.calls[0][1]).toBe(2)
+      expect(vi.mocked(keysAPI.create).mock.calls[0][8]).toBeUndefined()
+      expect(keysAPI.previewRouting).not.toHaveBeenCalled()
+    })
+
+    it('暂停时编辑已有路由密钥不会降级为首选组', async () => {
+      vi.mocked(keysAPI.routingStatus).mockResolvedValue({ enabled: false })
+      listKeys.mockResolvedValue({ items: [{ ...createApiKey(), group_id: 2, routing: { mode: 'manual', group_ids: [2, 1] } }], total: 1 })
+      const wrapper = await mountView()
+      await getButtonByText(wrapper, 'common.edit').trigger('click')
+      expect(wrapper.text()).toContain('keys.route.paused')
+      expect(wrapper.find('#single-key-group').exists()).toBe(false)
+      await wrapper.get('#key-form').trigger('submit')
+      expect(updateKey.mock.calls[0][1]).not.toHaveProperty('routing')
+      expect(updateKey.mock.calls[0][1]).not.toHaveProperty('group_id')
     })
 
     it('旧密钥仅改名时保留原本的单组授权方式', async () => {

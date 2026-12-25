@@ -163,6 +163,33 @@
 
         <!-- Tab: Gateway -->
         <div v-show="activeTab === 'gateway'" class="space-y-6">
+          <section class="card space-y-4 p-6" aria-labelledby="key-routing-title">
+            <div class="flex items-center justify-between gap-4">
+              <div>
+                <h2 id="key-routing-title" class="text-lg font-semibold text-gray-900 dark:text-white">
+                  {{ t("admin.settings.keyRouting.title") }}
+                </h2>
+                <p class="mt-1 text-sm text-gray-500 dark:text-gray-400">
+                  {{ t("admin.settings.keyRouting.hint") }}
+                </p>
+              </div>
+              <Toggle v-if="keyRoutingSaved !== null" id="key-routing-enabled" v-model="keyRoutingEnabled"
+                aria-labelledby="key-routing-title" :disabled="keyRoutingBusy" />
+            </div>
+            <div v-if="keyRoutingSaved !== null" class="flex flex-wrap items-center justify-between gap-3">
+              <span role="status" class="text-sm" :class="keyRoutingSaved ? 'text-indigo-600 dark:text-indigo-300' : 'text-amber-700 dark:text-amber-300'">
+                {{ t(keyRoutingSaved ? 'admin.settings.keyRouting.on' : 'admin.settings.keyRouting.off') }}
+              </span>
+              <button id="save-key-routing" type="button" class="btn btn-primary"
+                :disabled="keyRoutingBusy || keyRoutingEnabled === keyRoutingSaved" @click="saveKeyRouting">
+                {{ t(keyRoutingBusy ? 'common.saving' : 'admin.settings.keyRouting.save') }}
+              </button>
+            </div>
+            <p v-else-if="keyRoutingBusy" class="text-sm">{{ t('common.loading') }}</p>
+            <button v-else type="button" class="btn btn-secondary" @click="loadKeyRouting">
+              {{ t('admin.settings.keyRouting.retry') }}
+            </button>
+          </section>
           <!-- Overload Cooldown (529) Settings -->
           <div class="card">
             <div
@@ -9203,6 +9230,43 @@ const opencodeGoUsageForm = reactive({
   interval_minutes: 15,
   debounce_minutes: 1,
 });
+
+const keyRoutingSaved = ref<boolean | null>(null);
+const keyRoutingEnabled = ref(false);
+const keyRoutingBusy = ref(false);
+watch(activeTab, tab => {
+  if (tab === "gateway" && !keyRoutingBusy.value) void loadKeyRouting();
+});
+
+async function loadKeyRouting() {
+  keyRoutingBusy.value = true;
+  keyRoutingSaved.value = null;
+  try {
+    const { enabled } = await adminAPI.settings.getKeyRoutingSettings();
+    if (typeof enabled === "boolean") keyRoutingSaved.value = keyRoutingEnabled.value = enabled;
+  } catch {
+    // 状态未知时不显示可操作开关，避免误覆盖。
+    keyRoutingSaved.value = null;
+  } finally {
+    keyRoutingBusy.value = false;
+  }
+}
+
+async function saveKeyRouting() {
+  if (keyRoutingBusy.value || keyRoutingSaved.value === null) return;
+  keyRoutingBusy.value = true;
+  try {
+    const { enabled } = await adminAPI.settings.updateKeyRoutingSettings({ enabled: keyRoutingEnabled.value });
+    if (enabled !== keyRoutingEnabled.value) throw new Error();
+    keyRoutingSaved.value = enabled;
+    appStore.showSuccess(t(enabled ? "admin.settings.keyRouting.on" : "admin.settings.keyRouting.off"));
+  } catch {
+    appStore.showError(t("admin.settings.keyRouting.failed"));
+    await loadKeyRouting();
+  } finally {
+    keyRoutingBusy.value = false;
+  }
+}
 
 // Overload Cooldown (529) 状态
 const overloadCooldownLoading = ref(true);
