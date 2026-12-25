@@ -93,7 +93,7 @@
                   :key="item.id"
                   data-testid="announcement-timeline-item"
                   class="group relative border-b border-gray-200 pb-6 pl-7 pt-1 last:border-b-0 sm:pb-8 sm:pl-10 dark:border-dark-700"
-                  @click="openDetail(item)"
+                  @click="openDetail(item, $event)"
                 >
                   <span class="absolute left-0 top-2 z-10 h-3 w-3 rounded-full border-2 border-white bg-emerald-500 ring-1 ring-emerald-200 dark:border-dark-800 dark:ring-emerald-900" />
                   <span
@@ -282,8 +282,7 @@
 import { ref, computed, onMounted, onBeforeUnmount, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { storeToRefs } from 'pinia'
-import { marked } from 'marked'
-import DOMPurify from 'dompurify'
+import { renderAnnouncementMarkdown as renderMarkdown } from '@/utils/announcementMarkdown'
 import { useAppStore } from '@/stores/app'
 import { useAuthStore } from '@/stores/auth'
 import { useAnnouncementStore } from '@/stores/announcements'
@@ -297,12 +296,6 @@ const { t } = useI18n()
 const appStore = useAppStore()
 const authStore = useAuthStore()
 const announcementStore = useAnnouncementStore()
-
-// Configure marked
-marked.setOptions({
-  breaks: true,
-  gfm: true,
-})
 
 // Use store state (storeToRefs for reactivity)
 const { announcements, loading } = storeToRefs(announcementStore)
@@ -329,12 +322,6 @@ const detailModalOpen = ref(false)
 const selectedAnnouncement = ref<UserAnnouncement | null>(null)
 
 // Methods
-function renderMarkdown(content: string): string {
-  if (!content) return ''
-  const html = marked.parse(content) as string
-  return DOMPurify.sanitize(html)
-}
-
 function openModal() {
   if (!authStore.isAdmin) activeTab.value = 'announcements'
   isModalOpen.value = true
@@ -344,7 +331,9 @@ function closeModal() {
   isModalOpen.value = false
 }
 
-function openDetail(announcement: UserAnnouncement) {
+function openDetail(announcement: UserAnnouncement, event: MouseEvent) {
+  // 打开新窗口时保留当前列表位置，不同时触发卡片详情。
+  if (event.target instanceof Element && event.target.closest('a[target="_blank"]')) return
   selectedAnnouncement.value = announcement
   detailModalOpen.value = true
   if (!announcement.read_at) {

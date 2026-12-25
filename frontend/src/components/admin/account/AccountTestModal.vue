@@ -41,7 +41,7 @@
         </span>
       </div>
 
-      <div class="tabs grid grid-cols-2" role="tablist" :aria-label="t('admin.accounts.testTabsLabel')">
+      <div class="tabs grid grid-cols-2 sm:grid-cols-4" role="tablist" :aria-label="t('admin.accounts.testTabsLabel')">
         <button v-for="tab in testTabs" :key="tab.value" type="button" role="tab"
           :data-test="`${tab.value}-tab`" :aria-selected="activeTab === tab.value"
           :disabled="running" class="tab" :class="activeTab === tab.value ? 'tab-active' : ''"
@@ -57,6 +57,7 @@
         </label>
         <Select
           v-model="grokTestMode"
+          :searchable="true"
           :options="grokTestModeOptions"
           :disabled="running"
         />
@@ -71,6 +72,7 @@
         </label>
         <Select
           v-model="selectedModelId"
+          :searchable="true"
           :options="modelOptionsForMode"
           :disabled="loadingModels || running"
           value-key="id"
@@ -85,6 +87,7 @@
         </label>
         <Select
           v-model="testMode"
+          :searchable="true"
           :options="openAITestModeOptions"
           :disabled="running"
         />
@@ -182,15 +185,16 @@
       <div v-if="isChat" class="space-y-3">
         <div ref="conversationRef" role="log" aria-live="polite"
           class="h-[min(42vh,360px)] min-h-[180px] space-y-3 overflow-y-auto rounded-xl border border-gray-200 bg-gray-50 p-3 dark:border-dark-600 dark:bg-dark-900/50 sm:p-4">
-          <div v-if="messages.length === 0 && !pendingPrompt" class="flex h-full flex-col items-center justify-center gap-3 text-center text-sm text-gray-400">
+          <div v-if="!displayMessages.length && !pendingPrompt" class="flex h-full flex-col items-center justify-center gap-3 text-center text-sm text-gray-400">
             <Icon name="chat" size="lg" class="text-primary-500" />
-            <p>{{ t('admin.accounts.testConversationEmpty') }}</p>
+            <p>{{ qualityTheme ? t(`modelQuality.${qualityTheme}Hint`) : t('admin.accounts.testConversationEmpty') }}</p>
             <p class="text-xs">{{ t('admin.accounts.testConversationEphemeral') }}</p>
           </div>
-          <div v-for="(message, index) in messages" :key="`${message.role}-${index}`"
+          <div v-for="(message, index) in displayMessages" :key="`${message.role}-${index}`"
             class="max-w-[92%] whitespace-pre-wrap rounded-2xl px-3 py-2 text-sm leading-6 sm:max-w-[80%]"
             :class="message.role === 'user' ? 'ml-auto bg-primary-500 text-white' : 'mr-auto border border-gray-200 bg-white text-gray-800 dark:border-dark-600 dark:bg-dark-700 dark:text-gray-100'">
-            {{ message.content }}
+            <ChatReply v-if="message.role === 'assistant'" :content="message.content" />
+            <template v-else>{{ message.content }}</template>
           </div>
           <div v-if="pendingPrompt" class="ml-auto max-w-[92%] whitespace-pre-wrap rounded-2xl bg-primary-500 px-3 py-2 text-sm leading-6 text-white sm:max-w-[80%]">{{ pendingPrompt }}</div>
           <div v-if="streamingContent" class="mr-auto max-w-[92%] whitespace-pre-wrap rounded-2xl border border-gray-200 bg-white px-3 py-2 text-sm leading-6 text-gray-800 dark:border-dark-600 dark:bg-dark-700 dark:text-gray-100 sm:max-w-[80%]">
@@ -199,7 +203,11 @@
           <p v-else-if="running" role="status" class="text-xs text-gray-400">{{ t('admin.accounts.connectingToApi') }}</p>
           <p v-if="pendingPrompt && !running && status === 'idle'" class="text-xs text-gray-400">{{ t('admin.accounts.testStopped') }}</p>
         </div>
-        <TextArea v-model="testPrompt" :label="t('admin.accounts.testConversationInput')"
+        <p v-if="qualityTheme" class="text-xs text-gray-500 dark:text-gray-400">
+          <strong v-if="qualityTheme === 'candy'" class="mr-2 text-indigo-600 dark:text-indigo-300">{{ t('modelQuality.reference') }}</strong>
+          {{ t('admin.accounts.qualityTestHint') }}
+        </p>
+        <TextArea v-else v-model="testPrompt" :label="t('admin.accounts.testConversationInput')"
           :placeholder="t('admin.accounts.testConversationPlaceholder')"
           :disabled="running || loadingModels || !selectedModelId" rows="2"
           @keydown="handleConversationKeydown" />
@@ -367,7 +375,7 @@
         >{{ t('admin.accounts.stopTest') }}</button>
         <button v-if="isChat" type="button" data-test="send-test" class="btn btn-primary"
           :disabled="!canStartTest" @click="startTest">
-          <Icon name="chat" size="sm" />{{ t('admin.accounts.sendTestMessage') }}
+          <Icon :name="qualityTheme ? 'play' : 'chat'" size="sm" />{{ qualityTheme ? t('admin.accounts.startTest') : t('admin.accounts.sendTestMessage') }}
         </button>
         <button
           v-else
@@ -414,6 +422,7 @@ import { useI18n } from 'vue-i18n'
 import BaseDialog from '@/components/common/BaseDialog.vue'
 import Select from '@/components/common/Select.vue'
 import TextArea from '@/components/common/TextArea.vue'
+import ChatReply from '@/components/common/ChatReply.vue'
 import { Icon } from '@/components/icons'
 import { useClipboard } from '@/composables/useClipboard'
 import { buildApiUrl } from '@/api/client'
@@ -455,11 +464,21 @@ interface ChatMessage { role: 'user' | 'assistant'; content: string }
 const messages = ref<ChatMessage[]>([])
 const pendingPrompt = ref('')
 const running = ref(false)
-const activeTab = ref<'probe' | 'chat'>('probe')
-const isChat = computed(() => activeTab.value === 'chat')
+type TestTab = 'probe' | 'chat' | 'candy' | 'pelican'
+const activeTab = ref<TestTab>('probe')
+const isChat = computed(() => activeTab.value !== 'probe')
+const qualityTheme = computed(() => activeTab.value === 'candy' || activeTab.value === 'pelican' ? activeTab.value : null)
+const qualityReplies = ref({ candy: '', pelican: '' })
+const displayMessages = computed<ChatMessage[]>(() => {
+  if (!qualityTheme.value) return messages.value
+  const content = qualityReplies.value[qualityTheme.value]
+  return content ? [{ role: 'assistant', content }] : []
+})
 const testTabs = computed(() => [
   { value: 'probe' as const, label: t('admin.accounts.testProbeTab') },
-  { value: 'chat' as const, label: t('admin.accounts.testChatTab') }
+  { value: 'chat' as const, label: t('admin.accounts.testChatTab') },
+  { value: 'candy' as const, label: t('admin.accounts.candyTest') },
+  { value: 'pelican' as const, label: t('admin.accounts.pelicanTest') }
 ])
 const conversationRef = ref<HTMLElement | null>(null)
 const availableModels = ref<ClaudeModel[]>([])
@@ -736,7 +755,7 @@ const testModeSummary = computed(() => {
 
 const canStartTest = computed(() => {
   if (running.value || loadingModels.value) return false
-  if (isChat.value) return Boolean(testPrompt.value.trim()) && modelOptionsForMode.value.some(model => model.id === selectedModelId.value)
+  if (isChat.value) return Boolean(qualityTheme.value || testPrompt.value.trim()) && modelOptionsForMode.value.some(model => model.id === selectedModelId.value)
   if (isGrokAccount.value) {
     if (
       grokTestMode.value === 'search' ||
@@ -786,6 +805,7 @@ watch(grokTestMode, () => {
 
 watch(selectedModelId, () => {
   messages.value = []
+  qualityReplies.value = { candy: '', pelican: '' }
   resetState()
   applyDefaultPromptForMode()
 })
@@ -847,17 +867,19 @@ const clearSession = () => {
   ++modelLoadId
   loadingModels.value = false
   messages.value = []
+  qualityReplies.value = { candy: '', pelican: '' }
   testPrompt.value = ''
   clearMediaUploads()
   resetState()
 }
 
-const switchTab = (tab: 'probe' | 'chat') => {
+const switchTab = (tab: TestTab) => {
   if (running.value || activeTab.value === tab) return
+  const wasText = isChat.value
   activeTab.value = tab
   resetState()
   clearMediaUploads()
-  testPrompt.value = isChat.value ? 'hi' : ''
+  if (!wasText || !isChat.value) testPrompt.value = isChat.value ? 'hi' : ''
   pickDefaultModelForMode()
   applyDefaultPromptForMode()
 }
@@ -886,9 +908,13 @@ const handleConversationKeydown = (event: KeyboardEvent) => {
 const startTest = async () => {
   if (!props.show || !props.account || !canStartTest.value) return
 
+  const theme = qualityTheme.value
   const prompt = isChat.value || supportsPromptInput.value ? testPrompt.value.trim() : ''
   resetState()
-  if (isChat.value) {
+  if (theme) {
+    qualityReplies.value[theme] = ''
+    pendingPrompt.value = t(`admin.accounts.${theme}Test`)
+  } else if (isChat.value) {
     pendingPrompt.value = prompt
     testPrompt.value = ''
   }
@@ -907,7 +933,7 @@ const startTest = async () => {
   abortController = controller
   let reader: ReadableStreamDefaultReader<Uint8Array> | undefined
   let timedOut = false
-  const timeout = setTimeout(() => { timedOut = true; controller.abort() }, 120000)
+  const timeout = setTimeout(() => { timedOut = true; controller.abort() }, theme ? 300000 : 120000)
   const isCurrent = () => abortController === controller && !controller.signal.aborted
 
   try {
@@ -922,7 +948,7 @@ const startTest = async () => {
       model_id: showModelSelect.value ? selectedModelId.value : '',
       prompt
     }
-    if (isChat.value) requestBody.messages = [...messages.value, { role: 'user', content: prompt }]
+    if (isChat.value && !theme) requestBody.messages = [...messages.value, { role: 'user', content: prompt }]
     if (isOpenAIAccount.value) {
       requestBody.mode = isChat.value ? 'default' : testMode.value
     }
@@ -957,7 +983,7 @@ const startTest = async () => {
         'Content-Type': 'application/json',
         [ADMIN_UI_REQUEST_HEADER]: '1'
       },
-      body: JSON.stringify(requestBody),
+      body: JSON.stringify(theme ? { model_id: requestBody.model_id, quality_theme: theme } : requestBody),
       signal: controller.signal
     })
 
@@ -1000,9 +1026,14 @@ const startTest = async () => {
     if (isChat.value && status.value === 'success') {
       if (!streamingContent.value.trim()) throw new Error(t('admin.accounts.testStreamIncomplete'))
       // 只有完整成功的问答进入下轮上下文，失败或停止的片段仅供当前查看。
-      messages.value.push({ role: 'user', content: prompt }, { role: 'assistant', content: streamingContent.value })
+      if (theme) qualityReplies.value[theme] = streamingContent.value
+      else messages.value.push({ role: 'user', content: prompt }, { role: 'assistant', content: streamingContent.value })
       pendingPrompt.value = ''
       streamingContent.value = ''
+      if (theme) {
+        await nextTick()
+        if (conversationRef.value) conversationRef.value.scrollTop = 0
+      }
     }
   } catch {
     if (abortController !== controller) return

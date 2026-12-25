@@ -273,7 +273,7 @@ describe('HomeView compact mode', () => {
   })
 
   it('loads the full public announcement list on demand and returns to it from a detail', async () => {
-    const item = { id: 6, title: 'Earlier public news', content: '**Earlier detail**', published_at: '2026-12-08T01:00:00Z' }
+    const item = { id: 6, title: 'Earlier public news', content: '**Earlier detail** [魔眼](/demos/magic-eye.html) $x^2$', published_at: '2026-12-08T01:00:00Z' }
     vi.mocked(listPublic).mockResolvedValueOnce([]).mockResolvedValueOnce([item])
     const wrapper = mountHome()
     await flushPromises()
@@ -283,6 +283,8 @@ describe('HomeView compact mode', () => {
     expect(listPublic).toHaveBeenLastCalledWith(expect.objectContaining({ all: true }))
     await wrapper.get('[role="dialog"] li button').trigger('click')
     expect(wrapper.get('[role="dialog"] .markdown-body strong').text()).toBe('Earlier detail')
+    expect(wrapper.find('[role="dialog"] .markdown-body .katex').exists()).toBe(true)
+    expect(wrapper.get('[role="dialog"] .markdown-body a').attributes()).toMatchObject({ target: '_blank', rel: 'noopener noreferrer' })
     await wrapper.get('[data-testid="home-back-to-announcements"]').trigger('click')
     expect(wrapper.get('[role="dialog"] li button').text()).toContain('Earlier public news')
     wrapper.unmount()

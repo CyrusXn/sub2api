@@ -1,5 +1,8 @@
 export default {
   workspace: {
+    expandPreview: 'Expand preview',
+    viewSource: 'View source',
+    previewTitle: 'Preview',
     eyebrow: 'CREATE · IMAGINE · MOTION',
     title: 'AI Creation Workspace',
     description: 'Chat, images and video in one workspace',

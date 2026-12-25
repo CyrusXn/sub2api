@@ -59,7 +59,7 @@
                   {{ t(message.role === 'user' ? 'workspace.you' : 'workspace.assistant') }}
                   <span v-if="message.role === 'assistant' && message.firstTextMs != null" class="first-text-time">{{ message.firstTextMs < 1000 ? t('keys.testModal.firstTextMs', { milliseconds: Math.round(message.firstTextMs) }) : t('keys.testModal.firstText', { seconds: (message.firstTextMs / 1000).toFixed(2) }) }}</span>
                 </small>
-                <div v-if="message.role === 'assistant'" class="markdown-body" v-html="renderMarkdown(message.content)"></div>
+                <ChatReply v-if="message.role === 'assistant'" :content="message.content" :images="message.images" :streaming="busy && index === state.messages.length - 1" />
                 <div v-else>{{ message.content }}</div>
               </article>
               <div v-if="busy" class="inline-progress"><span class="loader" /> {{ t('workspace.working') }}</div>
@@ -103,10 +103,9 @@ import WorkspaceImageStudio from '@/components/workspace/WorkspaceImageStudio.vu
 import { generateWorkspaceVideo, getWorkspaceSelection, loadWorkspaceKeys, loadWorkspaceModels, modelMatchesTab, streamWorkspaceChat, validateWorkspaceReferenceVideoURL, workspaceModelsForKey, workspaceSelectableModels, type WorkspaceKey, type WorkspaceSelection, type WorkspaceTab } from '@/api/workspace'
 import { KeyTestError, type TestMessage } from '@/api/keyTest'
 import { getWorkspaceTab } from '@/utils/workspaceNavigation'
-import { renderMarkdown } from '@/utils/markdown'
-import '@/styles/announcement-markdown.css'
+import ChatReply from '@/components/common/ChatReply.vue'
 
-interface WorkspaceMessage extends TestMessage { firstTextMs?: number }
+interface WorkspaceMessage extends TestMessage { firstTextMs?: number; images?: string[] }
 interface TabState { prompt: string; output: string; resultPrompt: string; messages: WorkspaceMessage[] }
 interface HistoryItem { id: number; prompt: string; model: string; keyId: number; output: string; messages: WorkspaceMessage[]; createdAt: string }
 const { t } = useI18n()
@@ -261,13 +260,16 @@ async function submit(): Promise<void> {
   error.value = ''
   try {
     if (currentTab === 'chat') {
-      const messages: TestMessage[] = [...target.messages.map(({ role, content }) => ({ role, content })), { role: 'user', content: prompt }]
+      // 原生图片仅供本地查看，不把二进制数据或空回复重新发给上游。
+      const messages: TestMessage[] = [...target.messages.filter(item => !item.images?.length || item.content.trim()).map(({ role, content }) => ({ role, content })), { role: 'user', content: prompt }]
       target.prompt = ''
       target.messages = [...target.messages, { role: 'user', content: prompt }, { role: 'assistant', content: '' }]
       pendingMessages = target.messages
       const assistant = target.messages[target.messages.length - 1]
       await streamWorkspaceChat({ selection: current, messages, signal: abort.signal, onFirstPacket: milliseconds => {
         assistant.firstTextMs = milliseconds
+      }, onImage: url => {
+        if (!abort.signal.aborted) (assistant.images ??= []).push(url)
       }, onText: text => {
         if (abort.signal.aborted || !text) return
         assistant.content += text

@@ -190,6 +190,22 @@ describe('密钥测试对话', () => {
     expect(reply.find('script').exists()).toBe(false)
   })
 
+  it('密钥测试在收到完整回复后展示隔离作品和原生图片，不额外请求模型', async () => {
+    const view = await openModal({ mode: 'smart', preference: 'balanced' })
+    await send()
+    const content = '```html\n<h1>海报</h1>\n```\n\n<svg><circle/></svg>'
+    emitData({ choices: [{ delta: { content } }] })
+    await flushPromises()
+    expect(view.find('iframe').exists()).toBe(false)
+    const image = 'data:image/png;base64,QUJD'
+    emitData({ choices: [{ delta: { images: [{ image_url: { url: image } }] }, finish_reason: 'stop' }] })
+    stream.close()
+    await flushPromises()
+    expect(view.findAll('[role="log"] iframe[sandbox]')).toHaveLength(2)
+    expect(view.get('[role="log"] img').attributes('src')).toBe(image)
+    expect(requests).toHaveLength(2)
+  })
+
   it('停止保留已输出文字，后续请求不携带半截对话', async () => {
     const view = await openModal()
     await send()

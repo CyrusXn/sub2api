@@ -132,6 +132,52 @@ describe('创作工作台', () => {
     expect(view.find('.message.user .first-text-time').exists()).toBe(false)
   })
 
+  it('在正文中按顺序预览图像、SVG 和 HTML，放大时仍隔离脚本与外部资源', async () => {
+    const { view } = await mountView()
+    const content = '前言\n\n![样图](https://example.org/a.png)\n\n```svg\n<svg onload="bad()"><circle/></svg>\n```\n\n```html\n<html><body><h1>页面</h1><script>bad()</script><iframe src="https://external.example"></iframe></body></html>\n```\n尾声'
+    await view.get('textarea').setValue('画一个鹈鹕骑自行车的svg')
+    vi.mocked(fetch).mockResolvedValueOnce(new Response(`data: ${JSON.stringify({ choices: [{ delta: { content }, finish_reason: 'stop' }] })}\n\ndata: [DONE]\n\n`, { headers: { 'Content-Type': 'text/event-stream' } }))
+    await view.get('[data-test="submit"]').trigger('click')
+    await flushPromises()
+    const reply = view.get('.message.assistant')
+    const call = vi.mocked(fetch).mock.calls.find(([url]) => String(url).includes('/chat/completions'))!
+    expect(JSON.parse(String(call[1]?.body))).not.toHaveProperty('max_tokens')
+    expect(reply.text()).toContain('前言')
+    expect(reply.text()).toContain('尾声')
+    expect(reply.findAll('details')).toHaveLength(2)
+    expect(reply.find('svg[onload],script,style').exists()).toBe(false)
+    const frames = reply.findAll('iframe')
+    expect(frames).toHaveLength(2)
+    for (const frame of frames) {
+      expect(frame.attributes('sandbox')).toBe('')
+      expect(frame.attributes('srcdoc')).not.toMatch(/bad\(|external.example/)
+    }
+    await reply.get('img').trigger('click')
+    await flushPromises()
+    expect(document.querySelector('[role="dialog"] img')?.getAttribute('src')).toBe('https://example.org/a.png')
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+    await flushPromises()
+    await reply.get('button[data-preview="html"]').trigger('click')
+    await flushPromises()
+    expect(document.querySelector('[role="dialog"] iframe[sandbox]')?.getAttribute('srcdoc')).toContain('页面')
+  })
+
+  it('原生图片响应可单独展示，下一轮不回传图片或空助手消息', async () => {
+    const { view } = await mountView()
+    const image = 'data:image/png;base64,QUJD'
+    const delta = { images: [{ image_url: { url: image } }, { image_url: { url: 'javascript:bad' } }] }
+    vi.mocked(fetch).mockResolvedValueOnce(new Response(`data: ${JSON.stringify({ choices: [{ delta, finish_reason: 'stop' }] })}\n\ndata: [DONE]\n\n`, { headers: { 'Content-Type': 'text/event-stream' } }))
+    await view.get('[data-test="submit"]').trigger('click')
+    await flushPromises()
+    expect(view.findAll('.message.assistant img')).toHaveLength(1)
+    expect(view.get('.message.assistant img').attributes('src')).toBe(image)
+    await view.get('textarea').setValue('下一轮')
+    await view.get('[data-test="submit"]').trigger('click')
+    await flushPromises()
+    const request = vi.mocked(fetch).mock.calls.filter(([url]) => String(url).includes('/chat/completions')).at(-1)!
+    expect(JSON.parse(String(request[1]?.body)).messages).toEqual([{ role: 'user', content: 'hi' }, { role: 'user', content: '下一轮' }])
+  })
+
   it('创作台助手文本会话将模型 Markdown 渲染为安全 HTML', async () => {
     const { view } = await mountView()
     vi.mocked(fetch).mockResolvedValueOnce(new Response('data: {"choices":[{"delta":{"content":"**重点**\\n\\n- 第一项\\n- 第二项\\n<script>alert(1)</script>"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n', { headers: { 'Content-Type': 'text/event-stream' } }))

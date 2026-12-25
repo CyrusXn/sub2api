@@ -115,6 +115,40 @@ describe('AnnouncementPopup', () => {
     wrapper.unmount()
   })
 
+  it('公告预览中的魔眼 Markdown 链接在新窗口打开，不影响其他站点的同路径链接', () => {
+    const content = [
+      '[**▶ 点击体验《魔眼》完整交互版**](https://api.xnkaixin.eu.cc/demos/magic-eye.html)',
+      '[站内体验](/demos/magic-eye.html)',
+      '[其他站点](https://example.com/demos/magic-eye.html)',
+    ].join('\n\n')
+    const wrapper = mount(AnnouncementPopup, { props: { announcement: { ...announcement, content }, preview: true } })
+    const links = document.body.querySelectorAll<HTMLAnchorElement>('.markdown-body a')
+    expect(links[0].href).toBe('https://api.xnkaixin.eu.cc/demos/magic-eye.html')
+    expect(links[0].target).toBe('_blank')
+    expect(links[0].rel).toBe('noopener noreferrer')
+    expect(links[1].target).toBe('_blank')
+    expect(links[2].target).toBe('')
+    wrapper.unmount()
+  })
+
+  it('保留网页链接显式指定的新窗口，过滤不安全的打开方式', () => {
+    const content = [
+      '**<a href="https://example.com/demo" target="_blank" rel="opener">体验</a>**',
+      '[普通链接](/keys)',
+      '<a href="https://example.com" target="custom">其他窗口</a>',
+      '<a href="javascript:alert(1)" target="_blank">无效链接</a>',
+    ].join('\n\n')
+    const wrapper = mount(AnnouncementPopup, { props: { announcement: { ...announcement, content }, preview: true } })
+    const links = document.body.querySelectorAll<HTMLAnchorElement>('.markdown-body a')
+    expect(links[0].target).toBe('_blank')
+    expect(links[0].rel).toBe('noopener noreferrer')
+    expect(links[1].target).toBe('')
+    expect(links[2].target).toBe('')
+    expect(links[3].hasAttribute('href')).toBe(false)
+    expect(links[3].target).toBe('')
+    wrapper.unmount()
+  })
+
   it('shows the draft status while previewing a draft announcement', () => {
     const wrapper = mount(AnnouncementPopup, {
       props: {

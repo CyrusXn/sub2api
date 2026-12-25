@@ -15,6 +15,7 @@
           </div>
           <Select
             v-model="filters.status"
+            :searchable="true"
             :options="statusFilterOptions"
             class="w-40"
             @change="handleStatusChange"
@@ -189,11 +190,11 @@
         <div class="grid grid-cols-1 gap-4 md:grid-cols-2">
           <div>
             <label class="input-label">{{ t('admin.announcements.form.status') }}</label>
-            <Select v-model="form.status" :options="statusOptions" />
+            <Select v-model="form.status" :options="statusOptions" :searchable="true" />
           </div>
           <div>
             <label class="input-label">{{ t('admin.announcements.form.notifyMode') }}</label>
-            <Select v-model="form.notify_mode" :options="notifyModeOptions" />
+            <Select v-model="form.notify_mode" :options="notifyModeOptions" :searchable="true" />
             <p class="input-hint">{{ t('admin.announcements.form.notifyModeHint') }}</p>
           </div>
         </div>
@@ -448,7 +449,7 @@ const form = reactive({
   notify_mode: 'silent',
   starts_at_str: '',
   ends_at_str: '',
-  public_on_home: false,
+  public_on_home: true,
   targeting: { any_of: [] } as AnnouncementTargeting
 })
 
@@ -485,7 +486,7 @@ function resetForm() {
   form.notify_mode = 'silent'
   form.starts_at_str = ''
   form.ends_at_str = ''
-  form.public_on_home = false
+  form.public_on_home = true
   form.targeting = { any_of: [] }
 }
 

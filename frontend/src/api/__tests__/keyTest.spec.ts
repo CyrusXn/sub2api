@@ -149,6 +149,23 @@ describe('密钥测试网关请求', () => {
     await expect(streamKeyTest({ ...options(), protocol: 'gemini' as const })).rejects.toMatchObject({ code, message: code })
   })
 
+  it.each(['json', 'sse'])('Gemini %s 仅向订阅图片的会话返回公开图片，不把纯图片判为文本测试成功', async format => {
+    const parts = [
+      { thought: true, inlineData: { mimeType: 'image/png', data: 'AQID' } },
+      { inlineData: { mimeType: 'text/html', data: 'QUJD' } },
+      { inlineData: { mimeType: 'image/png', data: 'QUJD' } }
+    ]
+    const payload = { candidates: [{ content: { parts }, finishReason: 'STOP' }] }
+    vi.stubGlobal('fetch', vi.fn(async () => format === 'json' ? Response.json(payload)
+      : sseResponse([encoder.encode(`data: ${JSON.stringify(payload)}\n\n`)])))
+    const opts = { ...options(), protocol: 'gemini' as const }
+    const onImage = vi.fn()
+    await streamKeyTest({ ...opts, onImage })
+    expect(onImage.mock.calls).toEqual([['data:image/png;base64,QUJD']])
+    expect(opts.onText).not.toHaveBeenCalled()
+    await expect(streamKeyTest(opts)).rejects.toMatchObject({ code: 'empty' })
+  })
+
   it('Gemini 候选结构无效时返回统一响应错误', async () => {
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue(Response.json({ candidates: [null] })))
     await expect(streamKeyTest({ ...options(), protocol: 'gemini' as const })).rejects.toMatchObject({ code: 'invalidResponse' })

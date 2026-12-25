@@ -1,5 +1,8 @@
 export default {
   workspace: {
+    expandPreview: '放大查看',
+    viewSource: '查看源码',
+    previewTitle: '作品预览',
     eyebrow: 'CREATE · IMAGINE · MOTION',
     title: 'AI 创作工作台',
     description: '对话、生图与视频创作，一站完成',

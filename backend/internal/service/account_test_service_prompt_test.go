@@ -13,6 +13,20 @@ import (
 	"github.com/tidwall/gjson"
 )
 
+func TestAccountQualityPromptBudget(t *testing.T) {
+	for _, theme := range []string{"pelican", "candy"} {
+		prompt, err := ModelQualityPrompt(theme, "")
+		require.NoError(t, err)
+		for _, url := range []string{"", "https://relay.example"} {
+			account := &Account{Platform: PlatformAnthropic, Type: AccountTypeAPIKey, Credentials: map[string]any{"base_url": url}}
+			payload, err := createClaudeAccountTestPayloadWithPrompt(account, "claude-sonnet-4", prompt)
+			require.NoError(t, err)
+			require.GreaterOrEqual(t, payload["max_tokens"].(int), 4096)
+		}
+		require.GreaterOrEqual(t, buildBedrockTestPayload("claude", prompt)["max_tokens"].(int), 4096)
+	}
+}
+
 func TestAccountTestService_BedrockPreservesTestPrompt(t *testing.T) {
 	for _, authMode := range []string{"apikey", "sigv4"} {
 		t.Run(authMode, func(t *testing.T) {

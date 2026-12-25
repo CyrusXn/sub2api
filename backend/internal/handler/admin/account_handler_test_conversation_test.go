@@ -1,6 +1,25 @@
 package admin
 
-import "testing"
+import (
+	"testing"
+
+	"github.com/Wei-Shaw/sub2api/internal/service"
+)
+
+func TestAccountQualityTestUsesIsolatedPreset(t *testing.T) {
+	for _, theme := range []string{"candy", "pelican"} {
+		req := TestAccountRequest{QualityTheme: theme, ModelID: "test-text", Prompt: "不应发送", Messages: []TestAccountMessage{{Role: "user", Content: "旧消息"}}}
+		want, _ := service.ModelQualityPrompt(theme, "")
+		if !req.prepareQualityTest() || req.Prompt != want || len(req.Messages) != 0 || req.Mode != "" {
+			t.Fatalf("未隔离测试题 %s", theme)
+		}
+	}
+	for _, req := range []TestAccountRequest{{QualityTheme: "custom", ModelID: "test-text"}, {QualityTheme: "official", ModelID: "test-text"}, {QualityTheme: "pelican", ModelID: "gpt-image-2"}, {QualityTheme: "candy"}} {
+		if req.prepareQualityTest() {
+			t.Fatal("不应接收未知主题或非文本模型")
+		}
+	}
+}
 
 func TestFormatTestConversationKeepsRolesAndFallback(t *testing.T) {
 	got := formatTestConversation([]TestAccountMessage{

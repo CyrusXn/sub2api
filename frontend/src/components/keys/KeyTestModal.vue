@@ -46,7 +46,8 @@
               <span v-if="turn.firstTextMs !== null" class="rounded bg-primary-100 px-2 py-0.5 font-mono text-primary-700 dark:bg-primary-900/40 dark:text-primary-300">{{ turn.firstTextMs < 1000 ? t('keys.testModal.firstTextMs', { milliseconds: Math.round(turn.firstTextMs) }) : t('keys.testModal.firstText', { seconds: (turn.firstTextMs / 1000).toFixed(2) }) }}</span>
               <span v-else>{{ t('keys.testModal.noFirstText') }}</span>
             </div>
-            <div v-if="turn.reply" class="markdown-body text-sm text-gray-900 dark:text-gray-100" v-html="renderMarkdown(turn.reply)"></div>
+            <ChatReply v-if="turn.reply || turn.images.length" class="text-sm text-gray-900 dark:text-gray-100"
+              :content="turn.reply" :images="turn.images" :streaming="turn.status !== 'success'" />
             <p v-else class="whitespace-pre-wrap break-words text-sm text-gray-900 dark:text-gray-100">{{ turn.status === 'running' ? t('keys.testModal.waiting') : '—' }}</p>
             <p class="mt-2 text-xs" :class="turn.status === 'success' ? 'text-green-600 dark:text-green-400' : turn.status === 'error' ? 'text-red-600 dark:text-red-400' : 'text-gray-500'">{{ turn.error || t(`keys.testModal.${turn.status}`) }}</p>
           </div>
@@ -65,8 +66,7 @@ import Select from '@/components/common/Select.vue'
 import KeyRouteBadge from './KeyRouteBadge.vue'
 import { fetchKeyTestModels, KeyTestError, protocolForKeyTestModel, streamKeyTest } from '@/api/keyTest'
 import { compareTestModelIds } from '@/utils/testModelDefaults'
-import { renderMarkdown } from '@/utils/markdown'
-import '@/styles/announcement-markdown.css'
+import ChatReply from '@/components/common/ChatReply.vue'
 import type { ApiKey } from '@/types'
 
 const props = defineProps<{ apiKey: ApiKey; baseUrl: string }>()
@@ -84,6 +84,7 @@ interface Turn {
   prompt: string
   model: string
   reply: string
+  images: string[]
   firstTextMs: number | null
   status: 'running' | 'success' | 'error' | 'stopped'
   error?: string
@@ -131,7 +132,7 @@ async function send() {
   const selectedModel = model.value
   // 每次仅发送固定短消息，避免历史对话影响连通性测试和首字耗时。
   const messages = [{ role: 'user' as const, content: testPrompt }]
-  turns.value.push({ prompt: testPrompt, model: selectedModel, reply: '', firstTextMs: null, status: 'running' })
+  turns.value.push({ prompt: testPrompt, model: selectedModel, reply: '', images: [], firstTextMs: null, status: 'running' })
   const turn = turns.value[turns.value.length - 1]
   const controller = new AbortController()
   chatController = controller
@@ -142,6 +143,9 @@ async function send() {
     await streamKeyTest({
       baseUrl: props.baseUrl, apiKey: props.apiKey.key, model: selectedModel, messages, signal: controller.signal,
       protocol: protocolForKeyTestModel(selectedModel),
+      onImage(url) {
+        if (!controller.signal.aborted) turn.images.push(url)
+      },
       onText(text) {
         if (controller.signal.aborted) return
         if (turn.firstTextMs === null) turn.firstTextMs = performance.now() - startedAt

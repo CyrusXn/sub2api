@@ -27,6 +27,18 @@ function mountBell() {
 }
 
 describe('announcement read confirmation', () => {
+  it('点击新窗口体验链接时保留公告列表，不同时打开详情或标记已读', async () => {
+    useAnnouncementStore().announcements[0].content = '[**▶ 点击体验《魔眼》完整交互版**](https://api.xnkaixin.eu.cc/demos/magic-eye.html)'
+    const wrapper = mountBell()
+    await wrapper.get('button').trigger('click')
+    const link = wrapper.get('.markdown-body a')
+    expect(link.attributes('target')).toBe('_blank')
+    link.element.addEventListener('click', event => event.preventDefault(), { once: true })
+    await link.get('strong').trigger('click')
+    expect(wrapper.find('[data-testid="announcement-detail-dialog"]').exists()).toBe(false)
+    expect(markRead).not.toHaveBeenCalled()
+  })
+
   it.each([
     ['zh', '公告', '监控告警', '暂无监控告警', '目前没有渠道监控告警'],
     ['en', 'Announcements', 'Monitoring alerts', 'No monitoring alerts', 'There are no channel monitoring alerts at this time'],

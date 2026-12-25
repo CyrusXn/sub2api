@@ -93,6 +93,32 @@ function mountModal(account: Record<string, unknown> = {
 }
 
 describe('AccountTestModal', () => {
+  it('两项智检只向所选账号发起独立测试，不带入或改写对话历史', async () => {
+    const wrapper = mountModal()
+    await wrapper.setProps({ show: true })
+    await flushPromises()
+    const reply = (text: string) => new Response(`data: ${JSON.stringify({ type: 'content', text })}\n\ndata: {"type":"test_complete","success":true}\n\n`)
+    vi.mocked(fetch).mockResolvedValueOnce(reply('旧回答')).mockResolvedValueOnce(reply('29 颗')).mockResolvedValueOnce(reply('<svg><circle/></svg>'))
+    await wrapper.get('[data-test="chat-tab"]').trigger('click')
+    await wrapper.get('[data-test="send-test"]').trigger('click')
+    await flushPromises()
+    for (const theme of ['candy', 'pelican']) {
+      await wrapper.get(`[data-test="${theme}-tab"]`).trigger('click')
+      expect(wrapper.text()).not.toContain('旧回答')
+      await wrapper.get('[data-test="send-test"]').trigger('click')
+      await flushPromises()
+      const [url, init] = vi.mocked(fetch).mock.calls.at(-1)!
+      expect(String(url)).toContain('/admin/accounts/42/test')
+      expect(JSON.parse(String(init?.body))).toEqual({ model_id: 'gemini-2.0-flash', quality_theme: theme })
+      if (theme === 'candy') expect(wrapper.text()).toContain('29 颗')
+      else expect(wrapper.get('iframe').attributes('sandbox')).toBe('')
+    }
+    await wrapper.get('[data-test="chat-tab"]').trigger('click')
+    expect(wrapper.text()).toContain('旧回答')
+    expect((wrapper.vm as any).messages).toHaveLength(2)
+    wrapper.unmount()
+  })
+
   it('探针展示上游无可用账号的具体原因，失败后允许重试', async () => {
     getAvailableModels.mockResolvedValue([{ id: 'claude-opus-5-5', display_name: 'Claude Opus 5.5' }])
     global.fetch = vi.fn().mockResolvedValue(new Response(

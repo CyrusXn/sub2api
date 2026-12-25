@@ -295,6 +295,18 @@ func generateSessionString() (string, error) {
 	return FormatMetadataUserID(hex64, "", sessionUUID, uaVersion), nil
 }
 
+// 固定智检题需要足够的推理与绘图空间，普通连通性探针沿用原来的输出预算。
+func accountTestTokenLimit(prompt string, fallback int) int {
+	switch prompt {
+	case ModelQualityCandyPrompt:
+		return 4096
+	case modelQualityPelicanPrompt:
+		return 8192
+	default:
+		return fallback
+	}
+}
+
 // createTestPayload creates a Claude Code style test request payload
 func createTestPayload(modelID string) (map[string]any, error) {
 	return createTestPayloadWithPrompt(modelID, "")
@@ -339,7 +351,7 @@ func createTestPayloadWithPrompt(modelID string, prompt string) (map[string]any,
 		"metadata": map[string]string{
 			"user_id": sessionID,
 		},
-		"max_tokens": 1024,
+		"max_tokens": accountTestTokenLimit(testPrompt, 1024),
 		"stream":     true,
 	}
 	if !claude.RejectsTemperature(modelID) {
@@ -385,7 +397,7 @@ func createClaudeAccountTestPayloadWithPrompt(account *Account, modelID, prompt 
 		return map[string]any{
 			"model":      modelID,
 			"messages":   []map[string]any{{"role": "user", "content": prompt}},
-			"max_tokens": 128,
+			"max_tokens": accountTestTokenLimit(prompt, 128),
 			"stream":     true,
 		}, nil
 	}
@@ -840,7 +852,7 @@ func buildBedrockTestPayload(modelID, prompt string) map[string]any {
 				},
 			},
 		},
-		"max_tokens": 256,
+		"max_tokens": accountTestTokenLimit(testPrompt, 256),
 	}
 	if !claude.RejectsTemperature(modelID) {
 		payload["temperature"] = 1

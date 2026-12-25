@@ -160,6 +160,7 @@ export async function streamWorkspaceChat(options: {
   messages: TestMessage[]
   signal: AbortSignal
   onText: (text: string) => void
+  onImage?: (url: string) => void
   onFirstPacket?: (milliseconds: number) => void
 }): Promise<void> {
   const startedAt = performance.now()
@@ -171,9 +172,12 @@ export async function streamWorkspaceChat(options: {
       apiKey: options.selection.key.key,
       model: options.selection.model,
       protocol: protocolForKeyTestModel(options.selection.model),
+      // 绘图和页面源码常超过普通短对话的 2048 上限，交给模型决定输出长度。
+      maxTokens: /\b(?:svg|html5?|h5)\b|网页/i.test(options.messages.at(-1)?.content ?? '') ? null : undefined,
       messages: options.messages,
       signal: options.signal,
       onRequestID: id => { requestID = id },
+      onImage: options.onImage,
       onText: text => {
         if (options.signal.aborted) return
         if (firstPacketMs == null && text) {

@@ -81,8 +81,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { marked } from 'marked'
-import DOMPurify from 'dompurify'
+import { renderAnnouncementMarkdown } from '@/utils/announcementMarkdown'
 import { useAnnouncementStore } from '@/stores/announcements'
 import { formatRelativeWithDateTime } from '@/utils/format'
 import { isMonitorAlertAnnouncement } from '@/utils/announcement'
@@ -116,17 +115,10 @@ const displayedAnnouncements = computed<PreviewAnnouncement[]>(() => (
     : announcementStore.announcements.filter(announcement => !isMonitorAlertAnnouncement(announcement))
 ))
 
-marked.setOptions({
-  breaks: true,
-  gfm: true,
-})
-
 const timelineAnnouncements = computed(() => displayedAnnouncements.value
   .map((announcement) => ({
     ...announcement,
-    renderedContent: announcement.content
-      ? DOMPurify.sanitize(marked.parse(announcement.content) as string)
-      : '',
+    renderedContent: renderAnnouncementMarkdown(announcement.content),
   }))
   .sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at) || (b.id ?? 0) - (a.id ?? 0))
 )

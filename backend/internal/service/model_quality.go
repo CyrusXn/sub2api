@@ -23,6 +23,8 @@ const (
 	ModelQualityOfficialMaxIntervalSeconds     = 86400
 )
 
+const modelQualityPelicanPrompt = "画一个鹈鹕骑自行车的svg 用h5展示"
+
 const ModelQualityCandyPrompt = `不使用任何外部工具回答以下问题：
 在一个黑色的袋子里放有三种口味的糖果，每种糖果有两种不同的形状（圆形和五角星形，不同的形状靠手感可以分辨）。现已知不同口味的糖和不同形状的数量统计如下表。参赛者需要在活动前决定摸出的糖果数目，那么，最少取出多少个糖果才能保证手中同时拥有不同形状的苹果味和桃子味的糖？（同时手中有圆形苹果味匹配五角星桃子味糖果，或者有圆形桃子味匹配五角星苹果味糖果都满足要求）
           苹果味  桃子味  西瓜味
@@ -38,7 +40,7 @@ func ModelQualityPrompt(theme, custom string) (string, error) {
 	case "candy":
 		return ModelQualityCandyPrompt, nil
 	case "pelican":
-		return "画一个鹈鹕骑自行车的svg 用h5展示", nil
+		return modelQualityPelicanPrompt, nil
 	case "custom":
 		custom = strings.TrimSpace(custom)
 		if custom == "" || utf8.RuneCountInString(custom) > 2000 {

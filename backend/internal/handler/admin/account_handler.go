@@ -1416,14 +1416,28 @@ func (h *AccountHandler) Delete(c *gin.Context) {
 
 // TestAccountRequest represents the request body for testing an account
 type TestAccountRequest struct {
-	ModelID  string               `json:"model_id"`
-	Prompt   string               `json:"prompt"`
-	Mode     string               `json:"mode"`
-	Messages []TestAccountMessage `json:"messages"`
+	QualityTheme string               `json:"quality_theme"`
+	ModelID      string               `json:"model_id"`
+	Prompt       string               `json:"prompt"`
+	Mode         string               `json:"mode"`
+	Messages     []TestAccountMessage `json:"messages"`
 	// Optional media for Grok (and future) real generation tests.
 	// ImageDataURL / AudioDataURL are data:<mime>;base64,... payloads.
 	ImageDataURL string `json:"image_data_url"`
 	AudioDataURL string `json:"audio_data_url"`
+}
+
+// 固定题目不能带入对话历史、媒体或其他探针模式，避免污染不同账号的对照结果。
+func (req *TestAccountRequest) prepareQualityTest() bool {
+	if (req.QualityTheme != "candy" && req.QualityTheme != "pelican") || !service.IsModelQualityTextModel(req.ModelID) {
+		return false
+	}
+	prompt, err := service.ModelQualityPrompt(req.QualityTheme, "")
+	if err != nil {
+		return false
+	}
+	*req = TestAccountRequest{ModelID: req.ModelID, QualityTheme: req.QualityTheme, Prompt: prompt}
+	return true
 }
 
 type TestAccountMessage struct {
@@ -1496,6 +1510,10 @@ func (h *AccountHandler) Test(c *gin.Context) {
 	var req TestAccountRequest
 	// Allow empty body, model_id is optional
 	_ = c.ShouldBindJSON(&req)
+	if req.QualityTheme != "" && !req.prepareQualityTest() {
+		response.BadRequest(c, "请选择糖果或鹈鹕测试及文本模型")
+		return
+	}
 	lastUserPrompt := lastTestUserPrompt(req.Messages, req.Prompt)
 	req.Prompt = formatTestConversation(req.Messages, req.Prompt)
 	testedAccountID := accountID
@@ -1514,7 +1532,8 @@ func (h *AccountHandler) Test(c *gin.Context) {
 		return
 	}
 
-	if h.rateLimitService != nil {
+	// 智检只比较输出，不将一次答题成功当作账号故障恢复的依据。
+	if req.QualityTheme == "" && h.rateLimitService != nil {
 		if _, err := h.rateLimitService.RecoverAccountAfterSuccessfulTest(c.Request.Context(), testedAccountID); err != nil {
 			_ = c.Error(err)
 		}

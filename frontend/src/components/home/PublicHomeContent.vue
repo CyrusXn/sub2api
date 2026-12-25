@@ -238,7 +238,7 @@ import BaseDialog from '@/components/common/BaseDialog.vue'
 import Icon from '@/components/icons/Icon.vue'
 import ModelBillingNotice from '@/components/modelPlaza/ModelBillingNotice.vue'
 import { useClipboard } from '@/composables/useClipboard'
-import { renderMarkdown } from '@/utils/markdown'
+import { renderAnnouncementMarkdown } from '@/utils/announcementMarkdown'
 import { platformLabel } from '@/utils/platformColors'
 import { formatScaled, resolveIntervalPrices } from '@/utils/pricing'
 import '@/styles/announcement-markdown.css'
@@ -267,7 +267,7 @@ const showAllAnnouncements = ref(false)
 const allNewsList = ref<HTMLElement | null>(null)
 const backToAnnouncements = ref<HTMLButtonElement | null>(null)
 const selectedAnnouncement = ref<PublicAnnouncement | null>(null)
-const announcementBody = computed(() => selectedAnnouncement.value ? renderMarkdown(selectedAnnouncement.value.content) : '')
+const announcementBody = computed(() => selectedAnnouncement.value ? renderAnnouncementMarkdown(selectedAnnouncement.value.content) : '')
 const newsFormatter = computed(() => new Intl.DateTimeFormat(locale?.value, { dateStyle: 'medium' }))
 
 function newsDate(value: string) {

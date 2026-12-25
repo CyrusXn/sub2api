@@ -64,6 +64,7 @@ export async function streamKeyTest(options: {
   messages: TestMessage[]
   signal: AbortSignal
   onText: (text: string) => void
+  onImage?: (url: string) => void
   onRequestID?: (id: string) => void
   // 智检传 null 时沿用模型默认输出长度，避免 SVG 被聊天测试的短回复上限截断。
   maxTokens?: number | null
@@ -71,7 +72,16 @@ export async function streamKeyTest(options: {
   requireStop?: boolean
 }): Promise<void> {
   let response: Response
-  // 两种协议都请求原生 SSE，不能等完整 JSON 才首次回调。
+  // 仅向订阅图像的会话传递图片，纯文本智检仍要求正文。
+  let hasImage = false
+  const emitImage = (url: unknown) => {
+    if (!options.onImage || typeof url !== 'string' || !/^(?:https:\/\/[^\s]+|data:image\/(?:png|jpeg|webp|gif|avif|svg\+xml);base64,[a-z0-9+/]+=*)$/i.test(url)) return
+    hasImage = true
+    options.onImage(url)
+  }
+  const emitInlineImage = (part: { inlineData?: { mimeType?: string; data?: string }; thought?: boolean }) => {
+    if (options.onImage && !part?.thought && part?.inlineData?.data) emitImage(`data:${part.inlineData.mimeType};base64,${part.inlineData.data}`)
+  }
   if (options.protocol === 'gemini') {
     response = await request(options.baseUrl, options.apiKey, 'models/' + encodeURIComponent(options.model) + ':streamGenerateContent?alt=sse', options.signal, {
       contents: options.messages.map(message => ({
@@ -103,8 +113,9 @@ export async function streamKeyTest(options: {
       const parts = candidate.content?.parts
       if (!Array.isArray(parts)) throw new KeyTestError('invalidResponse')
       const text = parts.filter(part => part && !part.thought && typeof part.text === 'string').map(part => part.text).join('')
-      if (!text.trim()) throw new KeyTestError('empty')
-      options.onText(text)
+      parts.forEach(emitInlineImage)
+      if (!text.trim() && !hasImage) throw new KeyTestError('empty')
+      if (text) options.onText(text)
       options.signal.throwIfAborted()
       return
     }
@@ -163,6 +174,7 @@ export async function streamKeyTest(options: {
       const parts = candidate.content?.parts
       if (parts != null && !Array.isArray(parts)) throw new KeyTestError('invalidResponse')
       for (const part of parts ?? []) {
+        emitInlineImage(part)
         if (!part?.thought && typeof part?.text === 'string' && part.text.length) {
           if (part.text.trim()) hasText = true
           options.onText(part.text)
@@ -197,6 +209,15 @@ export async function streamKeyTest(options: {
     }
     const choice = payload?.choices?.[0]
     const content = choice?.delta?.content
+    if (options.onImage) {
+      const images = choice?.delta?.images
+      for (const part of [...(Array.isArray(content) ? content : []), ...(Array.isArray(images) ? images : [])]) {
+        if (part?.type === 'text' && typeof part.text === 'string' && part.text) {
+          if (part.text.trim()) hasText = true
+          options.onText(part.text)
+        } else emitImage(part?.image_url?.url ?? part?.image_url)
+      }
+    }
     if (typeof content === 'string' && content.length > 0) {
       if (content.trim()) hasText = true
       options.onText(content)
@@ -223,7 +244,7 @@ export async function streamKeyTest(options: {
     options.signal.throwIfAborted()
     if (!completed && !finished) throw new KeyTestError('incomplete')
     if (options.requireStop && finishReason && finishReason !== 'stop') throw new KeyTestError('incomplete')
-    if (!hasText) throw new KeyTestError('empty')
+    if (!hasText && !hasImage) throw new KeyTestError('empty')
   } finally {
     await reader.cancel().catch(() => {})
     reader.releaseLock()
