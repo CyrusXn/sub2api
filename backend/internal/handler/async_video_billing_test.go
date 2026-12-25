@@ -85,7 +85,9 @@ func TestSeedanceBillingAfterClaim(t *testing.T) {
 			require.NoError(t, gateway.StoreGrokVideoPendingBilling(t.Context(), id, subject.UserID, key.ID, pending))
 			result := &service.OpenAIForwardResult{ResponseID: id, Usage: service.OpenAIUsage{OutputTokens: 12345}}
 			claim := func() *service.OpenAIForwardResult {
-				return prepareSeedanceCompletionBilling(t.Context(), h, key, subject, id, result)
+				bill, err := prepareSeedanceCompletionBilling(t.Context(), h, key, subject, id, result)
+				require.NoError(t, err)
+				return bill
 			}
 			bill := claim()
 			require.NotNil(t, bill)
