@@ -815,6 +815,7 @@ describe('user KeysView column settings', () => {
     it('暂停路由时只能明确选择单组创建，不提交路由配置', async () => {
       vi.mocked(keysAPI.routingStatus).mockResolvedValue({ enabled: false })
       const wrapper = await openCreate(false)
+      expect(wrapper.text()).not.toContain('keys.route.paused')
       expect(wrapper.find('[data-tour="route-smart"]').exists()).toBe(false)
       await wrapper.get('[data-tour="key-form-name"]').setValue('Single')
       await wrapper.get('#key-form').trigger('submit')
@@ -833,7 +834,7 @@ describe('user KeysView column settings', () => {
       listKeys.mockResolvedValue({ items: [{ ...createApiKey(), group_id: 2, routing: { mode: 'manual', group_ids: [2, 1] } }], total: 1 })
       const wrapper = await mountView()
       await getButtonByText(wrapper, 'common.edit').trigger('click')
-      expect(wrapper.text()).toContain('keys.route.paused')
+      expect(wrapper.text()).not.toContain('keys.route.paused')
       expect(wrapper.find('#single-key-group').exists()).toBe(false)
       await wrapper.get('#key-form').trigger('submit')
       expect(updateKey.mock.calls[0][1]).not.toHaveProperty('routing')

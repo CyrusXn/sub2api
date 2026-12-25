@@ -307,6 +307,9 @@ export default {
         title: '选择适合你的路由',
         description: '智能模式可选择偏好，手动模式在创建时至少需要一个分组。只看指引时无需选择。'
       },
+      singleGroup: {
+        description: '创建密钥时，选择一个要使用的分组。只看指引时可以直接点击「下一步」。'
+      },
       keySubmit: {
         title: '确认并创建',
         description: '只有点击「创建」才会提交表单。直接翻页，继续了解怎样复制和使用密钥。'

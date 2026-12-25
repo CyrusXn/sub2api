@@ -145,7 +145,11 @@ export function useOnboardingTour(options: OnboardingOptions) {
           }
           const groupStep = steps.findIndex(step => step.element === target)
           if (document.querySelector(`${target}[data-single-group]`) && groupStep >= 0) {
-            steps[groupStep].popover = { ...steps[groupStep].popover, title: t('keys.selectGroup'), description: t('keys.route.paused') }
+            steps[groupStep].popover = {
+              ...steps[groupStep].popover,
+              title: t('keys.selectGroup'),
+              description: t('onboarding.user.singleGroup.description')
+            }
             tour.moveTo(groupStep)
             return
           }

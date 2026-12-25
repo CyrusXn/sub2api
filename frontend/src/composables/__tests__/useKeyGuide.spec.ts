@@ -91,6 +91,10 @@ it.each([
       else await next()
       expect(store.isCurrentStep(`[data-tour="${id}"]`)).toBe(true)
     }
+    if (!enabled) {
+      expect(document.querySelector('.key-guide-popover .driver-popover-description')?.textContent)
+        .toContain('onboarding.user.singleGroup.description')
+    }
     await advance()
     expect(store.isCurrentStep('[data-tour="key-form-submit"]')).toBe(true)
     if (entry === 'button') await next()

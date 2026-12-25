@@ -3,7 +3,6 @@
     <TablePageLayout>
       <template #filters>
         <div class="flex flex-col gap-3">
-          <p v-if="routingEnabled === false" role="status" class="text-sm text-amber-700 dark:text-amber-300">{{ t('keys.route.paused') }}</p>
           <div v-if="guideKey" class="flex items-center gap-3 rounded-xl bg-primary-50 p-3 text-sm dark:bg-primary-500/10">
             <span class="min-w-0 flex-1 truncate font-medium">{{ guideKey.name }}</span>
             <button type="button" class="btn btn-secondary btn-sm" data-tour="copy-key" @click="copyToClipboard(guideKey.key, guideKey.id)">
@@ -504,7 +503,6 @@
           :aria-busy="routingEnabled === null" :data-valid="showEditModal || !!singleGroupId" class="space-y-2">
           <p v-if="routingEnabled === null" class="text-sm text-gray-500">{{ t('common.loading') }}</p>
           <template v-else>
-            <p class="text-sm text-amber-700 dark:text-amber-300">{{ t('keys.route.paused') }}</p>
             <KeyRouteBadge v-if="showEditModal && selectedKey?.routing" :routing="selectedKey.routing" />
             <template v-else-if="!showEditModal">
               <label class="input-label" for="single-key-group">{{ t('keys.groupLabel') }}</label>
@@ -1344,7 +1342,7 @@ const singleGroupId = ref<number | null>(null)
 const routingEnabled = ref<boolean | null>(null)
 // 打开表单时复核，避免长期打开的页面在暂停后继续提供路由配置。
 watch(() => showCreateModal.value || showEditModal.value, async (open, _, onCleanup) => {
-  if (!open && routingEnabled.value !== null) return
+  if (!open) return
   routingEnabled.value = null
   let stale = false
   onCleanup(() => { stale = true })
@@ -1354,7 +1352,7 @@ watch(() => showCreateModal.value || showEditModal.value, async (open, _, onClea
   } catch {
     if (!stale) routingEnabled.value = false
   }
-}, { immediate: true })
+})
 const showDeleteDialog = ref(false)
 const showResetQuotaDialog = ref(false)
 const showResetRateLimitDialog = ref(false)

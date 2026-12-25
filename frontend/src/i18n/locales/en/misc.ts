@@ -289,6 +289,9 @@ export default {
         title: 'Choose your routing mode',
         description: 'Smart mode uses your preferences. Manual mode needs a group when you create a key. You can skip this selection during the tour.'
       },
+      singleGroup: {
+        description: 'Choose a group when you create the key. To continue the tour without choosing one, click Next.'
+      },
       keySubmit: {
         title: 'Confirm and create',
         description: 'Only Create submits the form. Continue without submitting to learn how to copy and use a key.'

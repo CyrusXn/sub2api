@@ -160,8 +160,18 @@ export async function toggleStatus(id: number, status: 'active' | 'inactive'): P
 }
 
 export async function routingStatus() {
-  const { data } = await apiClient.get<{ enabled: boolean }>('/keys/routing-status')
-  return data
+  try {
+    const { data } = await apiClient.get<{ enabled: boolean }>('/keys/routing-status')
+    return data
+  } catch (error) {
+    // 隔离预览旧版已支持路由，但没有总开关，查询会匹配 /keys/:id。其他错误仍按不可用处理。
+    const response = error as { status?: number; code?: number; message?: string } | null
+    if (import.meta.env.DEV && import.meta.env.VITE_DEV_PROXY_TARGET === 'http://127.0.0.1:18090' &&
+        response?.status === 400 && response.code === 400 && response.message === 'Invalid key ID') {
+      return { enabled: true }
+    }
+    throw error
+  }
 }
 
 export async function previewRouting(routing: KeyRouting, signal?: AbortSignal) {
