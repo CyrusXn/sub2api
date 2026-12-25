@@ -228,6 +228,26 @@
 .dark .driver-popover-arrow-side-top.driver-popover-arrow { border-top-color: #1e293b !important; }
 .dark .driver-popover-arrow-side-bottom.driver-popover-arrow { border-bottom-color: #1e293b !important; }
 
+/* 先给定位器一个稳定的宽度，避免右侧目标在滚动重算时反复挤窄浮层。 */
+.driver-popover.theme-tour-popover.key-guide-popover {
+  width: min(440px, 90vw);
+  min-width: 0;
+  max-height: calc(100dvh - 24px);
+  overflow-y: auto !important;
+}
+/* 圆角容器本来就会裁掉外侧箭头，避免它额外撑开滚动区域。 */
+.key-guide-popover .driver-popover-arrow { display: none; }
+.key-guide-popover .driver-popover-footer {
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.key-guide-popover .footer-right { margin-left: auto; }
+@media (max-width: 420px) {
+  .key-guide-popover .driver-popover-footer { padding: 12px !important; }
+  .key-guide-popover .footer-left, .key-guide-popover .footer-shortcuts { gap: 6px !important; }
+  .key-guide-popover .footer-shortcuts { padding-left: 6px !important; }
+  .key-guide-popover .driver-popover-next-btn { padding: 8px 10px !important; }
+}
 body:has(.key-guide-popover) .driver-active-element {
   outline-color: rgb(99 102 241 / 35%) !important;
 }

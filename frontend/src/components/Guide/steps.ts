@@ -247,20 +247,20 @@ export const getAdminSteps = (t: (key: string) => string, isSimpleMode = false):
  * 普通用户引导流程
  */
 export const getUserSteps = (t: (key: string) => string): DriveStep[] => {
-  const step = (key: string, target?: string, interactive = false): DriveStep => ({
+  const step = (key: string, target?: string): DriveStep => ({
     element: target ? `[data-tour="${target}"]` : undefined,
     popover: {
       title: t(`onboarding.user.${key}.title`),
       description: t(`onboarding.user.${key}.description`),
-      showButtons: interactive ? ['close'] : ['next', 'close'],
+      showButtons: ['next'],
       side: 'bottom', align: 'center'
     }
   })
   return [
-    step('welcome'), step('createKey', 'keys-create-btn', true), step('keyName', 'key-form-name'),
+    step('welcome'), step('createKey', 'keys-create-btn'), step('keyName', 'key-form-name'),
     step('smart', 'route-smart'), step('manual', 'route-manual'),
     step('crossModelFallback', 'route-cross-model'), step('choose', 'key-form-group'),
-    step('keySubmit', 'key-form-submit', true),
+    step('keySubmit', 'key-form-submit'),
     step('copy', 'copy-key'), step('use', 'use-key')
   ]
 }

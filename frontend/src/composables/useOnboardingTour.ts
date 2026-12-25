@@ -115,34 +115,45 @@ export function useOnboardingTour(options: OnboardingOptions) {
       driverInstance.destroy()
     }
 
-    // 先征求用户意愿，再进入密钥页，避免自动指引抢走当前页面。
-    const enterKeys = async () => {
-      if (router.currentRoute.value.path !== '/keys') await router.push('/keys')
-      await nextTick()
-      if (!driverInstance?.isActive()) return
-      if (document.querySelector('[data-tour="key-form-name"]')) driverInstance.moveTo(2)
-      else if (await ensureElement('[data-tour="keys-create-btn"]')) driverInstance?.moveTo(1)
-      else driverInstance?.destroy()
-    }
-
-    const advanceUser = () => {
-      const active = driverInstance?.getActiveElement()
-      if (active instanceof HTMLInputElement && !active.reportValidity()) return
-      if (active?.matches('[data-tour="key-form-name"]')) {
-        const group = document.querySelector('[data-tour="key-form-group"]')
-        if (group?.getAttribute('aria-busy') === 'true') return
-        const groupStep = steps.findIndex(step => step.element === '[data-tour="key-form-group"]')
-        if (group?.hasAttribute('data-single-group') && groupStep >= 0) {
-          steps[groupStep].popover = { ...steps[groupStep].popover, title: t('keys.selectGroup'), description: t('keys.route.paused') }
-          driverInstance?.moveTo(groupStep)
+    // 翻页只打开创建窗口，不校验或提交表单。真实创建成功仍由密钥页推进。
+    let advancing = false
+    const advanceUser = async () => {
+      const tour = driverInstance
+      if (!tour?.isActive() || advancing || tour.isLastStep()) return
+      const index = tour.getActiveIndex()
+      const stillHere = () => onboardingStore.getDriverInstance() === tour && tour.getActiveIndex() === index
+      advancing = true
+      try {
+        const active = tour.getActiveElement()
+        if (tour.isFirstStep()) {
+          if (router.currentRoute.value.path !== '/keys') await router.push('/keys')
+          await nextTick()
+          if (!stillHere()) return
+          if (document.querySelector('[data-tour="key-form-name"]')) tour.moveTo(2)
+          else if (await ensureElement('[data-tour="keys-create-btn"]') && stillHere()) tour.moveNext()
           return
         }
+        if (active instanceof HTMLElement && active.matches('[data-tour="keys-create-btn"]')) {
+          active.click()
+          return
+        }
+        if (active?.matches('[data-tour="key-form-name"]')) {
+          const target = '[data-tour="key-form-group"]'
+          if (document.querySelector(`${target}[aria-busy="true"]`)) {
+            await ensureElement(`${target}:not([aria-busy="true"])`)
+            if (!stillHere()) return
+          }
+          const groupStep = steps.findIndex(step => step.element === target)
+          if (document.querySelector(`${target}[data-single-group]`) && groupStep >= 0) {
+            steps[groupStep].popover = { ...steps[groupStep].popover, title: t('keys.selectGroup'), description: t('keys.route.paused') }
+            tour.moveTo(groupStep)
+            return
+          }
+        }
+        tour.moveNext()
+      } finally {
+        advancing = false
       }
-      if (active?.matches('[data-tour="key-form-group"][data-valid="false"]')) {
-        active.querySelector<HTMLElement>('.select-trigger')?.focus()
-        return
-      }
-      driverInstance?.moveNext()
     }
 
     // 创建新的 driver 实例并存储到 store
@@ -150,17 +161,17 @@ export function useOnboardingTour(options: OnboardingOptions) {
       showProgress: true,
       steps,
       animate: !window.matchMedia?.('(prefers-reduced-motion: reduce)').matches,
-      allowClose: !isAdmin,
+      allowClose: false,
+      overlayClickBehavior: isAdmin ? 'close' : advanceUser,
       allowKeyboardControl: isAdmin,
       stagePadding: 4,
       popoverClass: isAdmin ? 'theme-tour-popover' : 'theme-tour-popover key-guide-popover',
       nextBtnText: t('common.next'),
       prevBtnText: t('common.back'),
-      doneBtnText: t('common.confirm'),
+      doneBtnText: isAdmin ? t('common.confirm') : t('onboarding.navigation.finish'),
 
       // 导航处理
       onNextClick: async (_el, _step, { config, state }) => {
-        if (!isAdmin && state.activeIndex === 0) return enterKeys()
         if (!isAdmin && state.activeIndex !== (config.steps?.length ?? 0) - 1) return advanceUser()
         // 如果是最后一步，点击则是"完成"
         if (state.activeIndex === (config.steps?.length ?? 0) - 1) {
@@ -192,6 +203,7 @@ export function useOnboardingTour(options: OnboardingOptions) {
         driverInstance?.movePrevious()
       },
       onCloseClick: () => {
+        if (!isAdmin) return
         markAsSeen()
         driverInstance?.destroy()
         onboardingStore.setDriverInstance(null)
@@ -210,6 +222,7 @@ export function useOnboardingTour(options: OnboardingOptions) {
 
         try {
           const { title: titleEl, footer: footerEl, nextButton, previousButton } = popover
+          if (!isAdmin) popover.closeButton.remove()
 
           // Defensive check: ensure popover elements exist
           if (!titleEl || !footerEl) {
@@ -312,6 +325,21 @@ export function useOnboardingTour(options: OnboardingOptions) {
       onHighlightStarted: async (element, step) => {
         // 清理之前的监听器
         cleanupClickListener()
+
+        if (!isAdmin) {
+          // 手点入口和翻页打开的是同一个弹窗。未创建时，复制、使用两步只显示说明。
+          if (element instanceof HTMLElement && element.matches('[data-tour="keys-create-btn"]')) {
+            const tour = driverInstance
+            const handler = async () => {
+              await nextTick()
+              if (tour && onboardingStore.getDriverInstance() === tour && tour.getActiveElement() === element &&
+                document.querySelector('[data-tour="key-form-name"]')) tour.moveNext()
+            }
+            element.addEventListener('click', handler)
+            currentClickListener = { element, handler, eventTypes: ['click'] }
+          }
+          return
+        }
 
         // 尝试等待元素
         if (!element && step.element && typeof step.element === 'string') {
@@ -423,8 +451,7 @@ export function useOnboardingTour(options: OnboardingOptions) {
             }
 
             htmlElement.addEventListener('click', clickHandler, { once: true })
-            // 用户指引里的原生按钮需保留回车和空格触发的真实点击，才能打开创建弹窗。
-            if (isAdmin) htmlElement.addEventListener('keydown', keyHandler)
+            htmlElement.addEventListener('keydown', keyHandler)
 
             currentClickListener = {
               element: htmlElement,
@@ -464,18 +491,19 @@ export function useOnboardingTour(options: OnboardingOptions) {
         return
       }
 
-      if (!isAdmin && driverInstance.getActiveIndex() === 0 && ['Enter', 'ArrowRight'].includes(e.key)) {
+      if (!isAdmin) {
+        if (e.isComposing || e.altKey || e.ctrlKey || e.metaKey || !['Enter', 'ArrowRight'].includes(e.key)) return
+        // 保留正在操作的选择器和筛选控件的原生按键，避免回车误提交表单。
+        if (e.target instanceof HTMLElement && e.target.closest('[data-tour="key-form-group"]') &&
+          e.target.closest('input, textarea, button, summary, [contenteditable]')) {
+          if (e.key === 'Enter' && e.target instanceof HTMLInputElement) e.preventDefault()
+          return
+        }
+        if (driverInstance.isLastStep() && e.key === 'Enter' && e.target instanceof HTMLElement &&
+          e.target.closest('.driver-popover-next-btn')) return
         e.preventDefault()
         e.stopPropagation()
-        void enterKeys()
-        return
-      }
-      if (!isAdmin) {
-        if (e.target instanceof HTMLElement && e.target.closest('button, summary, [data-tour="key-form-group"]')) return
-        if (e.key === 'Enter' || (e.key === 'ArrowRight' && !(e.target instanceof HTMLInputElement))) {
-          e.preventDefault()
-          if (!isInteractiveStep(steps[driverInstance.getActiveIndex() ?? 0])) advanceUser()
-        }
+        if (!e.repeat) void advanceUser()
         return
       }
       if (e.key === 'ArrowRight') {
@@ -558,10 +586,12 @@ export function useOnboardingTour(options: OnboardingOptions) {
 
   const nextStep = async (delay = 300) => {
     if (!driverInstance?.isActive()) return
+    const tour = driverInstance
+    const index = tour.getActiveIndex()
     if (delay > 0) {
       await new Promise(resolve => setTimeout(resolve, delay))
     }
-    driverInstance.moveNext()
+    if (onboardingStore.getDriverInstance() === tour && tour.getActiveIndex() === index) tour.moveNext()
   }
 
   const isCurrentStep = (elementSelector: string): boolean => {

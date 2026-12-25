@@ -153,6 +153,7 @@ export default {
     interactiveHint: '按 Enter 或点击继续',
     navigation: {
       flipPage: '翻页',
+      finish: '完成',
       exit: '退出'
     },
     // Admin tour steps
@@ -280,15 +281,15 @@ export default {
     user: {
       welcome: {
         title: '从创建密钥开始',
-        description: '创建一把 API 密钥，再把它接入你的应用。你可以随时退出，或从右上角的「新人指引」重新开始。'
+        description: '无需填写或创建密钥，也能看完整个流程。点击空白处或「下一步」，也可以按 Enter 或 → 继续。按 Esc 退出，随时可从右上角「新人指引」重新开始。'
       },
       createKey: {
         title: '新建 API 密钥',
-        description: '点击「创建密钥」打开设置。指引不会自动创建密钥或发送请求。'
+        description: '继续即可打开「创建密钥」窗口，查看可选设置。翻页不会创建密钥。'
       },
       keyName: {
         title: '给密钥起名',
-        description: '输入一个容易辨认的名称，例如「日常编程」。不同应用可以分别创建密钥，方便查看用量和停用。'
+        description: '创建时可以用「日常编程」这样的名称区分用途，方便查看用量和停用。现在可以留空，直接继续。'
       },
       smart: {
         title: '智能选择',
@@ -304,15 +305,15 @@ export default {
       },
       choose: {
         title: '选择适合你的路由',
-        description: '现在可以切换两种模式，选择偏好或添加分组。手动选择至少添加一组。确认后点击下一步。'
+        description: '智能模式可选择偏好，手动模式在创建时至少需要一个分组。只看指引时无需选择。'
       },
       keySubmit: {
         title: '确认并创建',
-        description: '检查名称、路由和可选的额度限制。准备好后点击「创建」。不想现在创建可以退出指引。'
+        description: '只有点击「创建」才会提交表单。直接翻页，继续了解怎样复制和使用密钥。'
       },
       copy: {
         title: '复制密钥',
-        description: '在刚创建的密钥旁点击复制。请像保管密码一样保管密钥，不要发到群聊或提交到代码仓库。'
+        description: '创建成功后，在密钥旁点击「复制」。请像保管密码一样保管密钥，不要发到群聊或提交到代码仓库。'
       },
       use: {
         title: '连接客户端',

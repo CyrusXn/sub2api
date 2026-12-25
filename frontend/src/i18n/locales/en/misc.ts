@@ -156,6 +156,7 @@ export default {
     interactiveHint: 'Press Enter or Click to continue',
     navigation: {
       flipPage: 'Flip Page',
+      finish: 'Finish',
       exit: 'Exit'
     },
     // Admin tour steps
@@ -262,15 +263,15 @@ export default {
     user: {
       welcome: {
         title: 'Create your first API key',
-        description: 'Create a key and connect it to your app. You can leave at any time and replay this guide from the header.'
+        description: 'No need to fill out the form or create a key. Click outside the guide or select Next, or press Enter or → to continue. Press Esc to exit. Replay the guide from the header anytime.'
       },
       createKey: {
         title: 'Create an API key',
-        description: 'Click Create Key. This tour never creates a key or sends a request for you.'
+        description: 'Continue to open the Create Key window. Moving through the guide will not create a key.'
       },
       keyName: {
         title: 'Name your key',
-        description: 'Use a recognizable name such as Daily coding. Separate keys make it easier to track usage and revoke access.'
+        description: 'A name like Daily coding helps you track usage and revoke access. You can leave this blank during the tour.'
       },
       smart: {
         title: 'Smart selection',
@@ -286,15 +287,15 @@ export default {
       },
       choose: {
         title: 'Choose your routing mode',
-        description: 'Try either mode, then pick a preference or add groups. Manual mode requires at least one group. Click Next when ready.'
+        description: 'Smart mode uses your preferences. Manual mode needs a group when you create a key. You can skip this selection during the tour.'
       },
       keySubmit: {
         title: 'Confirm and create',
-        description: 'Review the name, routing and optional limits. Press Create when ready, or exit if you prefer not to create a key now.'
+        description: 'Only Create submits the form. Continue without submitting to learn how to copy and use a key.'
       },
       copy: {
         title: 'Copy the key',
-        description: 'Copy the key you just created. Keep it private and never post it in a chat or commit it to a repository.'
+        description: 'After creating a key, click Copy next to it. Keep it private and never post it in a chat or commit it to a repository.'
       },
       use: {
         title: 'Connect your client',
