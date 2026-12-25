@@ -325,7 +325,7 @@ func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRec
 	if result.BillingModel != "" {
 		concreteBillingModel = strings.TrimSpace(result.BillingModel)
 	}
-	if apiKey != nil && apiKey.Group != nil && apiKey.Group.Platform == PlatformComposite &&
+	if !result.isSeedanceVideo() && apiKey != nil && apiKey.Group != nil && apiKey.Group.Platform == PlatformComposite &&
 		strings.TrimSpace(result.UpstreamModel) != "" &&
 		strings.EqualFold(concreteBillingModel, strings.TrimSpace(result.Model)) &&
 		!strings.EqualFold(strings.TrimSpace(result.Model), strings.TrimSpace(result.UpstreamModel)) &&
@@ -545,8 +545,8 @@ func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRec
 	isVideoUsage := isGrokVideoUsageResult(result, billingModels)
 	if isVideoUsage {
 		usageLog.VideoCount = result.VideoCount
-		usageLog.VideoResolution = optionalTrimmedStringPtr(NormalizeVideoBillingResolutionOrDefault(result.VideoResolution))
-		videoDurationSeconds := NormalizeVideoBillingDurationSecondsOrDefault(result.VideoDurationSeconds)
+		resolution, videoDurationSeconds := result.videoBillingSpec()
+		usageLog.VideoResolution = optionalTrimmedStringPtr(resolution)
 		usageLog.VideoDurationSeconds = &videoDurationSeconds
 	}
 	if cost != nil {
@@ -764,6 +764,13 @@ func (s *OpenAIGatewayService) calculateOpenAIRecordUsageCost(
 		return s.billingService.CalculateWebSearchCost(result.WebSearchCalls, webSearchPricePerCallFromAPIKey(apiKey), webSearchMultiplier), nil
 	}
 	if isGrokVideoUsageResult(result, billingModels) {
+		if result.isSeedanceVideo() {
+			return s.billingService.calculateSeedanceCost(CostInput{
+				Ctx: ctx, Model: result.BillingModel, GroupID: apiKey.GroupID, Group: apiKey.Group,
+				RateMultiplier: videoMultiplier, Resolver: s.resolver,
+				Resolved: s.resolveOpenAIChannelPricing(ctx, result.BillingModel, apiKey),
+			}, result.VideoResolution, result.VideoDurationSeconds)
+		}
 		if resolved := s.resolveOpenAIChannelPricing(ctx, billingModel, apiKey); resolved == nil || resolved.Mode != BillingModeToken {
 			return s.calculateOpenAIVideoCost(ctx, billingModel, apiKey, result, videoMultiplier), nil
 		}
@@ -1164,6 +1171,17 @@ func (s *OpenAIGatewayService) calculateOpenAIImageCost(
 	return s.billingService.CalculateImageCost(billingModel, sizeTier, result.ImageCount, groupConfig, multiplier)
 }
 
+func (r *OpenAIForwardResult) isSeedanceVideo() bool {
+	return r.VideoCount > 0 && strings.HasPrefix(r.ResponseID, seedancePrefix)
+}
+
+func (r *OpenAIForwardResult) videoBillingSpec() (string, int) {
+	if r.isSeedanceVideo() {
+		return r.VideoResolution, r.VideoDurationSeconds
+	}
+	return NormalizeVideoBillingResolutionOrDefault(r.VideoResolution), NormalizeVideoBillingDurationSecondsOrDefault(r.VideoDurationSeconds)
+}
+
 func (s *OpenAIGatewayService) calculateOpenAIVideoCost(
 	ctx context.Context,
 	billingModel string,
@@ -1175,8 +1193,7 @@ func (s *OpenAIGatewayService) calculateOpenAIVideoCost(
 	if videoCount <= 0 {
 		videoCount = 1
 	}
-	resolution := NormalizeVideoBillingResolutionOrDefault(result.VideoResolution)
-	durationSeconds := NormalizeVideoBillingDurationSecondsOrDefault(result.VideoDurationSeconds)
+	resolution, durationSeconds := result.videoBillingSpec()
 	resolved := s.resolveOpenAIChannelPricing(ctx, billingModel, apiKey)
 	if resolved != nil && resolved.Source == PricingSourceGroup && resolved.Mode == BillingModeVideo {
 		gid := apiKey.Group.ID

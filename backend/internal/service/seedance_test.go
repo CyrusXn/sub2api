@@ -25,7 +25,7 @@ func TestSeedanceNativeForwarding(t *testing.T) {
 	upstream := &grokMediaContentUpstreamStub{response: grokMediaContentStatusResponse(`{"id":"task-1"}`)}
 	svc := &OpenAIGatewayService{httpUpstream: upstream}
 	c, w := grokMediaContentTestContext(http.MethodPost, "/api/v3/contents/generations/tasks", nil)
-	result, err := svc.ForwardSeedance(context.Background(), c, seedanceTestAccount(), SeedanceEndpointCreate, "", body)
+	result, err := svc.ForwardSeedance(context.Background(), c, seedanceTestAccount(), SeedanceEndpointCreate, "", body, nil)
 	require.NoError(t, err)
 	require.JSONEq(t, `{"id":"task-1"}`, w.Body.String())
 	require.Equal(t, "seedance:task-1", result.ResponseID)
@@ -49,7 +49,7 @@ func TestSeedanceStatusAndDelete(t *testing.T) {
 			upstream := &grokMediaContentUpstreamStub{response: grokMediaContentStatusResponse(body)}
 			svc := &OpenAIGatewayService{httpUpstream: upstream}
 			c, w := grokMediaContentTestContext(http.MethodGet, "/api/v3/contents/generations/tasks/task-1", nil)
-			result, err := svc.ForwardSeedance(context.Background(), c, seedanceTestAccount(), SeedanceEndpointStatus, "seedance:task-1", nil)
+			result, err := svc.ForwardSeedance(context.Background(), c, seedanceTestAccount(), SeedanceEndpointStatus, "seedance:task-1", nil, nil)
 			require.NoError(t, err)
 			require.JSONEq(t, body, w.Body.String())
 			require.Equal(t, "/api/v3/contents/generations/tasks/task-1", upstream.request.URL.Path)
@@ -65,13 +65,16 @@ func TestSeedanceStatusAndDelete(t *testing.T) {
 	upstream.response.StatusCode = http.StatusNoContent
 	svc := &OpenAIGatewayService{httpUpstream: upstream}
 	c, w := grokMediaContentTestContext(http.MethodDelete, "/api/v3/contents/generations/tasks/task-1", nil)
-	_, err := svc.ForwardSeedance(context.Background(), c, seedanceTestAccount(), SeedanceEndpointDelete, "seedance:task-1", nil)
+	_, err := svc.ForwardSeedance(context.Background(), c, seedanceTestAccount(), SeedanceEndpointDelete, "seedance:task-1", nil, nil)
 	require.NoError(t, err)
 	require.Equal(t, http.MethodDelete, upstream.request.Method)
 	require.Equal(t, http.StatusNoContent, w.Code)
 }
 
 func TestSeedanceValidationAndCapability(t *testing.T) {
+	target, err := buildSeedanceURL("https://example.com/seedance/v1/", SeedanceEndpointStatus, "task-1")
+	require.NoError(t, err)
+	require.Equal(t, "https://example.com/seedance/v1/contents/generations/tasks/task-1", target)
 	for _, body := range []string{`{`, `[]`, `{}`, `{"model":12,"content":[{}]}`, `{"model":"x","content":[]}`} {
 		_, err := ParseSeedanceRequest([]byte(body))
 		require.Error(t, err)
@@ -104,9 +107,21 @@ func TestSeedancePreservesUpstreamErrorsWithoutRetry(t *testing.T) {
 	upstream.response.StatusCode = 429
 	svc := &OpenAIGatewayService{httpUpstream: upstream}
 	c, w := grokMediaContentTestContext(http.MethodPost, "/api/v3/contents/generations/tasks", nil)
-	_, err := svc.ForwardSeedance(context.Background(), c, seedanceTestAccount(), SeedanceEndpointCreate, "", []byte(`{"model":"video","content":[{"type":"text","text":"waves"}]}`))
+	_, err := svc.ForwardSeedance(context.Background(), c, seedanceTestAccount(), SeedanceEndpointCreate, "", []byte(`{"model":"video","content":[{"type":"text","text":"waves"}]}`), nil)
 	require.Error(t, err)
 	require.Equal(t, 429, w.Code)
 	require.Contains(t, w.Body.String(), "QuotaExceeded")
 	require.Len(t, upstream.requests, 1)
+}
+
+func TestSeedanceInflightVideoPricing(t *testing.T) {
+	svc := newInflightEstimateGateway(t, nil)
+	price, other := 0.39, 0.82
+	group := &Group{ID: 1, Platform: PlatformOpenAI, RateMultiplier: 1, VideoRateIndependent: true, VideoRateMultiplier: 1.2,
+		ModelPricing: []ChannelModelPricing{{Models: []string{"mini"}, BillingMode: BillingModeVideo, PerRequestPrice: &other,
+			Intervals: []PricingInterval{{TierLabel: "480p", PerRequestPrice: &price}}}}}
+	key := &APIKey{User: &User{ID: 1}, GroupID: &group.ID, Group: group}
+	amount, ok := svc.EstimateInflightReservation(t.Context(), key, InflightEstimateRequest{Model: "mini", Kind: InflightEstimateSeedance, VideoResolution: "480p", VideoDurationSeconds: 4})
+	require.True(t, ok)
+	require.InDelta(t, 4*price*1.2, amount, 1e-9)
 }

@@ -366,6 +366,8 @@ const (
 	InflightEstimateVideo
 	// InflightEstimateAudio 语音（tts/stt/realtime）：按 AudioMode/AudioUnits 计。
 	InflightEstimateAudio
+	// Seedance 的分组按秒价不能使用 xAI 的兜底价或时长限制。
+	InflightEstimateSeedance
 )
 
 // InflightEstimateRequest 单请求估算输入。
@@ -548,7 +550,7 @@ func inflightPricingAt(ctx context.Context) time.Time {
 	return timezone.Now()
 }
 
-func (d inflightEstimateDeps) rates(ctx context.Context, apiKey *APIKey, pricingAt time.Time) (text, image float64) {
+func (d inflightEstimateDeps) rates(ctx context.Context, apiKey *APIKey, pricingAt time.Time, kind InflightEstimateKind) (text, image float64) {
 	rate := 1.0
 	if d.cfg != nil && d.cfg.Default.RateMultiplier > 0 {
 		rate = d.cfg.Default.RateMultiplier
@@ -560,6 +562,9 @@ func (d inflightEstimateDeps) rates(ctx context.Context, apiKey *APIKey, pricing
 		}
 	}
 	text, image = computePeakAwareMultipliers(apiKey, rate, pricingAt)
+	if kind == InflightEstimateSeedance {
+		text, image = resolveVideoRateMultiplier(apiKey, rate), 0
+	}
 	if apiKey != nil {
 		settlement := ResolveAdminUsageSettlementMultiplier(apiKey.User, apiKey.Group)
 		text *= settlement
@@ -754,6 +759,12 @@ func (d inflightEstimateDeps) estimateOne(ctx context.Context, apiKey *APIKey, m
 		if cost <= 0 {
 			cost = tokenCost()
 		}
+	case InflightEstimateSeedance:
+		if b, err := d.billing.calculateSeedanceCost(CostInput{
+			Ctx: ctx, Model: model, RateMultiplier: textRate, Resolver: d.resolver, Resolved: resolved,
+		}, req.VideoResolution, req.VideoDurationSeconds); err == nil {
+			cost = b.ActualCost
+		}
 	case InflightEstimateVideo:
 		if perRequestMode {
 			cost = maxPerRequestPrice(resolved) * float64(units) * math.Max(textRate, imageRate)
@@ -810,7 +821,7 @@ func (d inflightEstimateDeps) estimate(ctx context.Context, apiKey *APIKey, req 
 		return 0, true
 	}
 	pricingAt := inflightPricingAt(ctx)
-	textRate, imageRate := d.rates(ctx, apiKey, pricingAt)
+	textRate, imageRate := d.rates(ctx, apiKey, pricingAt, req.Kind)
 	if textRate <= 0 && imageRate <= 0 {
 		// 免费用户/分组：不计费，也无需预留。
 		return 0, true
