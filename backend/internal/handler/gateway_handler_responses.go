@@ -306,6 +306,9 @@ func (h *GatewayHandler) Responses(c *gin.Context) {
 					cls.Message = "No available accounts: " + err.Error()
 				}
 				cls = customizeCompositeNoAccountResponse(c, schedAPIKey, err, cls)
+				if (cls.Status == 503 || cls.Status == 429) && middleware2.RetryCrossModel(c, nil) {
+					return
+				}
 				h.responsesErrorResponse(c, cls.Status, cls.ErrType, cls.Message)
 				return
 			}
@@ -804,6 +807,9 @@ func (h *GatewayHandler) responsesErrorResponse(c *gin.Context, status int, code
 
 // handleResponsesFailoverExhausted writes a failover-exhausted error in Responses format.
 func (h *GatewayHandler) handleResponsesFailoverExhausted(c *gin.Context, lastErr *service.UpstreamFailoverError, streamStarted bool) {
+	if lastErr != nil && middleware2.RetryCrossModel(c, lastErr) {
+		return
+	}
 	if service.ResponsesTextRecoveryActive(c) {
 		h.handleStreamingAwareError(c, http.StatusBadGateway, "upstream_error", "Upstream response could not be continued", true)
 		return

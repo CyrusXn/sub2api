@@ -1,6 +1,7 @@
 package service
 
 import (
+	"context"
 	"encoding/json"
 	"io"
 	"math/rand/v2"
@@ -25,6 +26,8 @@ const textStreamRequestStartedKey = "text_stream_request_started"
 const textStreamRequestModelKey = "text_stream_request_model"
 const textStreamPlaceholderEnabledKey = "text_stream_placeholder_enabled"
 
+type inheritedTextStreamPlaceholderKey struct{}
+
 type textStreamTiming struct {
 	mu                 sync.Mutex
 	started            time.Time
@@ -38,6 +41,9 @@ type textStreamTiming struct {
 	firstPacketMs      *int
 	bytes              int
 	protocolWriter     bool
+	responseID, itemID string
+	sequence           int
+	inherited          bool
 }
 
 // SetTextStreamRequestStart 只保存计时元数据；通过鉴权并进入生成时才启用占位。
@@ -68,6 +74,27 @@ func textStreamTimingFromContext(c *gin.Context) *textStreamTiming {
 	return state
 }
 
+// 只继承已经发往客户端的生命周期，不能带入失败账号的待发事件、用量或恢复状态。
+type streamContinuation struct {
+	started                    time.Time
+	packet                     int
+	responseID, itemID, chatID string
+	sequence                   int
+}
+
+func WithTextStreamContinuation(ctx context.Context, c *gin.Context) context.Context {
+	state := textStreamTimingFromContext(c)
+	if state == nil {
+		return ctx
+	}
+	state.mu.Lock()
+	defer state.mu.Unlock()
+	if state.firstPacketMs == nil || !state.placeholder || state.realOutput {
+		return ctx
+	}
+	return context.WithValue(ctx, inheritedTextStreamPlaceholderKey{}, streamContinuation{started: state.started, packet: *state.firstPacketMs, responseID: state.responseID, itemID: state.itemID, chatID: state.chatPlaceholderID, sequence: state.sequence})
+}
+
 func ensureTextStreamTiming(c *gin.Context, started time.Time) *textStreamTiming {
 	if c == nil {
 		return nil
@@ -78,10 +105,17 @@ func ensureTextStreamTiming(c *gin.Context, started time.Time) *textStreamTiming
 	if state := textStreamTimingFromContext(c); state != nil {
 		return state
 	}
-	state := &textStreamTiming{started: started, generationStarted: started, placeholderDelay: time.Duration(rand.Int64N(int64(TextStreamPlaceholderMaxDelay) + 1)), placeholderFrame: ": \n\n", placeholderEnabled: true}
-	if value, ok := c.Get(textStreamPlaceholderEnabledKey); ok {
-		if enabled, valid := value.(bool); valid {
-			state.placeholderEnabled = enabled
+	var prior streamContinuation
+	var inheritedPlaceholder bool
+	if c.Request != nil {
+		prior, inheritedPlaceholder = c.Request.Context().Value(inheritedTextStreamPlaceholderKey{}).(streamContinuation)
+	}
+	state := &textStreamTiming{started: started, generationStarted: started, placeholderDelay: time.Duration(rand.Int64N(int64(TextStreamPlaceholderMaxDelay) + 1)), placeholderFrame: ": \n\n", placeholderEnabled: !inheritedPlaceholder}
+	if !inheritedPlaceholder {
+		if value, ok := c.Get(textStreamPlaceholderEnabledKey); ok {
+			if enabled, valid := value.(bool); valid {
+				state.placeholderEnabled = enabled
+			}
 		}
 	}
 	if value, ok := c.Get(textStreamRequestStartedKey); ok {
@@ -102,6 +136,11 @@ func ensureTextStreamTiming(c *gin.Context, started time.Time) *textStreamTiming
 	}
 	if c.Request != nil && strings.Contains(c.Request.URL.Path, "/v1beta/models/") {
 		state.placeholderFrame = "data: {\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\" \"}]}}]}\n\n"
+	}
+	if inheritedPlaceholder {
+		state.inherited, state.placeholder = true, true
+		state.started, state.firstPacketMs = prior.started, &prior.packet
+		state.responseID, state.itemID, state.chatPlaceholderID, state.sequence = prior.responseID, prior.itemID, prior.chatID, prior.sequence
 	}
 	c.Set(textStreamTimingKey, state)
 	installTextStreamProtocolWriter(c, state)
@@ -389,6 +428,19 @@ func textStreamPlaceholderCommitted(c *gin.Context) bool {
 	return false
 }
 
+// TextStreamPlaceholderOnly 允许网关判断“仅交付了占位、尚未交付真实正文”。
+// 这类请求可以在明确的上游 429/5xx 后安全切换一次；工具调用、正文和拒绝
+// 事件都会把 realOutput 置为 true，从而禁止重放。
+func TextStreamPlaceholderOnly(c *gin.Context) bool {
+	if state := textStreamTimingFromContext(c); state != nil {
+		state.mu.Lock()
+		only := state.firstPacketMs != nil && state.placeholder && !state.realOutput && (state.bytes > 0 || state.inherited)
+		state.mu.Unlock()
+		return only && !IsResponseCommitted(c) && OpenAICompactKeepaliveAdjustedWrittenSize(c) < 0
+	}
+	return false
+}
+
 // CC 的 role、finish 和 usage 都不是有效正文；工具交付则必须禁止重放。
 func chatStreamPayloadOutput(payload string) (real, whitespace bool) {
 	for _, choice := range gjson.Get(payload, "choices").Array() {
@@ -410,4 +462,37 @@ func chatStreamPayloadOutput(payload string) (real, whitespace bool) {
 		}
 	}
 	return real, whitespace && !real
+}
+
+// EndFailedTextStream 在跨组重试未能开始新的流时，沿用已发出的响应身份结束原流。
+func EndFailedTextStream(c *gin.Context, w gin.ResponseWriter) {
+	state := textStreamTimingFromContext(c)
+	if state == nil {
+		return
+	}
+	state.mu.Lock()
+	id, seq := state.responseID, state.sequence
+	state.mu.Unlock()
+	problem := map[string]any{"type": "server_error", "code": "server_error", "message": "No available fallback"}
+	var event string
+	var payload any
+	switch path := c.Request.URL.Path; {
+	case strings.HasSuffix(path, "/responses"):
+		event = "response.failed"
+		payload = map[string]any{"type": event, "sequence_number": seq, "response": map[string]any{"id": id, "object": "response", "status": "failed", "error": problem}}
+	case strings.HasSuffix(path, "/messages"):
+		event = "error"
+		payload = map[string]any{"type": event, "error": problem}
+	case strings.HasPrefix(path, "/v1beta/"):
+		payload = map[string]any{"error": map[string]any{"code": 503, "status": "UNAVAILABLE", "message": "No available fallback"}}
+	default:
+		payload = map[string]any{"error": problem}
+	}
+	data, _ := json.Marshal(payload)
+	frame := "data: " + string(data) + "\n\n"
+	if event != "" {
+		frame = "event: " + event + "\n" + frame
+	}
+	_, _ = w.WriteString(frame)
+	w.Flush()
 }

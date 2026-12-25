@@ -325,6 +325,16 @@ type ccStreamScanState struct {
 	RecoverableError bool
 }
 
+// 跨模型转换不能把传输结束当成业务完成；保留已观察用量，走现有断流处理，不合成成功终帧。
+func (st *ccStreamScanState) checkCrossModelFinish(c *gin.Context, reason string) {
+	if st.Err != nil || reason != "" || c.Request == nil {
+		return
+	}
+	if ids, _ := c.Request.Context().Value(keyRouteSchedulingKey{}).(map[int64]struct{}); ids != nil {
+		st.Err = io.ErrUnexpectedEOF
+	}
+}
+
 // scanCCStream 驱动两条 CC 回退路径共享的 SSE 读循环：提取 data 行、在 [DONE]
 // 哨兵处停止、保留最新 usage、记录首 token 时延，并把每个解析成功的 chunk 交给
 // emit 回调做各自的协议转换与写出。读错误按既有约定过滤 context 取消类噪声后

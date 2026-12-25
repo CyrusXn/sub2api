@@ -519,3 +519,39 @@ func TestTextStreamConvertedTerminalOnlyOutputCannotSucceedWithoutDelivery(t *te
 		require.Empty(t, rec.Body.String())
 	}
 }
+
+func TestTextStreamCrossGroupContinuation(t *testing.T) {
+	for _, path := range []string{"/v1/responses", "/v1/messages", "/v1/chat/completions"} {
+		t.Run(path, func(t *testing.T) {
+			rec := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(rec)
+			c.Request = httptest.NewRequest("POST", path, nil)
+			ensureTextStreamTiming(c, time.Now().Add(-time.Second))
+			require.True(t, writeTextStreamPlaceholder(c, c.Writer))
+			require.True(t, TextStreamPlaceholderOnly(c))
+			ctx := WithTextStreamContinuation(c.Request.Context(), c)
+			next, _ := gin.CreateTestContext(rec)
+			next.Request = c.Request.WithContext(ctx)
+			ensureTextStreamTiming(next, time.Now())
+			require.False(t, writeTextStreamPlaceholder(next, next.Writer))
+			require.Equal(t, *TextStreamFirstPacketMs(c), *TextStreamFirstPacketMs(next))
+			next.Header("Content-Type", "text/event-stream")
+			switch path {
+			case "/v1/responses":
+				_, _ = io.WriteString(next.Writer, "data: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_new\"}}\n\n"+openAITextSuccessDelta+"data: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_new\",\"status\":\"completed\",\"output\":[]}}\n\n")
+				next.Writer.Flush()
+				require.NotContains(t, rec.Body.String(), "resp_new")
+				require.Equal(t, 1, strings.Count(rec.Body.String(), "event: response.created"))
+				require.Contains(t, rec.Body.String(), `"output_index":1`)
+			case "/v1/messages":
+				_, _ = io.WriteString(next.Writer, "data: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_new\"}}\n\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"tool_use\"}}\n\n")
+				next.Writer.Flush()
+				require.NotContains(t, rec.Body.String(), "msg_new")
+				require.Contains(t, rec.Body.String(), `"index":1`)
+			default:
+				_, _ = io.WriteString(next.Writer, "data: [DONE]\n\n")
+			}
+			require.False(t, TextStreamPlaceholderOnly(next))
+		})
+	}
+}

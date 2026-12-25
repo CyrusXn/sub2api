@@ -1038,6 +1038,7 @@ func (s *GeminiMessagesCompatService) Forward(ctx context.Context, c *gin.Contex
 
 	var usage *ClaudeUsage
 	var firstTokenMs *int
+	var streamErr error
 	clientDisconnect := false
 	streamFinished := false
 	if req.Stream {
@@ -1047,9 +1048,10 @@ func (s *GeminiMessagesCompatService) Forward(ctx context.Context, c *gin.Contex
 		} else {
 			streamRes, err = s.handleStreamingResponse(c, resp, startTime, originalModel, account)
 		}
-		if err != nil {
+		if err != nil && streamRes == nil {
 			return nil, err
 		}
+		streamErr = err
 		usage = streamRes.usage
 		firstTokenMs = streamRes.firstTokenMs
 		clientDisconnect = streamRes.clientDisconnect
@@ -1082,7 +1084,7 @@ func (s *GeminiMessagesCompatService) Forward(ctx context.Context, c *gin.Contex
 	imageSize := normalizeOpenAIImageSizeTier(imageInputSize)
 	imageCount := resolveGeminiImageCount(c, originalModel, mappedModel)
 	// 客户端在收到结束分片前断开时只计已送达的图片：Claude 兼容流不向客户端转发图片。
-	if clientDisconnect && !streamFinished {
+	if streamErr != nil || clientDisconnect && !streamFinished {
 		imageCount = 0
 	}
 
@@ -1106,7 +1108,7 @@ func (s *GeminiMessagesCompatService) Forward(ctx context.Context, c *gin.Contex
 		ImageSize:                     imageSize,
 		ImageInputSize:                imageInputSize,
 		UpstreamPriceMultiplier:       VertexUpstreamPriceMultiplier(account, mappedModel, ""),
-	}, nil
+	}, streamErr
 }
 
 func isGeminiSignatureRelatedError(respBody []byte) bool {
@@ -2195,6 +2197,24 @@ type geminiStreamResult struct {
 	finished         bool // 断开前已收到上游 finishReason
 }
 
+// 只对已经交付内容的跨型号请求结束下游流，不抢占首字前切号和文本恢复流程。
+func geminiCrossStreamStarted(c *gin.Context, firstTokenMs *int) bool {
+	if c.Request == nil || firstTokenMs == nil || !c.Writer.Written() ||
+		TextStreamAwaitingOutput(c) || ResponsesTextRecoveryActive(c) {
+		return false
+	}
+	ids, _ := c.Request.Context().Value(keyRouteSchedulingKey{}).(map[int64]struct{})
+	return len(ids) > 0
+}
+
+// 没有观测用量时仍需返回失败事件，但不能据此生成账单。
+func geminiCrossPartialResult(c *gin.Context, usage *ClaudeUsage, firstTokenMs *int) *geminiStreamResult {
+	if !usage.hasObservedTokens() || !geminiCrossStreamStarted(c, firstTokenMs) {
+		return nil
+	}
+	return &geminiStreamResult{usage: usage, firstTokenMs: firstTokenMs}
+}
+
 // handleNonStreamingResponse 转换非流式响应。renderWithAntigravity 为 true 时响应体由 antigravity 的非流式处理器渲染，
 // 计费用量仍取自上游 usageMetadata。
 func (s *GeminiMessagesCompatService) handleNonStreamingResponse(c *gin.Context, resp *http.Response, originalModel string, renderWithAntigravity bool) (*ClaudeUsage, error) {
@@ -2372,7 +2392,7 @@ func (s *GeminiMessagesCompatService) handleStreamingResponse(c *gin.Context, re
 			if TextStreamAwaitingOutput(c) || !c.Writer.Written() {
 				return nil, newUpstreamStreamIdleFailover(resp.Header)
 			}
-			return nil, writeStreamError(http.StatusGatewayTimeout, "upstream_error", geminiStreamIdleMessage)
+			return geminiCrossPartialResult(c, &usage, firstTokenMs), writeStreamError(http.StatusGatewayTimeout, "upstream_error", geminiStreamIdleMessage)
 		}
 		if err != nil && !errors.Is(err, io.EOF) {
 			if geminiStreamAbortedWithBillableOutput(c, err, &usage) {
@@ -2386,6 +2406,9 @@ func (s *GeminiMessagesCompatService) handleStreamingResponse(c *gin.Context, re
 			}
 			if TextStreamAwaitingOutput(c) && (c.Request == nil || c.Request.Context().Err() == nil) && !errors.Is(err, context.Canceled) {
 				return nil, newTextStreamReadFailoverError(err)
+			}
+			if geminiCrossStreamStarted(c, firstTokenMs) && c.Request.Context().Err() == nil && !errors.Is(err, context.Canceled) {
+				return geminiCrossPartialResult(c, &usage, firstTokenMs), writeStreamError(http.StatusBadGateway, "upstream_error", "Gemini 流读取中断")
 			}
 			return nil, fmt.Errorf("stream read error: %w", err)
 		}
@@ -2425,7 +2448,7 @@ func (s *GeminiMessagesCompatService) handleStreamingResponse(c *gin.Context, re
 				return nil, geminiStreamFaultFailover(resp, sig, unwrappedBytes)
 			}
 			_ = resp.Body.Close()
-			return nil, writeStreamError(sig.Status, geminiSignalOpsErrorType(sig.Status), sanitizeUpstreamErrorMessage(sig.Message))
+			return geminiCrossPartialResult(c, &usage, firstTokenMs), writeStreamError(sig.Status, geminiSignalOpsErrorType(sig.Status), sanitizeUpstreamErrorMessage(sig.Message))
 		}
 
 		if fr := extractGeminiFinishReason(geminiResp); fr != "" {
@@ -2644,6 +2667,10 @@ func (s *GeminiMessagesCompatService) handleStreamingResponse(c *gin.Context, re
 	}
 	if TextStreamAwaitingOutput(c) && !geminiHasBillableInputOnly(resp.StatusCode, finishReason != "", responseSignal, &usage) {
 		return nil, newTextStreamReadFailoverError(io.EOF)
+	}
+	if geminiTruncatedStream(finishReason, sawToolUse, responseSignal) {
+		partial := geminiCrossPartialResult(c, &usage, firstTokenMs)
+		return partial, writeStreamError(http.StatusBadGateway, "upstream_error", "Gemini 输出不完整，已停止生成")
 	}
 	if !messageStarted {
 		writeMessageStart()
@@ -3851,6 +3878,14 @@ func (d *geminiTextDelta) next(incoming string) string {
 
 func (d *geminiTextDelta) reset() {
 	d.seen.Reset()
+}
+
+// EOF 不是结束帧；工具参数被截断时，不能将 MAX_TOKENS 等原因提升为可执行的工具调用。
+func geminiTruncatedStream(reason string, tool bool, signal geminiResponseSignal) bool {
+	if tool {
+		return reason != "STOP"
+	}
+	return reason == "" && signal.Kind != geminiSignalPromptBlocked && signal.Kind != geminiSignalContentFilter
 }
 
 func mapGeminiFinishReasonToClaudeStopReason(finishReason string) string {

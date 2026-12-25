@@ -14,6 +14,10 @@ import (
 )
 
 func resolveAPIKeyRoute(c *gin.Context, s *service.APIKeyService, key *service.APIKey) (*service.APIKey, bool) {
+	if socket := socketHistory(c); socket != nil && !socket.accepts(key) {
+		AbortWithError(c, http.StatusForbidden, "ROUTING_CHANGED", "密钥路由已变更，请重新连接")
+		return nil, false
+	}
 	if key.Routing == nil {
 		return key, true
 	}
@@ -25,8 +29,10 @@ func resolveAPIKeyRoute(c *gin.Context, s *service.APIKeyService, key *service.A
 	model := groupModelAllowlistModelFromParams(c)
 	validator := service.NewClaudeCodeValidator()
 	var bodyMap map[string]any
+	var raw []byte
 	if model == "" && c.Request.Method == http.MethodPost {
 		models, body, ok := groupModelAllowlistModelsFromBody(c)
+		raw = body
 		if !ok {
 			return nil, false
 		}
@@ -54,13 +60,31 @@ func resolveAPIKeyRoute(c *gin.Context, s *service.APIKeyService, key *service.A
 		return nil, false
 	}
 	force, _ := GetForcePlatformFromContext(c)
-	selected, err := s.ResolveKeyRoute(c.Request.Context(), key, service.KeyRouteRequest{Model: model, Path: path, ForcePlatform: force, ClaudeCode: validator.Validate(c.Request, bodyMap), WebSocket: isResponsesWebSocketRoute(c)})
+	q := service.KeyRouteRequest{Model: model, Path: path, ForcePlatform: force, ClaudeCode: validator.Validate(c.Request, bodyMap), WebSocket: isResponsesWebSocketRoute(c)}
+	// 桥接模式的握手只验证可用组，真实模型与计费资格由每轮 POST 重新检查。
+	if q.WebSocket && key.Routing.CrossModelFallbackEnabled() && force == "" && CrossModelSocketEnabled(c) {
+		q.WebSocket = false
+	}
+	body, ok := prepareCrossModel(c, key, &q, raw)
+	if !ok {
+		return nil, false
+	}
+	selected, err := s.ResolveKeyRoute(c.Request.Context(), key, q)
 	if err != nil {
-		groupModelAllowlistErrorWriter(c)(c, http.StatusServiceUnavailable, "当前没有符合密钥路由条件的可调度分组")
+		status := http.StatusServiceUnavailable
+		if budget, ok := c.Request.Context().Value(routeRetryContextKey{}).(crossRetryBudget); ok && budget.status != 0 {
+			status = budget.status
+		}
+		groupModelAllowlistErrorWriter(c)(c, status, "当前没有符合密钥路由条件的可调度分组")
 		c.Abort()
 		return nil, false
 	}
-	c.Request = c.Request.WithContext(service.WithKeyRouteScheduling(c.Request.Context()))
+	if !applyCrossModel(c, selected, body) {
+		writeGatewayInvalidRequest(c, 400, "无法安全转换请求模型")
+		c.Abort()
+		return nil, false
+	}
+	c.Request = c.Request.WithContext(selected.WithRouteScheduling(c.Request.Context()))
 	SetOpsFallbackAPIKey(c, selected)
 	return selected, true
 }

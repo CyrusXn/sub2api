@@ -42,6 +42,9 @@ func installTextStreamProtocolWriter(c *gin.Context, state *textStreamTiming) {
 		return
 	}
 	w := &textStreamProtocolWriter{ResponseWriter: c.Writer, c: c, state: state, recovery: responsesTextRecovery(c)}
+	if state.inherited {
+		w.placeholder, w.responseID, w.itemID, w.sequence = true, state.responseID, state.itemID, state.sequence
+	}
 	if w.recovery != nil {
 		w.recovery.writer = w
 	}
@@ -260,6 +263,7 @@ func (w *textStreamProtocolWriter) emitPlaceholder() {
 func (w *textStreamProtocolWriter) adjustPlaceholderBytes(n int) {
 	w.state.mu.Lock()
 	w.state.bytes += n
+	w.state.responseID, w.state.itemID, w.state.sequence = w.responseID, w.itemID, w.sequence
 	w.state.mu.Unlock()
 }
 

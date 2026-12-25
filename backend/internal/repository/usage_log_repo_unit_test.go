@@ -3,6 +3,7 @@
 package repository
 
 import (
+	"database/sql"
 	"strings"
 	"testing"
 	"time"
@@ -10,6 +11,39 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/stretchr/testify/require"
 )
+
+func TestPrepareUsageLogInsertPreservesRouteAuditFields(t *testing.T) {
+	upstream := "upstream-model"
+	chain := "client-model→target-model→upstream-model [cross_model_retry]"
+	prepared := prepareUsageLogInsert(&service.UsageLog{
+		Model:             "target-model",
+		RequestedModel:    "client-model",
+		UpstreamModel:     &upstream,
+		ModelMappingChain: &chain,
+	})
+
+	require.Equal(t, "target-model", prepared.args[4])
+	requested, ok := prepared.args[5].(sql.NullString)
+	require.True(t, ok)
+	require.True(t, requested.Valid)
+	require.Equal(t, "client-model", requested.String)
+	upstreamArg, ok := prepared.args[6].(sql.NullString)
+	require.True(t, ok)
+	require.Equal(t, upstream, upstreamArg.String)
+
+	columns := strings.Split(usageLogSelectColumns, ", ")
+	chainIndex := -1
+	for i, column := range columns {
+		if column == "model_mapping_chain" {
+			chainIndex = i - 1 // SELECT has id; INSERT args do not.
+			break
+		}
+	}
+	require.GreaterOrEqual(t, chainIndex, 0)
+	chainArg, ok := prepared.args[chainIndex].(sql.NullString)
+	require.True(t, ok)
+	require.Equal(t, chain, chainArg.String)
+}
 
 func TestSafeDateFormat(t *testing.T) {
 	tests := []struct {

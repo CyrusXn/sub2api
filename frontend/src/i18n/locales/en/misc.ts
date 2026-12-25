@@ -274,11 +274,15 @@ export default {
       },
       smart: {
         title: 'Smart selection',
-        description: 'Choose one or more platforms above, or leave all unchecked for any platform. Balanced is the default. Try Save money or Fast & stable, and optionally set required models, excluded groups, rate limits and a fallback.'
+        description: 'Select platforms or leave them unrestricted. Balanced is the default. Filters let you select models, exclude groups, set a rate range and pick a fallback group. For new keys, each group only needs one matching model.'
       },
       manual: {
         title: 'Manual selection',
-        description: 'Switch to Manual to add groups across platforms. Drag handles to reorder and use × to remove. Groups are skipped only if the model is missing or no account can serve it. You can also stay on Smart.'
+        description: 'Add groups across platforms. Drag to reorder or use × to remove. The requested model is tried in group order first. Fallback stays within the groups you add.'
+      },
+      crossModelFallback: {
+        title: 'Cross-provider fallback (always on)',
+        description: 'No extra switch is needed. The requested model is tried first, then authorized compatible alternatives are tried automatically. In Smart mode, selected models become the allowlist for requests and fallback. Select across groups; each group only needs one match. Providers may change. The actual model and group determine the charge.'
       },
       choose: {
         title: 'Choose your routing mode',
@@ -294,7 +298,7 @@ export default {
       },
       use: {
         title: 'Connect your client',
-        description: 'Click Use. Enter the API URL and key as shown for your client. Copy a model ID from the model catalog, send a short message and check the actual group and cost in Usage.'
+        description: 'Click Use, enter the API URL and key, and try a short message with an allowed model. Check the model, group and cost in Usage. Not all clients or endpoints support switching. Stateful requests and responses already in progress may not switch.'
       },
     }
   },

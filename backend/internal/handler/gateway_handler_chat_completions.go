@@ -258,6 +258,9 @@ func (h *GatewayHandler) ChatCompletions(c *gin.Context) {
 					cls.Message = "No available accounts: " + err.Error()
 				}
 				cls = customizeCompositeNoAccountResponse(c, schedAPIKey, err, cls)
+				if (cls.Status == 503 || cls.Status == 429) && middleware2.RetryCrossModel(c, nil) {
+					return
+				}
 				h.chatCompletionsErrorResponse(c, cls.Status, cls.ErrType, cls.Message)
 				return
 			}
@@ -661,6 +664,9 @@ func (h *GatewayHandler) chatCompletionsErrorResponse(c *gin.Context, status int
 
 // handleCCFailoverExhausted writes a failover-exhausted error in CC format.
 func (h *GatewayHandler) handleCCFailoverExhausted(c *gin.Context, lastErr *service.UpstreamFailoverError, streamStarted bool) {
+	if lastErr != nil && middleware2.RetryCrossModel(c, lastErr) {
+		return
+	}
 	if streamStarted && !service.TextStreamAwaitingOutput(c) {
 		return
 	}

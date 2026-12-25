@@ -909,6 +909,9 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 				cls := classifyNoAccountErrorFromGin(c, h.gatewayService, apiKey, reqModel, reqModel, requestPlatform)
 				cls = classifySelectionFailureError(err, cls)
 				cls = customizeCompositeNoAccountResponse(c, apiKey, err, cls)
+				if (cls.Status == 503 || cls.Status == 429) && middleware2.RetryCrossModel(c, nil) {
+					return
+				}
 				if !cls.ModelNotFound {
 					markOpsRoutingCapacityLimitedIfNoAvailable(c, err)
 				}
@@ -934,6 +937,9 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 			}
 			cls := classifyNoAccountErrorFromGin(c, h.gatewayService, apiKey, reqModel, reqModel, requestPlatform)
 			cls = customizeCompositeNoAccountResponse(c, apiKey, nil, cls)
+			if (cls.Status == 503 || cls.Status == 429) && middleware2.RetryCrossModel(c, nil) {
+				return
+			}
 			if !cls.ModelNotFound {
 				markOpsRoutingCapacityLimited(c)
 			}
@@ -1803,6 +1809,9 @@ func (h *OpenAIGatewayHandler) Messages(c *gin.Context) {
 				if err != nil {
 					cls := classifyOpenAICompatibleNoAccountErrorFromGin(c, h.gatewayService, apiKey, currentRoutingModel, reqModel)
 					cls = customizeCompositeNoAccountResponse(c, apiKey, err, cls)
+					if (cls.Status == 503 || cls.Status == 429) && middleware2.RetryCrossModel(c, nil) {
+						return
+					}
 					if !cls.ModelNotFound {
 						markOpsRoutingCapacityLimitedIfNoAvailable(c, err)
 					}
@@ -1825,6 +1834,9 @@ func (h *OpenAIGatewayHandler) Messages(c *gin.Context) {
 		if selection == nil || selection.Account == nil {
 			cls := classifyOpenAICompatibleNoAccountErrorFromGin(c, h.gatewayService, apiKey, currentRoutingModel, reqModel)
 			cls = customizeCompositeNoAccountResponse(c, apiKey, nil, cls)
+			if (cls.Status == 503 || cls.Status == 429) && middleware2.RetryCrossModel(c, nil) {
+				return
+			}
 			if !cls.ModelNotFound {
 				markOpsRoutingCapacityLimited(c)
 			}
@@ -2153,6 +2165,9 @@ func (h *OpenAIGatewayHandler) anthropicStreamingAwareError(c *gin.Context, stat
 
 // handleAnthropicFailoverExhausted maps upstream failover errors to Anthropic format.
 func (h *OpenAIGatewayHandler) handleAnthropicFailoverExhausted(c *gin.Context, failoverErr *service.UpstreamFailoverError, streamStarted bool) {
+	if failoverErr != nil && middleware2.RetryCrossModel(c, failoverErr) {
+		return
+	}
 	if failoverErr != nil {
 		applyRateLimitRetryAfter(c, failoverErr, h.cfg)
 	}
@@ -3291,6 +3306,14 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 	reqModel := strings.TrimSpace(gjson.GetBytes(firstMessage, "model").String())
 	if reqModel == "" {
 		closeOpenAIClientWS(wsConn, coderws.StatusPolicyViolation, "model is required in first response.create payload")
+		return
+	}
+	if apiKey.Routing != nil && apiKey.Routing.CrossModelFallbackEnabled() && middleware2.CrossModelSocketEnabled(c) && !middleware2.HasForcePlatform(c) {
+		var idle time.Duration
+		if h.cfg != nil {
+			idle = time.Duration(h.cfg.Gateway.OpenAIWS.IngressInterTurnIdleTimeoutSeconds) * time.Second
+		}
+		middleware2.ServeCrossModelSocket(c, wsConn, firstMessage, idle)
 		return
 	}
 	firstModelCandidates := requestmodel.FromBodyCandidates("", "application/json", firstMessage)
@@ -4499,6 +4522,9 @@ func (h *OpenAIGatewayHandler) handleConcurrencyError(c *gin.Context, err error,
 }
 
 func (h *OpenAIGatewayHandler) handleFailoverExhausted(c *gin.Context, failoverErr *service.UpstreamFailoverError, streamStarted bool) {
+	if failoverErr != nil && middleware2.RetryCrossModel(c, failoverErr) {
+		return
+	}
 	if service.ResponsesTextRecoveryActive(c) {
 		// 原连接上的最终失败不能套用备用请求的错误透传规则。
 		h.handleStreamingAwareError(c, http.StatusBadGateway, "upstream_error", "Upstream response could not be continued", true)
