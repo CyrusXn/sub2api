@@ -160,6 +160,8 @@ export function useOnboardingTour(options: OnboardingOptions) {
       advancing = true
       try {
         const active = tour.getActiveElement()
+        // 创建请求和弹窗退出动画期间，由创建成功回调负责翻页。
+        if (active?.matches('[data-tour="key-form-submit"]:disabled')) return
         if (tour.isFirstStep()) {
           if (router.currentRoute.value.path !== '/keys') await router.push('/keys')
           await nextTick()
@@ -366,17 +368,17 @@ export function useOnboardingTour(options: OnboardingOptions) {
 
       onHighlighted: (element, _step, { driver: tour }) => {
         if (isAdmin || !element) return
-        const dialog = element.closest('.modal-content')
-        if (!dialog) return
-        // driver 默认只跟踪窗口滚动，弹窗内部滚动和切换路由也会移动目标。
+        const container = element.closest('.modal-content, .table-scroll-container')
+        if (!container) return
+        // driver 默认只跟踪窗口滚动，弹窗和表格内部滚动也会移动目标。
         const refresh = () => tour.refresh()
         const observer = new ResizeObserver(refresh)
-        observer.observe(dialog)
+        observer.observe(container)
         observer.observe(element)
-        dialog.addEventListener('scroll', refresh, true)
+        document.addEventListener('scroll', refresh, true)
         stopTrackingForm = () => {
           observer.disconnect()
-          dialog.removeEventListener('scroll', refresh, true)
+          document.removeEventListener('scroll', refresh, true)
         }
         if (element instanceof HTMLInputElement) element.focus({ preventScroll: true })
       },
@@ -389,6 +391,9 @@ export function useOnboardingTour(options: OnboardingOptions) {
         cleanupClickListener()
 
         if (!isAdmin) {
+          if (element?.matches('[data-tour="copy-key"], [data-tour="use-key"]')) {
+            element.scrollIntoView({ block: 'center', inline: 'nearest' })
+          }
           // 手点入口和翻页打开的是同一个弹窗。未创建时，复制、使用两步只显示说明。
           if (element instanceof HTMLElement && element.matches('[data-tour="keys-create-btn"]')) {
             const tour = driverInstance

@@ -3,13 +3,6 @@
     <TablePageLayout>
       <template #filters>
         <div class="flex flex-col gap-3">
-          <div v-if="guideKey" class="flex items-center gap-3 rounded-xl bg-primary-50 p-3 text-sm dark:bg-primary-500/10">
-            <span class="min-w-0 flex-1 truncate font-medium">{{ guideKey.name }}</span>
-            <button type="button" class="btn btn-secondary btn-sm" data-tour="copy-key" @click="copyToClipboard(guideKey.key, guideKey.id)">
-              {{ copiedKeyId === guideKey.id ? t('keys.copied') : t('keys.copyToClipboard') }}
-            </button>
-            <button type="button" class="btn btn-primary btn-sm" data-tour="use-key" @click="useGuidedKey">{{ t('keys.useKey') }}</button>
-          </div>
           <div class="flex flex-wrap items-center gap-3">
             <SearchInput
               v-model="filterSearch"
@@ -110,9 +103,10 @@
 
       <template #table>
         <DataTable
+          ref="keysTable"
           :columns="columns"
-          :data="apiKeys"
-          :loading="loading"
+          :data="displayedApiKeys"
+          :loading="loading && !guideKey"
           selectable
           row-key="id"
           :selected-keys="selectedIds"
@@ -136,6 +130,7 @@
               </code>
               <button
                 @click="copyToClipboard(value, row.id)"
+                :data-tour="guideKey?.id === row.id ? 'copy-key' : undefined"
                 class="rounded-lg p-1 transition-colors hover:bg-gray-100 dark:hover:bg-dark-700"
                 :class="
                   copiedKeyId === row.id
@@ -416,6 +411,7 @@
               <!-- Use Key Button -->
               <button
                 @click="openUseKeyModal(row)"
+                :data-tour="guideKey?.id === row.id ? 'use-key' : undefined"
                 class="flex flex-col items-center gap-0.5 rounded-lg p-1.5 text-gray-500 transition-colors hover:bg-green-50 hover:text-green-600 dark:hover:bg-green-900/20 dark:hover:text-green-400"
               >
                 <Icon name="terminal" size="sm" />
@@ -1289,11 +1285,25 @@ const toggleColumn = (key: string) => {
 
 const isColumnVisible = (key: string) => !hiddenColumns.has(key)
 
+const keysTable = ref<InstanceType<typeof DataTable> | null>(null)
+const guideKey = ref<ApiKey | null>(null)
+watch(() => onboardingStore.getDriverInstance(), driver => {
+  if (!driver) guideKey.value = null
+})
+
 const columns = computed<Column[]>(() =>
-  allColumns.value.filter((col) => ALWAYS_VISIBLE_COLUMNS.has(col.key) || !hiddenColumns.has(col.key))
+  allColumns.value.filter((col) =>
+    ALWAYS_VISIBLE_COLUMNS.has(col.key) || isColumnVisible(col.key) || (col.key === 'key' && guideKey.value)
+  )
 )
 
 const apiKeys = ref<ApiKey[]>([])
+// 只在指引期间置顶新行，避免被分页、筛选或列表刷新隐藏，不改变实际勾选和排序。
+const displayedApiKeys = computed(() => {
+  const created = guideKey.value
+  if (!created) return apiKeys.value
+  return [created, ...apiKeys.value.filter(key => key.id !== created.id)]
+})
 const selectedIds = ref<number[]>([])
 const showBulkEditModal = ref(false)
 const selectedApiKeys = computed(() => apiKeys.value.filter((key) => selectedIds.value.includes(key.id)))
@@ -1335,10 +1345,6 @@ const filterSearch = ref('')
 const filterStatus = ref('')
 const filterGroupId = ref<string | number>('')
 
-const guideKey = ref<ApiKey | null>(null)
-watch(() => onboardingStore.getDriverInstance(), driver => {
-  if (!driver) guideKey.value = null
-})
 const showCreateModal = ref(false)
 const showEditModal = ref(false)
 const singleGroupId = ref<number | null>(null)
@@ -1627,12 +1633,7 @@ const loadPublicSettings = async () => {
 const openUseKeyModal = (key: ApiKey) => {
   selectedKey.value = key
   showUseKeyModal.value = true
-}
-
-const useGuidedKey = () => {
-  if (!guideKey.value) return
-  openUseKeyModal(guideKey.value)
-  onboardingStore.getDriverInstance()?.destroy()
+  if (guideKey.value?.id === key.id) onboardingStore.getDriverInstance()?.destroy()
 }
 
 const closeUseKeyModal = () => {
@@ -1854,15 +1855,14 @@ const handleSubmit = async () => {
         routing
       )
       appStore.showSuccess(t('keys.keyCreatedSuccess'))
-      // Only advance tour if active, on submit step, and creation succeeded
       if (onboardingStore.isCurrentStep('[data-tour="key-form-submit"]')) {
-        // 列表可能被搜索、分页或隐藏列过滤，始终只引导使用本次创建的密钥。
         guideKey.value = { ...created, group: created.group ?? groups.value.find(group => group.id === created.group_id) }
       }
     }
     const guideCreated = !showEditModal.value && guideKey.value !== null && onboardingStore.isCurrentStep('[data-tour="key-form-submit"]')
     closeModals()
     if (guideCreated) {
+      keysTable.value?.tableWrapperEl?.scrollTo(0, 0)
       void loadApiKeys()
       await onboardingStore.nextStep(250)
     } else if (workspaceReturn) {

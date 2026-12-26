@@ -169,7 +169,7 @@ const DataTableStub = {
       <button data-test="sort-current-concurrency" @click="$emit('sort', 'current_concurrency', 'asc')">
         Sort Current Concurrency
       </button>
-      <div v-for="row in data" :key="row.id">
+      <div v-for="row in data" :key="row.id" :data-row-id="row.id">
         <div
           v-if="columns.some((col) => col.key === 'id')"
           data-test="key-id"
@@ -177,6 +177,9 @@ const DataTableStub = {
           <slot name="cell-id" :value="row.id" :row="row" />
         </div>
         <slot name="cell-name" :value="row.name" :row="row" />
+        <div v-if="columns.some((col) => col.key === 'key')" data-test="key-cell">
+          <slot name="cell-key" :value="row.key" :row="row" />
+        </div>
         <div data-test="group-cell"><slot name="cell-group" :row="row" /></div>
         <div data-test="row-actions"><slot name="cell-actions" :row="row" /></div>
         <div data-test="current-concurrency">
@@ -953,18 +956,29 @@ describe('user KeysView column settings', () => {
       expect(vi.mocked(keysAPI.create).mock.calls[0][8]).toEqual({ mode: 'manual', group_ids: [2, 1], cross_model_fallback: true })
     })
 
-    it('引导只在创建成功后前进，分页时仍可操作新密钥', async () => {
+    it.each([true, false])('引导只定位新密钥行的复制和使用按钮，当前页包含新密钥：%s', async (included) => {
+      if (!included) localStorage.setItem('api-key-hidden-columns', '["key"]')
       const wrapper = await openCreate(false)
+      const savedColumns = localStorage.getItem('api-key-hidden-columns')
+      expect(wrapper.find('[data-tour="copy-key"]').exists()).toBe(false)
       isCurrentStep.mockReturnValue(true)
-      vi.mocked(keysAPI.create).mockRejectedValueOnce(new Error('failed')).mockResolvedValueOnce({ ...createApiKey(), id: 33, name: 'Guide key' })
+      const created = { ...createApiKey(), id: 33, name: 'Guide key', key: 'guide-example' }
+      vi.mocked(keysAPI.create).mockRejectedValueOnce(new Error('failed')).mockResolvedValueOnce(created)
       await wrapper.get('#key-form').trigger('submit')
       await flushPromises()
       expect(nextStep).not.toHaveBeenCalled()
+      listKeys.mockResolvedValueOnce({ items: included ? [createApiKey(), created] : [createApiKey()], total: 2 })
       await wrapper.get('#key-form').trigger('submit')
       await flushPromises()
       expect(nextStep).toHaveBeenCalledOnce()
-      expect(wrapper.get('[data-tour="copy-key"]').element.parentElement?.textContent).toContain('Guide key')
-      expect(wrapper.find('[data-tour="use-key"]').exists()).toBe(true)
+      expect(wrapper.findAll('[data-row-id="33"]')).toHaveLength(1)
+      const row = wrapper.get('[data-row-id="33"]')
+      expect(wrapper.findAll('[data-tour="copy-key"], [data-tour="use-key"]')).toHaveLength(2)
+      await row.get('[data-test="key-cell"] button[data-tour="copy-key"]').trigger('click')
+      expect(copyToClipboard).toHaveBeenCalledWith(created.key, 'keys.copied')
+      await row.get('[data-test="row-actions"] button[data-tour="use-key"]').trigger('click')
+      expect(wrapper.findComponent({ name: 'UseKeyModal' }).props('apiKey')).toBe(created.key)
+      expect(localStorage.getItem('api-key-hidden-columns')).toBe(savedColumns)
     })
 
     it('不接受任意外部回跳地址，也不自动弹出创建窗口', async () => {

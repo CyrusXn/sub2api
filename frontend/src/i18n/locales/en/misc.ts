@@ -298,11 +298,11 @@ export default {
       },
       copy: {
         title: 'Copy the key',
-        description: 'After creating a key, click Copy next to it. Keep it private and never post it in a chat or commit it to a repository.'
+        description: 'Find your new key in the list and click the copy icon next to it. Keep it private and never post it in a chat or commit it to a repository.'
       },
       use: {
         title: 'Connect your client',
-        description: 'Click Use, enter the API URL and key, and try a short message with an allowed model. Check the model, group and cost in Usage. Not all clients or endpoints support switching. Stateful requests and responses already in progress may not switch.'
+        description: 'Click Use Key in the same row, enter the API URL and key, and try a short message with an allowed model. Check the model, group and cost in Usage. Not all clients or endpoints support switching. Stateful requests and responses already in progress may not switch.'
       },
     }
   },
