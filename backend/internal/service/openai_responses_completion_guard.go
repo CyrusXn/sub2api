@@ -84,11 +84,14 @@ func (s *OpenAIGatewayService) newOpenAIResponsesCompletionFailover(c *gin.Conte
 func (s *OpenAIGatewayService) writeOpenAIResponsesReadFailure(ctx context.Context, c *gin.Context, account *Account, passthrough bool, resp *http.Response, responseID, model, canonicalModel string, createdAt int64, cause error) error {
 	code, message := classifyOpenAIUpstreamStreamReadError(cause)
 	payload, _ := json.Marshal(gin.H{"error": gin.H{"type": "upstream_error", "code": code, "message": message}})
-	s.recordOpenAIStreamUpstreamError(c, account, passthrough, resp.Header.Get("x-request-id"), "stream_read_error", payload, message)
+	// 透传和原生流共用一个诊断入口；客户端已取消时不归因给上游。
+	if ctx != nil && ctx.Err() != nil || c.Request != nil && c.Request.Context().Err() != nil {
+		return cause
+	}
+	s.recordOpenAIStreamReadErrorAfterOutput(c, account, passthrough, resp.Header.Get("x-request-id"), cause)
 	MarkOpsStreamFailure(c, "upstream_error", code, message, http.StatusBadGateway)
 	// 正文后不能重放，但上游断流仍须冷却实际发送的模型；客户端取消不归因到账号。
-	if account != nil && account.Platform == PlatformOpenAI && (ctx == nil || ctx.Err() == nil) &&
-		(c.Request == nil || c.Request.Context().Err() == nil) {
+	if account != nil && account.Platform == PlatformOpenAI {
 		s.coolOpenAIAccountModelAfterFailure(ctx, account, canonicalModel)
 	}
 	// 读取可能在上一帧的空行之前中断，先封帧，避免失败事件被并入上一条 data。

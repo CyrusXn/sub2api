@@ -14,7 +14,7 @@
           />
           <AccountTableActions
             :loading="loading"
-            @refresh="handleManualRefresh"
+            @refresh="handleManualRefresh()"
             @create="showCreate = true"
           >
             <template #after>
@@ -345,7 +345,7 @@
               :account="row"
               :today-stats="todayStatsByAccountId[String(row.id)] ?? null"
               :today-stats-loading="todayStatsLoading"
-              :manual-refresh-token="usageManualRefreshToken"
+              :manual-refresh-token="row.platform === 'openai' ? openAIManualRefreshToken : usageManualRefreshToken"
               :batched-usage="usageBatchByAccountId[String(row.id)] ?? null"
               :batched-usage-error="usageBatchErrorByAccountId[String(row.id)] ?? null"
               :batched-usage-loading="usageBatchLoadingByAccountId[String(row.id)] === true"
@@ -852,7 +852,7 @@ const autoRefreshIntervals = [5, 10, 15, 30] as const
 const accountAutoRefresh = useAutoRefresh({
   storageKey: AUTO_REFRESH_STORAGE_KEY,
   intervals: autoRefreshIntervals,
-  onRefresh: () => handleManualRefresh(),
+  onRefresh: () => handleManualRefresh(true),
   shouldPause: () => loading.value,
 })
 const {
@@ -870,6 +870,7 @@ const todayStatsReqSeq = ref(0)
 const pendingTodayStatsRefresh = ref(false)
 const pendingUpstreamBillingRefresh = ref(false)
 const usageManualRefreshToken = ref(0)
+const openAIManualRefreshToken = ref(0)
 
 const desktopViewportQuery = '(min-width: 768px)'
 const isDesktopViewport = ref(
@@ -885,8 +886,8 @@ const usageBatchRequestTokenByAccountId = ref<Record<string, number>>({})
 const usageBatchCache = new Map<number, { data: AccountUsageInfo; ts: number; refreshKey: string }>()
 const USAGE_BATCH_CACHE_TTL = 5 * 60 * 1000
 const pendingUsageBatchIds = new Set<number>()
+const pendingForcedUsageBatchIds = new Set<number>()
 let usageBatchFlushTimer: ReturnType<typeof setTimeout> | null = null
-let queuedUsageBatchForce = false
 let usageBatchRequestToken = 0
 
 const buildDefaultTodayStats = (): WindowStats => ({
@@ -932,14 +933,11 @@ const handleAccountUsageLoaded = (accountID: number, usage: AccountUsageInfo) =>
   setUsageBatchState(accountID, usage, null)
 }
 
-const flushQueuedUsageBatch = async () => {
-  usageBatchFlushTimer = null
-  const accountIDs = Array.from(pendingUsageBatchIds)
-  const force = queuedUsageBatchForce
-  const refreshKeys = new Map(accounts.value.map(account => [account.id, buildAccountUsageRefreshKey(account)]))
-  pendingUsageBatchIds.clear()
-  queuedUsageBatchForce = false
-
+const flushUsageBatchGroup = async (
+  accountIDs: number[],
+  force: boolean,
+  refreshKeys: Map<number, string>
+) => {
   if (accountIDs.length === 0) return
 
   const requestTokensByAccount = accountIDs.reduce<Record<string, number>>((acc, accountID) => {
@@ -993,6 +991,24 @@ const flushQueuedUsageBatch = async () => {
   }
 }
 
+const flushQueuedUsageBatch = async () => {
+  usageBatchFlushTimer = null
+  const normalIDs = Array.from(pendingUsageBatchIds)
+  const forcedIDs = Array.from(pendingForcedUsageBatchIds)
+  const refreshKeys = new Map(accounts.value.map(account => [account.id, buildAccountUsageRefreshKey(account)]))
+  pendingUsageBatchIds.clear()
+  pendingForcedUsageBatchIds.clear()
+
+  const tasks: Promise<void>[] = []
+  if (normalIDs.length > 0) {
+    tasks.push(flushUsageBatchGroup(normalIDs, false, refreshKeys))
+  }
+  if (forcedIDs.length > 0) {
+    tasks.push(flushUsageBatchGroup(forcedIDs, true, refreshKeys))
+  }
+  await Promise.all(tasks)
+}
+
 const queueBatchedUsage = (account: Account, options?: { force?: boolean }) => {
   if (!isDesktopViewport.value) return
   if (!accountSupportsBatchUsage(account)) return
@@ -1003,7 +1019,7 @@ const queueBatchedUsage = (account: Account, options?: { force?: boolean }) => {
 
   if (force) {
     usageBatchCache.delete(cacheKey)
-  } else {
+  } else if (!pendingForcedUsageBatchIds.has(cacheKey)) {
     const cached = usageBatchCache.get(cacheKey)
     if (cached && cached.refreshKey === buildAccountUsageRefreshKey(account) && Date.now() - cached.ts < USAGE_BATCH_CACHE_TTL) {
       setUsageBatchState(cacheKey, cached.data, null)
@@ -1021,8 +1037,12 @@ const queueBatchedUsage = (account: Account, options?: { force?: boolean }) => {
     [key]: ++usageBatchRequestToken
   }
   setUsageBatchLoading(cacheKey, true)
-  pendingUsageBatchIds.add(cacheKey)
-  queuedUsageBatchForce = queuedUsageBatchForce || force
+  if (force) {
+    pendingUsageBatchIds.delete(cacheKey)
+    pendingForcedUsageBatchIds.add(cacheKey)
+  } else if (!pendingForcedUsageBatchIds.has(cacheKey)) {
+    pendingUsageBatchIds.add(cacheKey)
+  }
 
   if (usageBatchFlushTimer !== null) return
   usageBatchFlushTimer = setTimeout(() => {
@@ -1699,13 +1719,15 @@ const syncAccountRefs = (nextAccount: Account) => {
 }
 
 let pageRefreshPromise: Promise<void> | null = null
-const handleManualRefresh = () => {
+const handleManualRefresh = (automatic = false) => {
   if (pageRefreshPromise) return pageRefreshPromise
   // 两种入口共用完整刷新链路，倍率和余额探测完成前不重入下一轮。
   pageRefreshPromise = (async () => {
     try {
       await loadUpstreamBillingProbeGlobalState()
       await load({ refreshUpstreamBilling: false })
+      // OpenAI 自动刷新只更新用量快照有变动的行，避免每轮都强制探测全部账号。
+      if (!automatic) openAIManualRefreshToken.value += 1
       usageManualRefreshToken.value += 1
       await refreshVisibleUpstreamBillingRates({ force: true })
     } finally {
@@ -1777,6 +1799,7 @@ const syncPendingListChanges = async () => {
   hasPendingListSync.value = false
   await load()
   // Keep behavior consistent with manual refresh.
+  openAIManualRefreshToken.value += 1
   usageManualRefreshToken.value += 1
 }
 
@@ -2814,6 +2837,7 @@ onUnmounted(() => {
     usageBatchFlushTimer = null
   }
   pendingUsageBatchIds.clear()
+  pendingForcedUsageBatchIds.clear()
   window.removeEventListener('scroll', handleScroll, true)
   window.removeEventListener('resize', handleViewportResize)
   document.removeEventListener('click', handleClickOutside)

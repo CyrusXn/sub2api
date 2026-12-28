@@ -79,7 +79,7 @@ func TestOpenAIEncryptedHistoryHTTPRecovery(t *testing.T) {
 				require.Equal(t, "keep-summary", gjson.GetBytes(retry, "input.0.summary.0.text").String())
 				require.Equal(t, "keep-message", gjson.GetBytes(retry, "input.1.content").String())
 				require.Equal(t, "keep-tool-result", gjson.GetBytes(retry, "input.2.output").String())
-				require.NotEmpty(t, svc.sessionInvalidEncryptedContentDigests(0, "ingress-encrypted-recovery"), "HTTP bridge 必须按 ingress 会话键记录和读取")
+				require.NotEmpty(t, svc.invalidEncryptedContentDigestsForAccount(0, "ingress-encrypted-recovery", 0, account.ID), "HTTP bridge 必须按 ingress 会话键记录和读取")
 				upstream.responses = append(upstream.responses, response(200, success))
 				_, err = svc.Forward(context.Background(), newContext(), account, []byte(input))
 				require.NoError(t, err)

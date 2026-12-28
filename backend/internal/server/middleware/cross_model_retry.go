@@ -123,7 +123,7 @@ func CrossModelRetryPending(c *gin.Context) bool {
 // RetryCrossModel 必须在写错误响应前调用；正常返回、已开始的流和普通 HTTP 错误不触发。
 func RetryCrossModel(c *gin.Context, failure *service.UpstreamFailoverError) bool {
 	placeholderOnly := c != nil && service.TextStreamPlaceholderOnly(c)
-	if c == nil || c.Writer == nil || c.Writer.Written() && !placeholderOnly || c.IsAborted() || service.IsResponseCommitted(c) || service.IsForceCacheBilling(c.Request.Context()) || service.ResponsesTextRecoveryActive(c) {
+	if c == nil || c.Request == nil || c.Writer == nil || c.Writer.Written() && !placeholderOnly || c.IsAborted() || service.IsResponseCommitted(c) || service.IsForceCacheBilling(c.Request.Context()) || service.ResponsesTextRecoveryActive(c) {
 		return false
 	}
 	v, _ := c.Get(crossAttemptKey)

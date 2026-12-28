@@ -274,7 +274,7 @@ func TestUpstreamModelCooldownGeminiStreamUsesConfirmedStatus(t *testing.T) {
 			c, mr, a, groupID := newUpstreamModelCooldownTestAttempt(t, PlatformGemini, "/v1beta/models/actual-model:streamGenerateContent")
 			ensureTextStreamTiming(c, time.Now())
 			resp := &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: io.NopCloser(strings.NewReader("data: " + tc.payload + "\n\n"))}
-			_, err := new(GeminiMessagesCompatService).handleNativeStreamingResponse(c, resp, time.Now(), false, a, "test")
+			_, err := new(GeminiMessagesCompatService).handleNativeStreamingResponse(c, resp, time.Now(), false, a, "test", nil)
 			var failover *UpstreamFailoverError
 			require.Equal(t, tc.want, errors.As(err, &failover) && failover.ShouldRetryNextAccount())
 			require.Equal(t, tc.want, mr.Exists(upstreamModelRouteKey(groupID, "client-model")))
@@ -325,7 +325,8 @@ func TestUpstreamModelCooldownGeminiCompatErrorsAndIdle(t *testing.T) {
 				t.Run(tc.name, func(t *testing.T) {
 					c, mr, account, groupID := newUpstreamModelCooldownTestAttempt(t, PlatformGemini, "/v1beta/models/actual-model:streamGenerateContent")
 					c.Request.URL.Path = map[string]string{"chat": "/v1/chat/completions", "responses": "/v1/responses", "messages": "/v1/messages"}[protocol]
-					ensureTextStreamTiming(c, time.Now())
+					// 验证占位前的 HTTP 切号，避免随机占位先于一秒空闲超时提交响应。
+					ensureTextStreamTiming(c, time.Now()).placeholderDelay = TextStreamPlaceholderMaxDelay
 					var body io.ReadCloser
 					if tc.payload == "" {
 						r, w := io.Pipe()
@@ -435,7 +436,7 @@ func TestUpstreamModelCooldownGeminiNativeIdle(t *testing.T) {
 	resp := &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: r}
 	s := &GeminiMessagesCompatService{cfg: &config.Config{}}
 	s.cfg.Gateway.StreamDataIntervalTimeout = 1
-	_, err := s.handleNativeStreamingResponse(c, resp, time.Now(), false, a, "test")
+	_, err := s.handleNativeStreamingResponse(c, resp, time.Now(), false, a, "test", nil)
 	var failover *UpstreamFailoverError
 	require.ErrorAs(t, err, &failover)
 	require.Equal(t, http.StatusGatewayTimeout, failover.StatusCode)
@@ -446,7 +447,7 @@ func TestUpstreamModelCooldownGeminiNativeIdle(t *testing.T) {
 
 func TestUpstreamModelCooldownClaudeIdleBeforeText(t *testing.T) {
 	c, mr, a, groupID := newUpstreamModelCooldownTestAttempt(t, PlatformAnthropic, "/v1/messages")
-	ensureTextStreamTiming(c, time.Now())
+	ensureTextStreamTiming(c, time.Now()).placeholderDelay = TextStreamPlaceholderMaxDelay
 	r, w := io.Pipe()
 	defer r.Close()
 	defer w.Close()

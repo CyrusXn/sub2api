@@ -238,13 +238,15 @@ func (s *OpenAIGatewayService) openAIFirstOutputTimeout(reasoningEffort string) 
 	}
 	seconds := s.cfg.Gateway.OpenAIFirstOutputTimeoutSeconds
 	switch strings.ToLower(strings.TrimSpace(reasoningEffort)) {
-	case "high", "xhigh", "max":
+	case "high", "xhigh", "max", ReasoningEffortPersistent:
 		if override := s.cfg.Gateway.OpenAIHighEffortFirstOutputTimeoutSeconds; override > 0 {
 			seconds = override
 		}
 	}
 	return time.Duration(seconds) * time.Second
 }
+
+const OpenAIFirstOutputTimeoutReason GatewayFailureReason = "first_output_timeout"
 
 // newOpenAIFirstOutputTimeoutError records the timeout as an upstream attempt
 // and returns the failover error. proxyID/proxyName are supplied by the caller
@@ -285,7 +287,7 @@ func (s *OpenAIGatewayService) newOpenAIFirstOutputTimeoutError(
 	return &UpstreamFailoverError{
 		StatusCode: http.StatusGatewayTimeout, Stage: GatewayFailureStageInference, Scope: GatewayFailureScopeAccount,
 		ResponseBody:    []byte(`{"error":{"type":"first_output_timeout","message":"Upstream produced no output before the deadline"}}`),
-		ResponseHeaders: responseHeaders.Clone(), SafeToFailoverAfterWrite: true,
+		ResponseHeaders: responseHeaders.Clone(), SafeToFailoverAfterWrite: true, Reason: OpenAIFirstOutputTimeoutReason,
 	}
 }
 

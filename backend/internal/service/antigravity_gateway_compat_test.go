@@ -22,24 +22,31 @@ import (
 
 func TestAntigravityCompatFailsOverAfterPlaceholderBeforeSemanticOutput(t *testing.T) {
 	gin.SetMode(gin.TestMode)
-	svc := newAntigravityCompatService(config.GatewayConfig{MaxLineSize: defaultMaxLineSize}, nil)
-	started := time.Now().Add(-4 * time.Second)
-	c, recorder := newAntigravityCompatContext(http.MethodPost, "/v1/responses", nil)
-	SetTextStreamRequestStart(c, started, "claude-sonnet-4-5")
-	reader, writer := io.Pipe()
-	go func() {
-		time.Sleep(20 * time.Millisecond)
-		_ = writer.CloseWithError(io.ErrUnexpectedEOF)
-	}()
-	resp := &http.Response{StatusCode: http.StatusOK, Body: reader}
-	_, err := svc.handleAntigravityCompatStreamWithKeepaliveInterval(c, resp, started, "claude-sonnet-4-5",
-		newAntigravityResponsesStreamAdapter("claude-sonnet-4-5"), "test", time.Second, 10*time.Second)
-	var failoverErr *UpstreamFailoverError
-	require.ErrorAs(t, err, &failoverErr)
-	require.Contains(t, recorder.Body.String(), "event: response.output_text.delta\n")
-	require.Contains(t, recorder.Body.String(), `"delta":" "`)
-	require.NotNil(t, TextStreamFirstPacketMs(c), "placeholder starts the usage-log first-character timer")
-	require.True(t, TextStreamAwaitingOutput(c), "placeholder must not mark semantic output")
+	synctest.Test(t, func(t *testing.T) {
+		svc := newAntigravityCompatService(config.GatewayConfig{MaxLineSize: defaultMaxLineSize}, nil)
+		started := time.Now()
+		c, recorder := newAntigravityCompatContext(http.MethodPost, "/v1/responses", nil)
+		SetTextStreamRequestStart(c, started, "claude-sonnet-4-5")
+		reader, writer := io.Pipe()
+		defer reader.Close()
+		go func() {
+			// 让虚拟时钟越过所有可能的占位延迟，但不触发正文前超时。
+			time.Sleep(TextStreamPlaceholderMaxDelay + time.Millisecond)
+			_ = writer.CloseWithError(io.ErrUnexpectedEOF)
+		}()
+		resp := &http.Response{StatusCode: http.StatusOK, Body: reader}
+		result, err := svc.handleAntigravityCompatStreamWithKeepaliveInterval(c, resp, started, "claude-sonnet-4-5",
+			newAntigravityResponsesStreamAdapter("claude-sonnet-4-5"), "test", time.Second, 10*time.Second)
+		var failoverErr *UpstreamFailoverError
+		require.ErrorAs(t, err, &failoverErr)
+		require.Nil(t, result)
+		require.Equal(t, 1, strings.Count(recorder.Body.String(), "event: response.output_text.delta\n"))
+		require.Contains(t, recorder.Body.String(), `"delta":" "`)
+		require.NotContains(t, recorder.Body.String(), "event: response.failed")
+		require.NotContains(t, recorder.Body.String(), "event: response.completed")
+		require.NotNil(t, TextStreamFirstPacketMs(c), "placeholder starts the usage-log first-character timer")
+		require.True(t, TextStreamAwaitingOutput(c), "placeholder must not mark semantic output")
+	})
 }
 
 type antigravityCompatTokenCache struct {
@@ -201,7 +208,7 @@ func TestAntigravityCompatToolSchemaItemsMatchSelectedType(t *testing.T) {
 			upstream := &queuedHTTPUpstreamStub{
 				responses: []*http.Response{antigravityCompatSuccessResponse()},
 				onCall: func(req *http.Request, _ *queuedHTTPUpstreamStub) {
-					forwarded, err = io.ReadAll(req.Body)
+					forwarded, err = readUpstreamRequestBody(req)
 					require.NoError(t, err)
 				},
 			}
@@ -312,7 +319,7 @@ func TestAntigravitySystemIdentityAcrossProtocols(t *testing.T) {
 						upstream := &queuedHTTPUpstreamStub{
 							responses: []*http.Response{antigravityCompatSuccessResponse()},
 							onCall: func(req *http.Request, _ *queuedHTTPUpstreamStub) {
-								forwarded, err = io.ReadAll(req.Body)
+								forwarded, err = readUpstreamRequestBody(req)
 								require.NoError(t, err)
 							},
 						}
@@ -415,7 +422,7 @@ func TestAntigravitySystemIdentityMultipleBlocksForward(test *testing.T) {
 					upstream := &queuedHTTPUpstreamStub{
 						responses: []*http.Response{antigravityCompatSuccessResponse()},
 						onCall: func(req *http.Request, _ *queuedHTTPUpstreamStub) {
-							forwarded, err = io.ReadAll(req.Body)
+							forwarded, err = readUpstreamRequestBody(req)
 							require.NoError(test, err)
 						},
 					}
@@ -951,14 +958,18 @@ func TestAntigravityCompatEmptyStreamTriggersFailover(t *testing.T) {
 }
 
 func TestAntigravityZeroOutputBilledTerminal(t *testing.T) {
-	for _, path := range []string{"chat", "responses", "messages", "gemini", "buffered"} {
+	for _, path := range []string{"chat", "responses", "responses_stop", "messages", "gemini", "buffered"} {
 		t.Run(path, func(t *testing.T) {
 			svc := newAntigravityCompatService(config.GatewayConfig{MaxLineSize: defaultMaxLineSize}, nil)
 			c, rec := newAntigravityCompatContext(http.MethodPost, "/", nil)
 			started := time.Now()
-			ensureTextStreamTiming(c, started)
+			ensureTextStreamTiming(c, started).placeholderDelay = TextStreamPlaceholderMaxDelay
+			terminal := `"promptFeedback":{"blockReason":"SAFETY"}`
+			if path == "responses_stop" {
+				terminal = `"candidates":[{"finishReason":"STOP"}]`
+			}
 			resp := &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(
-				`data: {"response":{"responseId":"resp_usage","promptFeedback":{"blockReason":"SAFETY"},"usageMetadata":{"promptTokenCount":8,"cachedContentTokenCount":3}}}` + "\n\n"))}
+				`data: {"response":{"responseId":"resp_usage",` + terminal + `,"usageMetadata":{"promptTokenCount":8,"cachedContentTokenCount":3}}}` + "\n\n"))}
 			const model = "gemini-3.1-pro-high"
 			var result *antigravityStreamResult
 			var err error
@@ -966,9 +977,22 @@ func TestAntigravityZeroOutputBilledTerminal(t *testing.T) {
 			case "chat":
 				result, err = svc.handleChatCompletionsStreamingFromAntigravity(c, resp, started, model, true)
 				require.Contains(t, rec.Body.String(), `"prompt_tokens":8`)
-			case "responses":
+			case "responses", "responses_stop":
 				result, err = svc.handleResponsesStreamingFromAntigravity(c, resp, started, model)
-				require.Contains(t, rec.Body.String(), "response.completed")
+				out := rec.Body.String()
+				if path == "responses_stop" {
+					require.Equal(t, 1, strings.Count(out, "event: response.completed\n"))
+					require.NotContains(t, out, "response.incomplete")
+				} else {
+					// 安全拒绝属于已计费的内容过滤终态，不能伪装成正常完成。
+					require.Equal(t, 1, strings.Count(out, "event: response.incomplete\n"))
+					require.Contains(t, out, `"status":"incomplete"`)
+					require.Contains(t, out, `"reason":"content_filter"`)
+					require.NotContains(t, out, "response.completed")
+				}
+				require.NotContains(t, out, "response.failed")
+				require.Contains(t, out, `"input_tokens":8`)
+				require.Contains(t, out, `"cached_tokens":3`)
 			case "messages":
 				result, err = svc.handleClaudeStreamingResponse(c, resp, started, model)
 				require.Contains(t, rec.Body.String(), "message_stop")

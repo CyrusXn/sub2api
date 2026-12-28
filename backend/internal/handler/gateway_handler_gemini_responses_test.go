@@ -372,6 +372,10 @@ func testCompatResponsesRecoveryOverHTTP(t *testing.T, wave *recoveryReplayWave)
 			defer allowFault()
 			client := srv.Client()
 			client.Timeout = 7 * time.Second
+			if tc.candidateFault == "slow_header" {
+				// 此用例会刻意等过完整占位窗口，再给后续恢复请求保留原有预算。
+				client.Timeout += service.TextStreamPlaceholderMaxDelay + 300*time.Millisecond
+			}
 			type result struct {
 				status    int
 				frames    []string

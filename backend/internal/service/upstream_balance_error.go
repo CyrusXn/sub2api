@@ -95,7 +95,8 @@ func isOpenAIExplicitUpstreamError(body []byte) bool {
 // 泛型 invalid_request_error 不能覆盖明确的上游欠费、模型缺失或配额信号；
 // 反之明确的上下文/参数错误不能因被包装成 429/5xx 而处罚账号。
 func isOpenAIRequestError(status int, message string, body []byte) bool {
-	if hasOpenAIExplicitRequestErrorCode(body) {
+	// 绑定原账号的历史只能在原账号做一次自包含恢复，不能换号继续发送。
+	if hasOpenAIExplicitRequestErrorCode(body) || isOpenAIAccountBoundHistoryError(status, body) {
 		return true
 	}
 	if isUpstreamInsufficientBalanceError(status, body) ||

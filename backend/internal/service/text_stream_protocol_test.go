@@ -212,7 +212,7 @@ func TestSpeedFenjueGeminiPlaceholderThenError(t *testing.T) {
 			svc := &GeminiMessagesCompatService{}
 			var err error
 			if native {
-				_, err = svc.handleNativeStreamingResponse(c, resp, time.Now(), false, &Account{ID: 1}, "")
+				_, err = svc.handleNativeStreamingResponse(c, resp, time.Now(), false, &Account{ID: 1}, "", nil)
 			} else {
 				_, err = svc.handleStreamingResponse(c, resp, time.Now(), "gemini-test")
 			}

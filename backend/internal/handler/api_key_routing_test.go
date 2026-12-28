@@ -4,6 +4,7 @@ package handler
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -73,6 +74,97 @@ func (r routeAccountsRepo) ListSchedulable(context.Context) ([]service.Account, 
 
 func (r routeAccountsRepo) ListActive(context.Context) ([]service.Account, error) {
 	return r.accounts, nil
+}
+
+type routedBillingRates struct {
+	service.UserGroupRateRepository
+	overrides map[int64]float64
+}
+
+func (r routedBillingRates) GetByUserID(context.Context, int64) (map[int64]float64, error) {
+	return r.overrides, nil
+}
+
+func (r routedBillingRates) GetByUserAndGroup(_ context.Context, _, groupID int64) (*float64, error) {
+	rate, ok := r.overrides[groupID]
+	if !ok {
+		return nil, nil
+	}
+	return &rate, nil
+}
+
+// 同一密钥、账号和模型轮流命中两个分组，共用倍率缓存，防止按密钥首组或账号统一计费。
+func TestKeyRoutingEffectiveGroupCharge(t *testing.T) {
+	const model = "gpt-5.2"
+	for _, mode := range []string{"manual", "smart", "legacy"} {
+		for _, override := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/override=%t", mode, override), func(t *testing.T) {
+				ctx := context.Background()
+				cfg := &config.Config{RunMode: config.RunModeStandard}
+				cfg.Default.RateMultiplier = 9
+				repo := routeKeyRepo{newWSGroupPricingAPIKeyRepoStub(.2)}
+				key := &repo.apiKey
+				key.Group = &repo.group
+				key.User.Balance = 100
+				second := repo.group
+				second.ID++
+				second.RateMultiplier = .8
+				ids := []int64{repo.group.ID, second.ID}
+				if mode == "manual" {
+					key.Routing = &service.APIKeyRouting{Mode: mode, GroupIDs: ids}
+				}
+				if mode == "smart" {
+					key.Routing = &service.APIKeyRouting{Mode: mode, Preference: "economy"}
+				}
+				account := service.Account{ID: 9912, GroupIDs: ids, Platform: service.PlatformOpenAI, Type: service.AccountTypeAPIKey, Status: service.StatusActive, Schedulable: true, Concurrency: 1,
+					Credentials: map[string]any{"api_key": "fixture", "model_mapping": map[string]any{model: model}}}
+				rates := routedBillingRates{}
+				wantSecond := .8
+				if override {
+					wantSecond = .55
+					rates.overrides = map[int64]float64{second.ID: wantSecond}
+				}
+				keys := service.NewAPIKeyService(repo, &cachedBillingUserRepo{balance: 100}, routeGroupsRepo{groups: []service.Group{repo.group, second}}, &progressSnapshotRepo{}, rates, nil, cfg)
+				keys.ConfigureRouting(routeAccountsRepo{accounts: []service.Account{account}}, nil, nil, nil, nil, nil)
+				logs, charges := &cachedBillingUsageRepo{}, &compatStreamUsageBillingRepo{}
+				gw := service.NewOpenAIGatewayService(nil, logs, charges, nil, nil, rates, nil, cfg, nil, nil, service.NewBillingService(cfg, nil), nil, nil, nil, &service.DeferredService{}, nil, nil, nil, nil, nil, nil, nil)
+				var base float64
+				for i, index := range []int{0, 1, 0} {
+					q := service.KeyRouteRequest{Path: "/v1/responses", Model: model}
+					if index == 1 {
+						q.SkipGroups = ids[:1]
+					}
+					if mode == "legacy" {
+						index = 0
+					}
+					selected, err := keys.ResolveKeyRoute(ctx, key, q)
+					require.NoError(t, err)
+					require.Equal(t, ids[index], *selected.GroupID)
+					require.Equal(t, ids[index], selected.Group.ID)
+					require.Equal(t, ids[0], *key.GroupID)
+					err = gw.RecordUsage(ctx, &service.OpenAIRecordUsageInput{APIKey: selected, User: key.User, Account: &account, Result: &service.OpenAIForwardResult{
+						RequestID: fmt.Sprintf("route-%d", i), Model: model, Usage: service.OpenAIUsage{InputTokens: 1000, OutputTokens: 100}}})
+					require.NoError(t, err)
+					require.Len(t, logs.logs, i+1)
+					require.Len(t, charges.commands, i+1)
+					log, cmd := logs.logs[i], charges.commands[i]
+					if i == 0 {
+						base = log.TotalCost
+						require.Positive(t, base)
+					}
+					want := []float64{.2, wantSecond}[index]
+					require.Equal(t, key.ID, cmd.APIKeyID)
+					require.Equal(t, account.ID, cmd.AccountID)
+					require.Equal(t, ids[index], *log.GroupID)
+					require.Equal(t, want, log.RateMultiplier)
+					require.Equal(t, base, log.TotalCost)
+					require.InDelta(t, base*want, log.ActualCost, 1e-10)
+					require.InDelta(t, log.ActualCost, cmd.BalanceCost, 1e-10)
+					t.Logf("group=%d base=%.8f rate=%.2f actual=%.8f debit=%.8f", *log.GroupID, base, want, log.ActualCost, cmd.BalanceCost)
+				}
+			})
+		}
+	}
 }
 
 // 两次入站共用标准计费仓库，防止首组失败后仍按首组记账，或已输出后再次转发。
