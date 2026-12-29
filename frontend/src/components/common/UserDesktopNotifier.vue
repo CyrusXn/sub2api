@@ -19,6 +19,14 @@ let state: DesktopNoticeState = { stage: 0, epoch: null, rejections: 0, announce
 let busy = false
 let timer: ReturnType<typeof setInterval>
 let announcementsAt = 0
+const upstreamKey = `${storageKey}:upstream`
+let upstreamCursor: number | undefined
+let upstreamBusy = false
+
+interface UpstreamAlertPage {
+  cursor: number
+  items: { id: number; kind: 'low_balance' | 'upstream_balance_empty' | 'multiplier_changed'; title: string; body: string }[]
+}
 
 function canNotify() {
   return !controller.signal.aborted && auth.isAuthenticated && auth.user?.id === props.userId &&
@@ -77,7 +85,57 @@ async function poll() {
   }
 }
 
-function refresh() { void poll() }
+function readUpstreamCursor() {
+  try {
+    const saved = Number(localStorage.getItem(upstreamKey) ?? NaN)
+    if (Number.isSafeInteger(saved) && saved >= 0) {
+      upstreamCursor = Math.max(upstreamCursor ?? 0, saved)
+    }
+  } catch { /* 存储不可用时沿用当前页游标。 */ }
+  return upstreamCursor
+}
+
+async function pollUpstream() {
+  if (upstreamBusy || !auth.isAdmin || !canNotify()) return
+  upstreamBusy = true
+  try {
+    const after = readUpstreamCursor()
+    const { data } = await apiClient.get<UpstreamAlertPage>('/admin/balance-center/desktop-alerts', {
+      params: { after }, signal: controller.signal,
+    })
+    const deliver = async () => {
+      if (!auth.isAdmin || !canNotify()) return
+      // 首次打开只建立基线；另一个标签页已初始化时不能用迟到的基线跳过新告警。
+      let cursor = readUpstreamCursor() ?? data.cursor
+      for (const item of data.items) {
+        if (item.id <= cursor) continue
+        if (!auth.isAdmin || !canNotify()) break
+        const rate = item.kind === 'multiplier_changed'
+        if (rate || item.kind === 'low_balance' || item.kind === 'upstream_balance_empty') {
+          try {
+            await showBrowserNotification(t(rate ? 'desktopNotices.upstreamRate' : 'desktopNotices.upstreamBalance'), {
+              body: [item.title, item.body].filter(Boolean).join(' '), tag: `${upstreamKey}:${item.id}`,
+            }, () => {
+              if (auth.isAdmin && canNotify()) void router.push(rate ? '/admin/accounts' : '/admin/balance-center')
+            })
+          } catch { break }
+        }
+        cursor = item.id
+      }
+      if (upstreamCursor === cursor) return
+      upstreamCursor = cursor
+      try { localStorage.setItem(upstreamKey, String(cursor)) } catch { /* 不阻断本页提醒。 */ }
+    }
+    if (navigator.locks?.request) await navigator.locks.request(upstreamKey, deliver)
+    else await deliver()
+  } catch { /* 拉取失败不推进游标，下轮再试。 */ }
+  finally { upstreamBusy = false }
+}
+
+function refresh() {
+  void poll()
+  void pollUpstream()
+}
 function refreshWhenVisible() { if (document.visibilityState === 'visible') refresh() }
 onMounted(() => {
   refresh()
@@ -95,4 +153,4 @@ onBeforeUnmount(() => {
 })
 </script>
 
-<template></template>
+<template><slot /></template>

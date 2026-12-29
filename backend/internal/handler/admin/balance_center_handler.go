@@ -40,6 +40,7 @@ type balanceCenterAdminService interface {
 	ListReconciliations(context.Context, service.BalanceCenterListFilter) (*service.BalanceCenterPage[service.BalanceCenterReconciliation], error)
 	CreateReconciliation(context.Context, *service.BalanceCenterReconciliation) (*service.BalanceCenterReconciliation, error)
 	ListAlerts(context.Context, service.BalanceCenterListFilter) (*service.BalanceCenterPage[service.BalanceCenterAlertDelivery], error)
+	ListDesktopAlerts(context.Context, *int64) (*service.DesktopAlertPage, error)
 	SaveLiandongSession(context.Context, string) (*service.BalanceCenterLiandongSessionResult, error)
 	SyncLiandong(context.Context) (*service.BalanceCenterLiandongSyncResult, error)
 	SyncAutomaticRecords(context.Context) (*service.BalanceCenterLiandongSyncResult, error)
@@ -422,6 +423,21 @@ func (h *BalanceCenterHandler) CreateReconciliation(c *gin.Context) {
 		return
 	}
 	response.Created(c, item)
+}
+
+func (h *BalanceCenterHandler) DesktopAlerts(c *gin.Context) {
+	c.Header("Cache-Control", "no-store")
+	var after *int64
+	if raw, ok := c.GetQuery("after"); ok {
+		cursor, err := strconv.ParseInt(raw, 10, 64)
+		if err != nil || cursor < 0 {
+			response.BadRequest(c, "桌面告警游标无效")
+			return
+		}
+		after = &cursor
+	}
+	page, err := h.service.ListDesktopAlerts(c.Request.Context(), after)
+	h.respond(c, page, err)
 }
 
 func (h *BalanceCenterHandler) Alerts(c *gin.Context) {

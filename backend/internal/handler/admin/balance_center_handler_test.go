@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -17,6 +18,7 @@ import (
 
 type balanceCenterHandlerServiceStub struct {
 	balanceCenterAdminService
+	desktopAfter    *int64
 	filter          service.BalanceCenterListFilter
 	liandongCurl    string
 	automaticCount  int
@@ -24,6 +26,35 @@ type balanceCenterHandlerServiceStub struct {
 	confirmedAmount *float64
 	batchEdits      []service.BalanceCenterRechargeEdit
 	batchCalls      int
+}
+
+func (s *balanceCenterHandlerServiceStub) ListDesktopAlerts(_ context.Context, after *int64) (*service.DesktopAlertPage, error) {
+	s.desktopAfter = after
+	return &service.DesktopAlertPage{Cursor: 7, Items: []service.MobileAlert{}}, nil
+}
+
+func TestBalanceCenterDesktopAlertsCursor(t *testing.T) {
+	stub := &balanceCenterHandlerServiceStub{}
+	h := &BalanceCenterHandler{service: stub}
+	router := gin.New()
+	router.GET("/desktop-alerts", h.DesktopAlerts)
+	for _, query := range []string{"", "?after=0", "?after=5", "?after=-1", "?after=bad"} {
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/desktop-alerts"+query, nil))
+		if query == "?after=-1" || query == "?after=bad" {
+			require.Equal(t, http.StatusBadRequest, w.Code)
+			continue
+		}
+		require.Equal(t, http.StatusOK, w.Code)
+		require.Equal(t, "no-store", w.Header().Get("Cache-Control"))
+		require.Contains(t, w.Body.String(), `"cursor":7`)
+		if query == "" {
+			require.Nil(t, stub.desktopAfter)
+		} else {
+			require.NotNil(t, stub.desktopAfter)
+			require.Equal(t, query, "?after="+strconv.FormatInt(*stub.desktopAfter, 10))
+		}
+	}
 }
 
 func (s *balanceCenterHandlerServiceStub) ConfirmPendingRecharge(_ context.Context, id int64, amount *float64) error {

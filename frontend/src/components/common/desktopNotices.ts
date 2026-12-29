@@ -1,3 +1,5 @@
+import { isMonitorAlertAnnouncement } from '@/utils/announcement'
+
 export type DesktopNoticeKind = 'low10' | 'low5' | 'insufficient' | 'rejection' | 'announcement'
 
 export interface DesktopBalanceSnapshot {
@@ -49,12 +51,12 @@ export async function deliverAnnouncementNotices(
   show: ShowNotice,
 ) {
   if (state.announcements === null) {
-    state.announcements = items.map(({ id }) => id)
+    state.announcements = items.filter(item => !isMonitorAlertAnnouncement(item)).map(({ id }) => id)
     return
   }
   const seen = new Set(state.announcements)
   for (const item of items) {
-    if (seen.has(item.id)) continue
+    if (seen.has(item.id) || isMonitorAlertAnnouncement(item)) continue
     if (await show('announcement', String(item.id), item.title)) {
       state.announcements.push(item.id)
       seen.add(item.id)

@@ -171,6 +171,7 @@ func registerBalanceCenterRoutes(admin *gin.RouterGroup, h *handler.Handlers) {
 	balanceCenter := admin.Group("/balance-center")
 	{
 		balanceCenter.GET("/overview", h.Admin.BalanceCenter.Overview)
+		balanceCenter.GET("/desktop-alerts", h.Admin.BalanceCenter.DesktopAlerts)
 		balanceCenter.POST("/alerts/next-threshold", h.Admin.BalanceCenter.SetNextLowBalanceThreshold)
 		balanceCenter.GET("/upstream-site-reminders/ws", h.Admin.BalanceCenter.UpstreamSiteBalanceReminderWS)
 		balanceCenter.GET("/interactions", h.Admin.BalanceCenter.InteractionReviews)

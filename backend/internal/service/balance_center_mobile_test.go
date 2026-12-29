@@ -10,7 +10,28 @@ import (
 
 type mobileBalanceRepositoryStub struct {
 	balanceCenterServiceRepositoryStub
-	snapshots []int64
+	snapshots       []int64
+	walletThreshold float64
+}
+
+func (r *mobileBalanceRepositoryStub) CaptureMobileSiteWallet(_ context.Context, _ UpstreamSiteBalanceObservation, threshold float64) error {
+	r.walletThreshold = threshold
+	return nil
+}
+
+func TestDesktopAlertCaptureWithoutMobileOrEmail(t *testing.T) {
+	t.Setenv("SUB2API_MOBILE_ALERT_TOKEN_SHA256", "")
+	repo := &mobileBalanceRepositoryStub{}
+	svc := NewBalanceCenterService(repo, &balanceCenterSettingRepoStub{values: map[string]string{
+		SettingKeyBalanceCenterEnabled: "true", SettingKeyBalanceCenterLowBalanceThreshold: "8",
+	}})
+	ctx := context.Background()
+	_, err := svc.PersistSnapshot(ctx, &BalanceCenterSnapshot{Status: "ok", RateMultiplier: float64Ptr(0.2)})
+	require.NoError(t, err)
+	require.NoError(t, svc.CaptureMobileSiteWallet(ctx, UpstreamSiteBalanceObservation{Balance: 2}))
+	require.Equal(t, []int64{1}, repo.snapshots)
+	require.Equal(t, 8.0, repo.walletThreshold)
+	require.Empty(t, repo.deliveries)
 }
 
 func (r *mobileBalanceRepositoryStub) CaptureMobileBalanceAlerts(_ context.Context, snapshot *BalanceCenterSnapshot, _ float64) error {

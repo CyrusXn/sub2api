@@ -172,12 +172,11 @@ func (s *BalanceCenterService) PersistSnapshot(ctx context.Context, snapshot *Ba
 		return persisted, nil
 	}
 	var mobileErr error
-	if mobileEnabled {
-		if mobileRepo, ok := s.repository.(mobileAlertRepository); ok {
-			mobileCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
-			mobileErr = mobileRepo.CaptureMobileBalanceAlerts(mobileCtx, persisted, settings.LowBalanceThreshold)
-			cancel()
-		}
+	// 桌面和手机共用站点事件，不依赖手机口令或邮件投递成功。
+	if mobileRepo, ok := s.repository.(mobileAlertRepository); ok {
+		mobileCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+		mobileErr = mobileRepo.CaptureMobileBalanceAlerts(mobileCtx, persisted, settings.LowBalanceThreshold)
+		cancel()
 	}
 	if !settings.Enabled {
 		return persisted, mobileErr

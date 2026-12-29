@@ -86,6 +86,10 @@ FROM mobile_balance_alert_states WHERE identity_key = $1 FOR UPDATE`, key).
 		return err
 	}
 	// 账号快照仍跟踪独立的倍率变化。钱包告警仅使用专门的站点探测和耗尽事件。
+	if snapshot.InitializeMultiplier && snapshot.RateMultiplier != nil {
+		// 与邮件一致，复制账号的配置期只更新基线。
+		state.MultiplierBaseline = nil
+	}
 	decisions, next := service.EvaluateBalanceCenterAlerts(state, service.BalanceCenterSuccessfulSnapshot{
 		RateMultiplier: snapshot.RateMultiplier,
 	}, threshold)
@@ -110,6 +114,28 @@ func (r *balanceCenterRepository) CaptureMobileSiteWallet(ctx context.Context, i
 	return err
 }
 
+func (r *balanceCenterRepository) ListDesktopAlerts(ctx context.Context, after *int64) (*service.DesktopAlertPage, error) {
+	// 仅返回去重后的站点告警，不转发邮件镜像、历史账号告警或其他运维信息。
+	const visible = `upstream_host IS NOT NULL AND kind IN ('low_balance', 'upstream_balance_empty', 'multiplier_changed')`
+	page := &service.DesktopAlertPage{Items: []service.MobileAlert{}}
+	if after == nil {
+		// 初次授权不补发历史；空表的 0 也是有效游标。
+		err := r.db.QueryRowContext(ctx, `SELECT COALESCE(MAX(id), 0) FROM mobile_alerts WHERE `+visible).Scan(&page.Cursor)
+		return page, err
+	}
+	rows, err := r.db.QueryContext(ctx, `SELECT id, kind, title, body, created_at FROM mobile_alerts
+WHERE id > $1 AND `+visible+` AND created_at >= now() - interval '15 minutes' ORDER BY id LIMIT 20`, *after)
+	if err != nil {
+		return nil, err
+	}
+	page.Items, err = scanMobileAlerts(rows)
+	page.Cursor = *after
+	if len(page.Items) > 0 {
+		page.Cursor = page.Items[len(page.Items)-1].ID
+	}
+	return page, err
+}
+
 func (r *balanceCenterRepository) ListMobileAlerts(ctx context.Context, after int64, emailMirror bool) ([]service.MobileAlert, error) {
 	const columns = `id, kind, title, body, created_at`
 	visible := `upstream_host IS NOT NULL`
@@ -128,6 +154,10 @@ FROM mobile_alerts WHERE created_at >= now() - interval '24 hours' AND `+visible
 	if err != nil {
 		return nil, err
 	}
+	return scanMobileAlerts(rows)
+}
+
+func scanMobileAlerts(rows *sql.Rows) ([]service.MobileAlert, error) {
 	defer func() { _ = rows.Close() }()
 	alerts := make([]service.MobileAlert, 0)
 	for rows.Next() {

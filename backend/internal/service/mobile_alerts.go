@@ -19,6 +19,21 @@ type MobileAlert struct {
 	CreatedAt time.Time `json:"created_at"`
 }
 
+type DesktopAlertPage struct {
+	Cursor int64         `json:"cursor"`
+	Items  []MobileAlert `json:"items"`
+}
+
+func (s *BalanceCenterService) ListDesktopAlerts(ctx context.Context, after *int64) (*DesktopAlertPage, error) {
+	repo, ok := s.repository.(interface {
+		ListDesktopAlerts(context.Context, *int64) (*DesktopAlertPage, error)
+	})
+	if !ok {
+		return nil, errors.New("桌面告警仓储不可用")
+	}
+	return repo.ListDesktopAlerts(ctx, after)
+}
+
 type mobileAlertRepository interface {
 	CaptureMobileBalanceAlerts(context.Context, *BalanceCenterSnapshot, float64) error
 	ListMobileAlerts(context.Context, int64, bool) ([]MobileAlert, error)
@@ -65,20 +80,20 @@ func (s *BalanceCenterService) WatchMobileAlerts(ctx context.Context) (<-chan st
 
 // CaptureMobileSiteWallet 使用上游站点钱包的实测余额，并沿用余额中心充值换算与阈值。
 func (s *BalanceCenterService) CaptureMobileSiteWallet(ctx context.Context, item UpstreamSiteBalanceObservation) error {
-	if _, enabled := mobileAlertDigest(); !enabled {
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	settings, err := s.GetSettings(ctx)
+	if err != nil {
+		return err
+	}
+	if _, mobileEnabled := mobileAlertDigest(); !mobileEnabled && !settings.Enabled {
 		return nil
 	}
 	repo, ok := s.repository.(interface {
 		CaptureMobileSiteWallet(context.Context, UpstreamSiteBalanceObservation, float64) error
 	})
 	if !ok {
-		return errors.New("手机告警仓储不可用")
-	}
-	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
-	defer cancel()
-	settings, err := s.GetSettings(ctx)
-	if err != nil {
-		return err
+		return errors.New("上游余额告警仓储不可用")
 	}
 	return repo.CaptureMobileSiteWallet(ctx, item, settings.LowBalanceThreshold)
 }
