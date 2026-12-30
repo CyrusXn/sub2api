@@ -1069,6 +1069,36 @@ func TestOllamaCloudUsageRefreshUsesFixedURLCookieAndNoRedirects(t *testing.T) {
 	require.True(t, HTTPUpstreamRedirectsDisabled(upstream.lastRequest.Context()))
 }
 
+func TestOllamaCloudUsageRejectedSessionNeedsReplacement(t *testing.T) {
+	a := ollamaUsageAccount(8)
+	a.Extra[OllamaCloudUsageSessionExtraKey] = "cipher:wos-session=initial"
+	repo := &ollamaUsageTestRepo{upstreamBillingProbeAccountRepo: &upstreamBillingProbeAccountRepo{accounts: map[int64]*Account{8: a}}}
+	u := &ollamaUsageHTTPStub{status: http.StatusUnauthorized}
+	s := newOllamaUsageTestService(t, repo, u, &upstreamBillingProbeSettingRepo{}, true)
+	now := time.Now()
+	s.now = func() time.Time { return now }
+	ctx := context.Background()
+	state, err := s.Refresh(ctx, 8)
+	require.NoError(t, err)
+	require.Equal(t, OllamaCloudUsageStatusUnauthorized, state.Snapshot.Status)
+	now = now.Add(48 * time.Hour)
+	used := now.Add(-time.Hour)
+	require.False(t, ollamaCloudUsageIsAutoRefreshDue(state.Snapshot, &used, now, time.Minute, time.Hour))
+	_, err = s.Refresh(ctx, 8)
+	require.ErrorIs(t, err, ErrOllamaCloudUsageSessionRequired)
+	require.EqualValues(t, 1, u.calls.Load())
+	_, err = s.SaveSession(ctx, 8, "wos-session=replaced")
+	require.NoError(t, err)
+	u.status = http.StatusFound
+	u.header = http.Header{"Location": []string{"/signin?return_to=/settings"}}
+	state, err = s.Refresh(ctx, 8)
+	require.NoError(t, err)
+	require.Equal(t, OllamaCloudUsageStatusUnauthorized, state.Snapshot.Status)
+	_, err = s.Refresh(ctx, 8)
+	require.ErrorIs(t, err, ErrOllamaCloudUsageSessionRequired)
+	require.EqualValues(t, 2, u.calls.Load())
+}
+
 func TestOllamaCloudUsageManualRefreshUsesShortIndependentInterval(t *testing.T) {
 	account := ollamaUsageAccount(12)
 	account.Extra[OllamaCloudUsageSessionExtraKey] = "cipher:wos-session=initial"

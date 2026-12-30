@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/service"
 )
@@ -20,12 +21,12 @@ WHERE ($1 OR deleted_at IS NULL)
 ORDER BY id`
 
 const upstreamSiteCredentialsQuery = `
-SELECT host, display_name, login_username, password_encrypted
+SELECT host, display_name, login_username, password_encrypted, login_guard <> '', login_failure
 FROM upstream_site_credentials
 ORDER BY host`
 
 const upstreamSiteCredentialGetQuery = `
-SELECT host, display_name, login_username, password_encrypted, created_at, updated_at
+SELECT host, display_name, login_username, password_encrypted, created_at, updated_at, login_guard
 FROM upstream_site_credentials
 WHERE host = $1`
 
@@ -35,8 +36,10 @@ VALUES ($1, $2, $3, $4)
 ON CONFLICT (host) DO UPDATE SET
     display_name = EXCLUDED.display_name,
     login_username = EXCLUDED.login_username,
-    password_encrypted = EXCLUDED.password_encrypted,
-    updated_at = NOW()`
+    password_encrypted = CASE WHEN $5 THEN EXCLUDED.password_encrypted ELSE upstream_site_credentials.password_encrypted END,
+    login_guard = CASE WHEN $5 THEN '' ELSE upstream_site_credentials.login_guard END,
+    login_failure = CASE WHEN $5 THEN '' ELSE upstream_site_credentials.login_failure END,
+    updated_at = CASE WHEN $5 OR upstream_site_credentials.login_username <> EXCLUDED.login_username THEN NOW() ELSE upstream_site_credentials.updated_at END`
 
 const upstreamSiteCredentialDeleteQuery = `DELETE FROM upstream_site_credentials WHERE host = $1`
 
@@ -103,12 +106,15 @@ func (r *upstreamSiteCredentialRepository) ListSites(ctx context.Context, includ
 	}
 	defer func() { _ = credentialRows.Close() }()
 	for credentialRows.Next() {
-		var host, displayName, username, ciphertext string
-		if err := credentialRows.Scan(&host, &displayName, &username, &ciphertext); err != nil {
+		var host, displayName, username, ciphertext, failure string
+		var paused bool
+		if err := credentialRows.Scan(&host, &displayName, &username, &ciphertext, &paused, &failure); err != nil {
 			return nil, fmt.Errorf("scan upstream site credential: %w", err)
 		}
 		if site := sitesByHost[strings.ToLower(strings.TrimSpace(host))]; site != nil {
 			site.DisplayName = displayName
+			site.LoginPaused = paused
+			site.LoginFailure = failure
 			site.LoginUsername = username
 			site.HasPassword = strings.TrimSpace(ciphertext) != ""
 		}
@@ -134,6 +140,7 @@ func (r *upstreamSiteCredentialRepository) GetByHost(ctx context.Context, host s
 		&credential.PasswordCiphertext,
 		&credential.CreatedAt,
 		&credential.UpdatedAt,
+		&credential.LoginGuard,
 	)
 	if err == sql.ErrNoRows {
 		return nil, nil
@@ -164,6 +171,7 @@ func (r *upstreamSiteCredentialRepository) Upsert(ctx context.Context, credentia
 		credential.DisplayName,
 		credential.LoginUsername,
 		credential.PasswordCiphertext,
+		credential.ResetLogin,
 	)
 	if err != nil {
 		return fmt.Errorf("upsert upstream site credential: %w", err)
@@ -189,10 +197,36 @@ func repositoryNormalizeUpstreamSite(rawURL string) (string, string, bool) {
 	if err != nil || parsed.Hostname() == "" || (parsed.Scheme != "http" && parsed.Scheme != "https") {
 		return "", "", false
 	}
-	host := strings.ToLower(parsed.Hostname())
+	host := strings.TrimRight(strings.ToLower(parsed.Hostname()), ".")
 	websiteURL := strings.ToLower(parsed.Scheme) + "://" + host
 	if port := parsed.Port(); port != "" {
 		websiteURL += ":" + port
 	}
 	return host, websiteURL, true
+}
+
+// 对同一站点原子领取唯一登录机会；数据库不可用时不允许向上游发请求。
+func (r *upstreamSiteCredentialRepository) BeginLogin(ctx context.Context, host string, version time.Time, attempt string) (bool, error) {
+	result, err := r.db.ExecContext(ctx, `UPDATE upstream_site_credentials SET login_guard=$3 WHERE host=$1 AND updated_at=$2 AND login_guard=''`, host, version, attempt)
+	if err != nil {
+		return false, err
+	}
+	n, err := result.RowsAffected()
+	return n == 1, err
+}
+
+const finishUpstreamLoginSQL = `WITH changed AS (
+ UPDATE upstream_site_credentials SET login_guard=CASE WHEN $4='' THEN '' ELSE 'paused' END, login_failure=$4
+ WHERE host=$1 AND updated_at=$2 AND (login_guard=$3 OR ($3='' AND $4<>'' AND login_guard<>'paused')) RETURNING host
+), notice AS (
+ INSERT INTO announcements(title,content,status,notify_mode,targeting,ends_at)
+ SELECT left('` + service.MonitorAlertAnnouncementTitlePrefix + `上游网页登录已暂停：'||host,200),$4,'active','silent',
+ '{"admin_only":true,"public_on_home":false,"any_of":[{}]}'::jsonb,now()+interval '7 days' FROM changed WHERE $4<>''
+) SELECT EXISTS(SELECT 1 FROM changed)`
+
+// 仅领取者能完成登录；失败时暂停和管理员通知同时提交。旧请求不能覆盖新凭据。
+func (r *upstreamSiteCredentialRepository) FinishLogin(ctx context.Context, host string, version time.Time, attempt, notice string) (bool, error) {
+	var changed bool
+	err := r.db.QueryRowContext(ctx, finishUpstreamLoginSQL, host, version, attempt, notice).Scan(&changed)
+	return changed, err
 }

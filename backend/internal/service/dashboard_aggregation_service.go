@@ -58,6 +58,7 @@ type DashboardAggregationService struct {
 	timingWheel          *TimingWheelService
 	cfg                  config.DashboardAggregationConfig
 	settingRepo          SettingRepository
+	siteCredentials      UpstreamSiteCredentialRepository
 	running              int32
 	lastRetentionCleanup atomic.Value // time.Time
 

@@ -1178,6 +1178,9 @@ export interface UpstreamSiteCredentialSummary {
   account_names: string[]
   login_username: string
   has_password: boolean
+  login_paused?: boolean
+  login_failure?: string
+  browser_only?: boolean
   protocol: 'innom' | 'newapi'
   recharge_conversion_scale?: number
 }

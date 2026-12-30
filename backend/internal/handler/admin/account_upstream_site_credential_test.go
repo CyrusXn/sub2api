@@ -15,6 +15,7 @@ import (
 )
 
 type upstreamSiteCredentialHandlerRepo struct {
+	service.UpstreamLoginGuard
 	credential     *service.UpstreamSiteCredential
 	includeHistory bool
 }

@@ -19,6 +19,8 @@ type UpstreamSiteCredential struct {
 	DisplayName        string
 	LoginUsername      string
 	PasswordCiphertext string
+	LoginGuard         string
+	ResetLogin         bool
 	CreatedAt          time.Time
 	UpdatedAt          time.Time
 }
@@ -30,6 +32,9 @@ type UpstreamSiteCredentialSummary struct {
 	AccountNames            []string `json:"account_names"`
 	LoginUsername           string   `json:"login_username"`
 	HasPassword             bool     `json:"has_password"`
+	LoginPaused             bool     `json:"login_paused"`
+	LoginFailure            string   `json:"login_failure,omitempty"`
+	BrowserOnly             bool     `json:"browser_only,omitempty"`
 	Protocol                string   `json:"protocol"`
 	DisplayName             string   `json:"display_name"`
 	RechargeConversionScale float64  `json:"recharge_conversion_scale"`
@@ -60,12 +65,14 @@ type UpstreamSiteCredentialInput struct {
 }
 
 type ResolvedUpstreamSiteCredential struct {
+	Version  time.Time
 	Host     string
 	Username string
 	Password string
 }
 
 type UpstreamSiteCredentialRepository interface {
+	UpstreamLoginGuard
 	ListSites(ctx context.Context, includeHistory bool) ([]UpstreamSiteCredentialSummary, error)
 	GetByHost(ctx context.Context, host string) (*UpstreamSiteCredential, error)
 	Upsert(ctx context.Context, credential *UpstreamSiteCredential) error
@@ -93,6 +100,8 @@ func (s *UpstreamSiteCredentialService) List(ctx context.Context, includeHistory
 		return nil, err
 	}
 	for i := range sites {
+		sites[i].BrowserOnly = browserLoginOnly(sites[i].Host)
+		sites[i].LoginPaused = sites[i].LoginPaused || (sites[i].BrowserOnly && sites[i].HasPassword)
 		if strings.TrimSpace(sites[i].DisplayName) == "" {
 			sites[i].DisplayName = defaultUpstreamSiteDisplayName(sites[i].AccountNames, sites[i].Host)
 		}
@@ -110,6 +119,9 @@ func (s *UpstreamSiteCredentialService) Upsert(
 	host, websiteURL, err := normalizeUpstreamSite(input.BaseURL)
 	if err != nil {
 		return nil, err
+	}
+	if browserLoginOnly(host) {
+		return nil, fmt.Errorf("%w: 该站点仅支持浏览器人工验证，已禁用自动登录", ErrUpstreamSiteCredentialInvalid)
 	}
 	username := strings.TrimSpace(input.Username)
 	if username == "" {
@@ -139,6 +151,7 @@ func (s *UpstreamSiteCredentialService) Upsert(
 		DisplayName:        strings.TrimSpace(input.DisplayName),
 		LoginUsername:      username,
 		PasswordCiphertext: passwordCiphertext,
+		ResetLogin:         input.Password != "",
 	}
 	if err := s.repo.Upsert(ctx, credential); err != nil {
 		return nil, err
@@ -148,6 +161,7 @@ func (s *UpstreamSiteCredentialService) Upsert(
 		WebsiteURL:    websiteURL,
 		LoginUsername: username,
 		HasPassword:   true,
+		LoginPaused:   existing != nil && existing.LoginGuard != "" && !credential.ResetLogin,
 		Protocol:      upstreamSiteProtocolForHost(host),
 		DisplayName:   credential.DisplayName,
 	}, nil
@@ -164,15 +178,22 @@ func (s *UpstreamSiteCredentialService) Resolve(
 	if err != nil {
 		return nil, err
 	}
+	if browserLoginOnly(host) {
+		return nil, ErrUpstreamLoginPaused
+	}
 	credential, err := s.repo.GetByHost(ctx, host)
 	if err != nil || credential == nil {
 		return nil, err
+	}
+	if credential.LoginGuard == "paused" {
+		return nil, ErrUpstreamLoginPaused
 	}
 	password, err := s.encryptor.Decrypt(credential.PasswordCiphertext)
 	if err != nil {
 		return nil, fmt.Errorf("decrypt upstream site password: %w", err)
 	}
 	return &ResolvedUpstreamSiteCredential{
+		Version:  credential.UpdatedAt,
 		Host:     host,
 		Username: credential.LoginUsername,
 		Password: password,
@@ -198,7 +219,10 @@ func normalizeUpstreamSite(rawURL string) (string, string, error) {
 	if parsed.Scheme != "http" && parsed.Scheme != "https" {
 		return "", "", fmt.Errorf("%w: unsupported URL scheme", ErrUpstreamSiteCredentialInvalid)
 	}
-	host := strings.ToLower(parsed.Hostname())
+	host := strings.TrimRight(strings.ToLower(parsed.Hostname()), ".")
+	if host == "" {
+		return "", "", ErrUpstreamSiteCredentialInvalid
+	}
 	websiteURL := strings.ToLower(parsed.Scheme) + "://" + host
 	if port := parsed.Port(); port != "" {
 		websiteURL += ":" + port

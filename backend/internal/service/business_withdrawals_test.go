@@ -90,6 +90,27 @@ func TestBusinessWithdrawalSyncDayUsesShanghaiDateAndSkipsAlreadySyncedDay(t *te
 	require.True(t, shouldSyncBusinessWithdrawals("2026-12-03", now))
 }
 
+func TestBusinessWithdrawalLoginSharesSitePause(t *testing.T) {
+	calls := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { calls++; w.WriteHeader(http.StatusForbidden) }))
+	defer server.Close()
+	path := filepath.Join(t.TempDir(), "merchant.json")
+	require.NoError(t, os.WriteFile(path, []byte(`{"email":"merchant@example.test","password":"test-password"}`), 0600))
+	host := mustUpstreamHost(merchantLoginURL)
+	repo := &upstreamSiteCredentialRepoStub{credentials: map[string]*UpstreamSiteCredential{host: {Host: host}}}
+	s := &DashboardAggregationService{siteCredentials: repo}
+	for range 2 {
+		require.ErrorIs(t, s.syncBusinessWithdrawals(context.Background(), server.Client(), nil, path, server.URL, server.URL), errWithdrawalAuth)
+	}
+	require.Equal(t, 1, calls)
+	require.Len(t, repo.notices, 1)
+	require.Contains(t, repo.notices[0], "403")
+	require.Equal(t, "paused", repo.credentials[host].LoginGuard)
+	delete(repo.credentials, host)
+	require.ErrorIs(t, s.syncBusinessWithdrawals(context.Background(), server.Client(), nil, path, server.URL, server.URL), errWithdrawalConfig)
+	require.Equal(t, 1, calls)
+}
+
 func TestBusinessWithdrawalsClassifiesAuthenticationFailure(t *testing.T) {
 	for _, tt := range []struct {
 		status int

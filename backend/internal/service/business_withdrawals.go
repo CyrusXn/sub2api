@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
+	"github.com/google/uuid"
 )
 
 const (
@@ -74,7 +75,7 @@ func loginBusinessWithdrawals(ctx context.Context, client *http.Client, endpoint
 	}
 	defer res.Body.Close()
 	if res.StatusCode == http.StatusUnauthorized || res.StatusCode == http.StatusForbidden {
-		return withdrawalCredentials{}, errWithdrawalAuth
+		return withdrawalCredentials{}, fmt.Errorf("%w（HTTP %d）", errWithdrawalAuth, res.StatusCode)
 	}
 	if res.StatusCode != http.StatusOK {
 		return withdrawalCredentials{}, fmt.Errorf("登录接口返回 HTTP %d", res.StatusCode)
@@ -98,7 +99,7 @@ func loginBusinessWithdrawals(ctx context.Context, client *http.Client, endpoint
 		return withdrawalCredentials{}, errors.New("登录接口拒绝登录")
 	}
 	if payload.Requires2FA || (payload.Data != nil && payload.Data.Requires2FA) {
-		return withdrawalCredentials{}, errWithdrawalAuth
+		return withdrawalCredentials{}, fmt.Errorf("%w：需要二次认证", errWithdrawalAuth)
 	}
 	token := strings.TrimSpace(payload.AccessToken)
 	if payload.Data != nil {
@@ -142,8 +143,8 @@ func fetchBusinessWithdrawals(ctx context.Context, client *http.Client, endpoint
 		}
 		if res.StatusCode != http.StatusOK {
 			_ = res.Body.Close()
-			if res.StatusCode == http.StatusUnauthorized || res.StatusCode == http.StatusForbidden {
-				return nil, errWithdrawalAuth
+			if res.StatusCode == http.StatusUnauthorized || res.StatusCode == http.StatusForbidden || isUpstreamLoginRedirect(res) {
+				return nil, fmt.Errorf("%w（HTTP %d）", errWithdrawalAuth, res.StatusCode)
 			}
 			return nil, fmt.Errorf("提现接口返回 HTTP %d", res.StatusCode)
 		}
@@ -264,7 +265,7 @@ func (s *DashboardAggregationService) scheduleBusinessWithdrawals() {
 		if err := s.settingRepo.Set(ctx, withdrawalSyncKey, day); err != nil {
 			return
 		}
-		syncErr := syncBusinessWithdrawals(ctx, client, sink.StoreBusinessWithdrawals, path)
+		syncErr := s.syncBusinessWithdrawals(ctx, client, sink.StoreBusinessWithdrawals, path, merchantLoginURL, merchantWithdrawalURL)
 		// 上游超时后仍有独立的时间窗口保存失败状态。
 		statusCtx, cancelStatus := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancelStatus()
@@ -277,12 +278,39 @@ func (s *DashboardAggregationService) scheduleBusinessWithdrawals() {
 	s.timingWheel.ScheduleRecurring("dashboard:merchant-withdrawals", 24*time.Hour, run)
 }
 
-func syncBusinessWithdrawals(ctx context.Context, client *http.Client, store func(context.Context, []BusinessWithdrawal) error, path string) error {
+func (s *DashboardAggregationService) syncBusinessWithdrawals(ctx context.Context, client *http.Client, store func(context.Context, []BusinessWithdrawal) error, path, loginURL, withdrawalURL string) error {
+	// 提现凭据来自独立文件，但站点未配置或已暂停时，日任务也不能绕过保护。
+	if s.siteCredentials == nil {
+		return errWithdrawalConfig
+	}
+	site, err := s.siteCredentials.GetByHost(ctx, mustUpstreamHost(merchantLoginURL))
+	if err != nil || site == nil {
+		return errWithdrawalConfig
+	}
+	if site.LoginGuard != "" {
+		return errWithdrawalAuth
+	}
 	creds, err := readWithdrawalCredentials(path)
 	if err != nil {
 		return err
 	}
-	return syncBusinessWithdrawalsWithEndpoints(ctx, client, merchantLoginURL, merchantWithdrawalURL, store, creds)
+	attempt := uuid.NewString()
+	ok, err := s.siteCredentials.BeginLogin(ctx, site.Host, site.UpdatedAt, attempt)
+	if err != nil || !ok {
+		return errWithdrawalAuth
+	}
+	syncErr := syncBusinessWithdrawalsWithEndpoints(ctx, client, loginURL, withdrawalURL, store, creds)
+	notice := ""
+	if errors.Is(syncErr, errWithdrawalAuth) {
+		// 只使用本模块定义的固定错误，不包含响应正文。
+		notice = "鱼鱼提现同步认证失败：" + syncErr.Error() + "。已暂停该站点的自动网页登录。请检查商户凭据文件并完成人工验证，再到「上游站点账号」重新输入并保存凭据。"
+	}
+	finishCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if changed, err := s.siteCredentials.FinishLogin(finishCtx, site.Host, site.UpdatedAt, attempt, notice); err != nil || !changed {
+		return errWithdrawalAuth
+	}
+	return syncErr
 }
 
 func readWithdrawalCredentials(path string) (withdrawalCredentials, error) {
@@ -301,7 +329,10 @@ func readWithdrawalCredentials(path string) (withdrawalCredentials, error) {
 func syncBusinessWithdrawalsWithEndpoints(ctx context.Context, client *http.Client, loginURL, withdrawalURL string, store func(context.Context, []BusinessWithdrawal) error, creds withdrawalCredentials) error {
 	creds, err := loginBusinessWithdrawals(ctx, client, loginURL, creds)
 	if err != nil {
-		return err
+		if errors.Is(err, errWithdrawalAuth) {
+			return err
+		}
+		return fmt.Errorf("%w：%v", errWithdrawalAuth, err)
 	}
 	entries, err := fetchBusinessWithdrawals(ctx, client, withdrawalURL, creds)
 	if err != nil {

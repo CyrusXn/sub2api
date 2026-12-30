@@ -34,7 +34,7 @@ func TestUpstreamSiteCredentialRepositoryRechargeConversionScale(t *testing.T) {
 					AddRow(4, "后续账号", "https://hby.example/v1", 0.4, "active", "apikey", !tt.fallback),
 			)
 			mock.ExpectQuery(regexp.QuoteMeta(upstreamSiteCredentialsQuery)).WillReturnRows(
-				sqlmock.NewRows([]string{"host", "display_name", "login_username", "password_encrypted"}),
+				sqlmock.NewRows([]string{"host", "display_name", "login_username", "password_encrypted", "paused", "login_failure"}),
 			)
 			sites, err := NewUpstreamSiteCredentialRepository(db).ListSites(context.Background(), false)
 			require.NoError(t, err)
@@ -63,8 +63,8 @@ func TestUpstreamSiteCredentialRepositoryListSitesGroupsAccountsByHost(t *testin
 			AddRow(4, "AIGC", "https://api.aigclink.xyz/v1", 1, "active", "apikey", true),
 	)
 	mock.ExpectQuery(regexp.QuoteMeta(upstreamSiteCredentialsQuery)).WillReturnRows(
-		sqlmock.NewRows([]string{"host", "display_name", "login_username", "password_encrypted"}).
-			AddRow("vovoapi.com", "VoVo", "admin@example.com", "ciphertext"),
+		sqlmock.NewRows([]string{"host", "display_name", "login_username", "password_encrypted", "paused", "login_failure"}).
+			AddRow("vovoapi.com", "VoVo", "admin@example.com", "ciphertext", true, "HTTP 403"),
 	)
 
 	sites, err := repo.ListSites(context.Background(), false)
@@ -80,6 +80,8 @@ func TestUpstreamSiteCredentialRepositoryListSitesGroupsAccountsByHost(t *testin
 	require.Equal(t, "admin@example.com", sites[1].LoginUsername)
 	require.Equal(t, "VoVo", sites[1].DisplayName)
 	require.True(t, sites[1].HasPassword)
+	require.True(t, sites[1].LoginPaused)
+	require.Equal(t, "HTTP 403", sites[1].LoginFailure)
 	require.NoError(t, mock.ExpectationsWereMet())
 }
 
@@ -103,7 +105,7 @@ func TestUpstreamSiteCredentialRepositoryHistoryIncludesAllAccountIDs(t *testing
 			AddRow(3, "Grok", "https://RELAY.example", 1, "active", "apikey", true).
 			AddRow(4, "国模", "https://relay.example/api", 1, "active", "apikey", true))
 	mock.ExpectQuery(regexp.QuoteMeta(upstreamSiteCredentialsQuery)).
-		WillReturnRows(sqlmock.NewRows([]string{"host", "display_name", "login_username", "password_encrypted"}))
+		WillReturnRows(sqlmock.NewRows([]string{"host", "display_name", "login_username", "password_encrypted", "paused", "login_failure"}))
 	sites, err := repo.ListSites(context.Background(), true)
 	require.NoError(t, err)
 	require.Len(t, sites, 1)
@@ -119,7 +121,7 @@ func TestUpstreamSiteCredentialRepositoryUpsertPersistsCiphertext(t *testing.T) 
 
 	mock.ExpectBegin()
 	mock.ExpectExec(regexp.QuoteMeta(upstreamSiteCredentialUpsertQuery)).
-		WithArgs("vovoapi.com", "VoVo", "admin@example.com", "ciphertext").
+		WithArgs("vovoapi.com", "VoVo", "admin@example.com", "ciphertext", false).
 		WillReturnResult(sqlmock.NewResult(0, 1))
 	mock.ExpectExec(regexp.QuoteMeta("UPDATE balance_center_sites SET display_name=$1, updated_at=NOW() WHERE normalized_domain=$2")).
 		WithArgs("VoVo", "vovoapi.com").

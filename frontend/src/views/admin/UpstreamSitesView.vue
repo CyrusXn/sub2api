@@ -71,6 +71,12 @@
 
           <template #cell-password_status="{ row }">
             <span
+              v-if="row.login_paused"
+              class="text-sm font-medium text-red-600 dark:text-red-400"
+              :title="row.login_failure || t('admin.accounts.upstreamSites.resumeHint')"
+            >{{ t('admin.accounts.upstreamSites.loginPaused') }}</span>
+            <span
+              v-else
               class="inline-flex items-center gap-1.5 text-sm font-medium"
               :class="row.has_password ? 'text-emerald-600 dark:text-emerald-400' : 'text-amber-600 dark:text-amber-400'"
             >
@@ -82,7 +88,11 @@
           </template>
 
           <template #cell-actions="{ row }">
+            <span v-if="row.browser_only" class="text-xs text-gray-500 dark:text-gray-400">
+              {{ t('admin.accounts.upstreamSites.browserOnly') }}
+            </span>
             <button
+              v-else
               type="button"
               class="btn btn-secondary px-3 py-1.5 text-sm"
               data-test="edit-site"
@@ -103,6 +113,10 @@
       @close="closeEdit"
     >
       <form class="space-y-5" @submit.prevent="saveCredential">
+        <p v-if="editingSite?.login_paused" class="rounded-lg bg-amber-50 p-3 text-sm text-amber-900 dark:bg-amber-950 dark:text-amber-200">
+          <span v-if="editingSite.login_failure" class="block">{{ editingSite.login_failure }}</span>
+          {{ t('admin.accounts.upstreamSites.resumeHint') }}
+        </p>
         <div>
           <label class="mb-1.5 block text-sm font-medium text-gray-700 dark:text-gray-200">站点名称</label>
           <input v-model.trim="form.display_name" type="text" class="input" maxlength="255" data-test="display-name" />
@@ -213,8 +227,7 @@ const loadSites = async () => {
   loading.value = true
   try {
     sites.value = await adminAPI.accounts.listUpstreamSites()
-  } catch (error) {
-    console.error('加载上游站点账号失败:', error)
+  } catch {
     appStore.showError(t('admin.accounts.upstreamSites.loadFailed'))
   } finally {
     loading.value = false
@@ -258,8 +271,7 @@ const saveCredential = async () => {
     editingSite.value = null
     form.login_password = ''
     await loadSites()
-  } catch (error) {
-    console.error('保存上游站点账号失败:', error)
+  } catch {
     appStore.showError(t('admin.accounts.upstreamSites.saveFailed'))
   } finally {
     saving.value = false

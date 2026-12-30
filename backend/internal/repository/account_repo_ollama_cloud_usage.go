@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"time"
 
@@ -110,11 +111,11 @@ func (r *accountRepository) SaveOllamaCloudUsageSession(ctx context.Context, acc
 	return r.updateOllamaCloudUsageGroup(ctx, account, map[string]any{
 		service.OllamaCloudUsageSessionExtraKey:     ciphertext,
 		service.OllamaCloudUsageAutoRefreshExtraKey: autoRefresh,
-	}, false)
+	}, false, "")
 }
 
 func (r *accountRepository) DeleteOllamaCloudUsageSession(ctx context.Context, account *service.Account) error {
-	return r.updateOllamaCloudUsageGroup(ctx, account, map[string]any{}, false)
+	return r.updateOllamaCloudUsageGroup(ctx, account, map[string]any{}, false, "")
 }
 
 func (r *accountRepository) SetOllamaCloudUsageAutoRefresh(ctx context.Context, account *service.Account, enabled bool) error {
@@ -123,7 +124,7 @@ func (r *accountRepository) SetOllamaCloudUsageAutoRefresh(ctx context.Context, 
 	}
 	payload := ollamaCloudUsageManagedPayload(account)
 	payload[service.OllamaCloudUsageAutoRefreshExtraKey] = enabled
-	return r.updateOllamaCloudUsageGroup(ctx, account, payload, true)
+	return r.updateOllamaCloudUsageGroup(ctx, account, payload, true, "")
 }
 
 func (r *accountRepository) UpdateOllamaCloudUsageSnapshot(ctx context.Context, account *service.Account, snapshot *service.OllamaCloudUsageSnapshot) error {
@@ -135,7 +136,14 @@ func (r *accountRepository) UpdateOllamaCloudUsageSnapshot(ctx context.Context, 
 	}
 	payload := ollamaCloudUsageManagedPayload(account)
 	payload[service.OllamaCloudUsageSnapshotExtraKey] = snapshot
-	return r.updateOllamaCloudUsageGroup(ctx, account, payload, true)
+	notice := ""
+	if snapshot.Status == service.OllamaCloudUsageStatusUnauthorized {
+		previous := service.OllamaCloudUsageStateFromAccount(account).Snapshot
+		if previous == nil || previous.Status != snapshot.Status {
+			notice = fmt.Sprintf("账号 #%d 所在的共享会话已被拒绝或返回登录页（HTTP %d）。已停止用量刷新，请在账号管理中更新浏览器会话。", account.ID, snapshot.HTTPStatus)
+		}
+	}
+	return r.updateOllamaCloudUsageGroup(ctx, account, payload, true, notice)
 }
 
 // DisableOllamaCloudUsageAutoRefresh is group-scoped and retains the loaded
@@ -147,7 +155,7 @@ func (r *accountRepository) DisableOllamaCloudUsageAutoRefresh(ctx context.Conte
 	payload := ollamaCloudUsageManagedPayload(account)
 	payload[service.OllamaCloudUsageAutoRefreshExtraKey] = false
 	delete(payload, service.OllamaCloudUsageSnapshotExtraKey)
-	return r.updateOllamaCloudUsageGroup(ctx, account, payload, true)
+	return r.updateOllamaCloudUsageGroup(ctx, account, payload, true, "")
 }
 
 func ollamaCloudUsageManagedPayload(account *service.Account) map[string]any {
@@ -188,6 +196,7 @@ func (r *accountRepository) updateOllamaCloudUsageGroup(
 	account *service.Account,
 	payload map[string]any,
 	requireExpectedState bool,
+	notice string,
 ) error {
 	if account == nil {
 		return service.ErrAccountNilInput
@@ -274,6 +283,13 @@ func (r *accountRepository) updateOllamaCloudUsageGroup(
 		}
 		if affected != int64(len(members)) {
 			return service.ErrOllamaCloudUsageIdentityChanged
+		}
+		// 同一会话组只写一条管理员通知；与失效快照共用事务及上方版本校验。
+		if notice != "" {
+			if _, err := client.ExecContext(txCtx, `INSERT INTO announcements(title,content,status,notify_mode,targeting,ends_at)
+			 VALUES ($1,$2,'active','silent','{"admin_only":true,"public_on_home":false,"any_of":[{}]}'::jsonb,now()+interval '7 days')`, service.MonitorAlertAnnouncementTitlePrefix+"Ollama Cloud 用量刷新已暂停", notice); err != nil {
+				return err
+			}
 		}
 		for _, memberID := range memberIDs {
 			id := memberID
@@ -440,7 +456,7 @@ func ollamaCloudUsageParseRFC3339SQL(expression string) string {
 //   - missing/invalid snapshot or times → fail-open first due
 //   - success: activity after fetched_at;
 //     due_at = GREATEST(LEAST(last_used+debounce, fetched+maxWait), fetched+minFetchInterval)
-//   - failed/unauthorized: activity after last_attempt; activity_due = LEAST(...);
+//   - failed: activity after last_attempt; activity_due = LEAST(...);
 //     final due_at is not earlier than a valid next_refresh_at (invalid/missing fail-open)
 func (r *accountRepository) ListDueOllamaCloudUsageAccounts(
 	ctx context.Context,
@@ -511,7 +527,7 @@ func (r *accountRepository) ListDueOllamaCloudUsageAccounts(
 						),
 						parsed_fetched_at::timestamptz + make_interval(secs => $5::double precision)
 					)
-					WHEN status IN ('failed', 'unauthorized')
+					WHEN status = 'failed'
 						AND parsed_last_attempt_at IS NOT NULL
 						AND group_last_used_at IS NOT NULL
 						AND group_last_used_at > parsed_last_attempt_at::timestamptz
@@ -531,7 +547,7 @@ func (r *accountRepository) ListDueOllamaCloudUsageAccounts(
 					WHEN snapshot IS NULL OR snapshot = 'null'::jsonb OR status IS NULL
 						OR status NOT IN ('ok', 'failed', 'unauthorized') THEN 0
 					WHEN status = 'ok' AND parsed_fetched_at IS NULL THEN 0
-					WHEN status IN ('failed', 'unauthorized') AND parsed_last_attempt_at IS NULL THEN 0
+					WHEN status = 'failed' AND parsed_last_attempt_at IS NULL THEN 0
 					WHEN activity_due_at IS NOT NULL AND $1 >= activity_due_at THEN 1
 					ELSE NULL
 				END AS due_class,

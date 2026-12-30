@@ -40,6 +40,7 @@ const DataTableStub = {
       <div v-for="row in data" :key="row.host" data-test="site-row">
         <span>{{ row.website_url }}</span>
         <span>{{ row.account_names.join(',') }}</span>
+        <slot name="cell-password_status" :row="row" />
         <slot name="cell-actions" :row="row" />
       </div>
     </div>
@@ -102,6 +103,15 @@ describe('UpstreamSitesView', () => {
       { key: 'password_status', width: 120 },
       { key: 'actions', width: 120 }
     ])
+  })
+
+  it('显示暂停状态、人工恢复条件，不自动尝试登录', async () => {
+    listUpstreamSites.mockResolvedValueOnce([{ host: 'site.example', account_names: [], has_password: true, login_paused: true }])
+    const wrapper = await mountView()
+    expect(wrapper.text()).toContain('upstreamSites.loginPaused')
+    await wrapper.get('[data-test="edit-site"]').trigger('click')
+    expect(wrapper.text()).toContain('upstreamSites.resumeHint')
+    expect(upsertUpstreamSiteCredential).not.toHaveBeenCalled()
   })
 
   it('edits a shared site credential without exposing the saved password', async () => {

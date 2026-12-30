@@ -166,7 +166,7 @@ func TestRefreshUpstreamSiteBalanceTargetsPrefersActiveAPIKey(t *testing.T) {
 	require.Same(t, accounts[4], svc.upstreamSiteBalanceAccounts["site.example"])
 }
 
-func TestProbeUpstreamSiteBalancePreservesCachedWebSessionAndBoundedRetry(t *testing.T) {
+func TestProbeUpstreamSiteBalanceNeverRelogsAfterSessionRejection(t *testing.T) {
 	for _, status := range []int{http.StatusOK, http.StatusUnauthorized, http.StatusForbidden} {
 		t.Run(http.StatusText(status), func(t *testing.T) {
 			account := &Account{ID: 1, Type: AccountTypeAPIKey, Credentials: map[string]any{"api_key": "sk-standard", "base_url": "https://site.example"}}
@@ -180,9 +180,6 @@ func TestProbeUpstreamSiteBalancePreservesCachedWebSessionAndBoundedRetry(t *tes
 
 			err := svc.probeUpstreamSiteBalance(context.Background(), UpstreamSiteBalanceObservation{Host: "site.example", BaseURL: "https://site.example"}, account)
 			paths := []string{"GET /v1/usage", "GET /api/v1/auth/me"}
-			if status == http.StatusUnauthorized {
-				paths = append(paths, "POST /api/v1/auth/login", "GET /api/v1/auth/me")
-			}
 			require.Equal(t, paths, upstream.requestPaths())
 			if status == http.StatusOK {
 				require.NoError(t, err)
@@ -190,6 +187,8 @@ func TestProbeUpstreamSiteBalancePreservesCachedWebSessionAndBoundedRetry(t *tes
 			} else {
 				require.Error(t, err)
 				require.Empty(t, repo.saved)
+				_, err = svc.upstreamSites.Resolve(context.Background(), "https://site.example")
+				require.ErrorIs(t, err, ErrUpstreamLoginPaused)
 			}
 		})
 	}
@@ -240,7 +239,7 @@ func TestProbeUpstreamSiteBalanceFailureKeepsSafeStageAndHTTPStatus(t *testing.T
 		upstream *webAccountRateHTTPStub
 		want     string
 	}{
-		{name: "登录失败", upstream: &webAccountRateHTTPStub{loginStatus: http.StatusBadRequest}, want: "login_http_error_http_400"},
+		{name: "登录失败", upstream: &webAccountRateHTTPStub{loginStatus: http.StatusBadRequest}, want: "login_web_verification_required_http_400"},
 		{name: "余额接口拒绝", upstream: &webAccountRateHTTPStub{balanceStatus: http.StatusForbidden}, want: "balance_web_forbidden_http_403"},
 		{name: "余额格式异常", upstream: &webAccountRateHTTPStub{balanceResponse: `{"code":0,"data":{}}`}, want: "balance_invalid_response_http_200"},
 	} {

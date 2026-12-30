@@ -37,25 +37,20 @@ func (s *UpstreamBillingProbeService) fetchHubwayRecharges(ctx context.Context, 
 		return nil, time.Time{}, errors.New("未配置网页登录")
 	}
 	credential, err := s.upstreamSites.Resolve(ctx, baseURL)
+	if errors.Is(err, ErrUpstreamLoginPaused) {
+		return nil, time.Time{}, &upstreamSiteBalanceProbeError{stage: "login", reason: "web_login_paused"}
+	}
 	if err != nil || credential == nil {
 		return nil, time.Time{}, errors.New("未配置网页登录")
 	}
-	token, _, err := s.upstreamSiteBalanceToken(ctx, account, baseURL, credential.Username, credential.Password, proxyURL, profile, now)
-	if err != nil {
-		return nil, time.Time{}, err
+	session := s.siteSession(ctx, account, baseURL, credential, proxyURL, profile, now, true)
+	if session.reason != "" {
+		return nil, time.Time{}, &upstreamSiteBalanceProbeError{stage: "login", reason: session.reason, httpStatus: session.status}
 	}
 	return collectHubwayRecharges(item.RechargeHistorySince, item.RechargeConversionScale, func(page int) (hubwayHistoryPage, error) {
-		fetch := func() (hubwayHistoryPage, int, error) {
-			return s.fetchHubwayHistoryPage(ctx, account, baseURL, token, proxyURL, profile, now, page)
-		}
-		data, status, err := fetch()
-		if status == http.StatusUnauthorized {
-			s.clearUpstreamSiteBalanceToken(baseURL, credential.Username)
-			token, _, err = s.upstreamSiteBalanceToken(ctx, account, baseURL, credential.Username, credential.Password, proxyURL, profile, now)
-			if err != nil {
-				return hubwayHistoryPage{}, err
-			}
-			data, _, err = fetch()
+		data, status, err := s.fetchHubwayHistoryPage(ctx, account, baseURL, session.token, proxyURL, profile, now, page)
+		if err != nil {
+			s.stopRejectedSession(credential, status, err.Error())
 		}
 		return data, err
 	})

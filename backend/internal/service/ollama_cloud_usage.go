@@ -143,7 +143,7 @@ type OllamaCloudUsageData struct {
 // NextRefreshAt remains a persisted compatibility field. For status=ok it is a
 // max-wait horizon marker only; automatic success refreshes are driven by model
 // request activity (group last_used_at + debounce/max-wait), not by this field
-// alone. For failed/unauthorized snapshots it is the failure not-before time
+// alone. For failed snapshots it is the failure not-before time
 // (Retry-After / exponential backoff) and is enforced as max(activityDue, NextRefreshAt).
 type OllamaCloudUsageSnapshot struct {
 	Status        string                `json:"status"`
@@ -351,7 +351,9 @@ func ollamaCloudUsageAutoRefreshDueAt(
 			return floor, true
 		}
 		return dueAt, true
-	case OllamaCloudUsageStatusFailed, OllamaCloudUsageStatusUnauthorized:
+	case OllamaCloudUsageStatusUnauthorized:
+		return time.Time{}, false
+	case OllamaCloudUsageStatusFailed:
 		if snapshot.LastAttemptAt.IsZero() {
 			return time.Time{}, true
 		}
@@ -847,6 +849,10 @@ func (s *OllamaCloudUsageService) refreshAccount(ctx context.Context, accountID 
 		if !ollamaCloudUsageConfigured(account) {
 			return nil, ErrOllamaCloudUsageSessionRequired
 		}
+		// 定时、手动及模型 429 触发的探测都不能重用已被拒绝的会话。重新保存会话会清除快照。
+		if snapshot := decodeOllamaCloudUsageSnapshot(account.Extra); snapshot != nil && snapshot.Status == OllamaCloudUsageStatusUnauthorized {
+			return nil, ErrOllamaCloudUsageSessionRequired
+		}
 		if !requireEnabled {
 			if snapshot := decodeOllamaCloudUsageSnapshot(account.Extra); snapshot != nil && !snapshot.LastAttemptAt.IsZero() {
 				retryAt := snapshot.LastAttemptAt.Add(ollamaCloudUsageManualRefreshInterval)
@@ -939,6 +945,9 @@ func (s *OllamaCloudUsageService) refreshLoadedAccount(ctx context.Context, acco
 	defer func() { _ = resp.Body.Close() }()
 	if resp.Request != nil && !isExactOllamaCloudSettingsURL(resp.Request.URL) {
 		return s.persistFailure(ctx, account, intervalMinutes, now, resp.StatusCode, "response_host_mismatch", 0, false)
+	}
+	if isUpstreamLoginRedirect(resp) {
+		return s.persistFailure(ctx, account, intervalMinutes, now, resp.StatusCode, "unauthorized", 0, true)
 	}
 	if resp.StatusCode >= 300 && resp.StatusCode < 400 {
 		return s.persistFailure(ctx, account, intervalMinutes, now, resp.StatusCode, "redirect_blocked", retryAfter(resp.Header, now), false)

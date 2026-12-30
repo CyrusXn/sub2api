@@ -3,12 +3,17 @@ package service
 import (
 	"context"
 	"errors"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 )
 
 type upstreamSiteCredentialRepoStub struct {
+	mu          sync.Mutex
+	notices     []string
+	guardErr    error
 	sites       []UpstreamSiteCredentialSummary
 	credentials map[string]*UpstreamSiteCredential
 }
@@ -18,6 +23,8 @@ func (r *upstreamSiteCredentialRepoStub) ListSites(context.Context, bool) ([]Ups
 }
 
 func (r *upstreamSiteCredentialRepoStub) GetByHost(_ context.Context, host string) (*UpstreamSiteCredential, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	credential := r.credentials[host]
 	if credential == nil {
 		return nil, nil
@@ -27,12 +34,45 @@ func (r *upstreamSiteCredentialRepoStub) GetByHost(_ context.Context, host strin
 }
 
 func (r *upstreamSiteCredentialRepoStub) Upsert(_ context.Context, credential *UpstreamSiteCredential) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	if r.credentials == nil {
 		r.credentials = make(map[string]*UpstreamSiteCredential)
 	}
 	copy := *credential
+	if old := r.credentials[credential.Host]; old != nil && !credential.ResetLogin {
+		copy.LoginGuard, copy.UpdatedAt = old.LoginGuard, old.UpdatedAt
+	} else {
+		copy.UpdatedAt = time.Now()
+	}
 	r.credentials[credential.Host] = &copy
 	return nil
+}
+
+func (r *upstreamSiteCredentialRepoStub) BeginLogin(_ context.Context, host string, version time.Time, attempt string) (bool, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	c := r.credentials[host]
+	if r.guardErr != nil || c == nil || c.LoginGuard != "" || !c.UpdatedAt.Equal(version) {
+		return false, r.guardErr
+	}
+	c.LoginGuard = attempt
+	return true, nil
+}
+
+func (r *upstreamSiteCredentialRepoStub) FinishLogin(_ context.Context, host string, version time.Time, attempt, notice string) (bool, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	c := r.credentials[host]
+	if c == nil || !c.UpdatedAt.Equal(version) || (c.LoginGuard != attempt && !(attempt == "" && notice != "" && c.LoginGuard != "paused")) {
+		return false, nil
+	}
+	c.LoginGuard = ""
+	if notice != "" {
+		c.LoginGuard = "paused"
+		r.notices = append(r.notices, notice)
+	}
+	return true, nil
 }
 
 func (r *upstreamSiteCredentialRepoStub) Delete(_ context.Context, host string) error {

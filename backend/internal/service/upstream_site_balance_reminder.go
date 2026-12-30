@@ -294,99 +294,32 @@ func (s *UpstreamBillingProbeService) fetchUpstreamSiteWebBalance(ctx context.Co
 		return nil, errors.New("credential_unavailable")
 	}
 	credential, err := s.upstreamSites.Resolve(ctx, observation.BaseURL)
+	if errors.Is(err, ErrUpstreamLoginPaused) {
+		return nil, &upstreamSiteBalanceProbeError{stage: "login", reason: "web_login_paused"}
+	}
 	if err != nil || credential == nil {
 		return nil, errors.New("credential_unavailable")
 	}
-	token, userID, err := s.upstreamSiteBalanceToken(ctx, account, observation.BaseURL, credential.Username, credential.Password, proxyURL, tlsProfile, now)
-	if err != nil {
-		return nil, err
+	session := s.siteSession(ctx, account, observation.BaseURL, credential, proxyURL, tlsProfile, now, true)
+	if session.reason != "" {
+		return nil, &upstreamSiteBalanceProbeError{stage: "login", reason: session.reason, httpStatus: session.status}
 	}
-	result := s.fetchSiteBalanceWithToken(ctx, account, observation.BaseURL, token, userID, proxyURL, tlsProfile, now)
-	if result == nil {
-		return nil, errors.New("balance_unavailable")
-	}
-	if result.Status != UpstreamBillingProbeStatusOK || result.Amount == nil {
-		if isUpstreamSiteBalanceLoginExpired(result) && !isPiteUpstreamSite(observation.Host) {
-			s.clearUpstreamSiteBalanceToken(observation.BaseURL, credential.Username)
-			// 只有明确的 401 登录失效才重登一次；403、网络和格式错误都直接退避。
-			token, userID, err = s.upstreamSiteBalanceToken(ctx, account, observation.BaseURL, credential.Username, credential.Password, proxyURL, tlsProfile, now)
-			if err != nil {
-				return nil, err
-			}
-			result = s.fetchSiteBalanceWithToken(ctx, account, observation.BaseURL, token, userID, proxyURL, tlsProfile, s.currentTime().UTC())
-			if result == nil {
-				return nil, errors.New("balance_unavailable")
-			}
-		}
-	}
+	result := s.fetchSiteBalanceWithToken(ctx, account, observation.BaseURL, credential, session.token, session.userID, proxyURL, tlsProfile, now)
 	if result.Status != UpstreamBillingProbeStatusOK || result.Amount == nil {
 		return nil, &upstreamSiteBalanceProbeError{stage: "balance", reason: result.LastError, httpStatus: result.HTTPStatus}
 	}
 	return result, nil
 }
 
-func (s *UpstreamBillingProbeService) upstreamSiteBalanceToken(ctx context.Context, account *Account, baseURL, username, password, proxyURL string, tlsProfile *tlsfingerprint.Profile, now time.Time) (string, int, error) {
-	if isPiteUpstreamSite(strings.TrimSpace(mustUpstreamHost(baseURL))) {
-		if token, userID, ok := parsePiteStoredSystemSession(username, password); ok {
-			return token, userID, nil
-		}
-	}
-	key := webAccountTokenCacheKey(baseURL, username)
-	s.upstreamSiteBalanceTokenMu.Lock()
-	if s.upstreamSiteBalanceTokens == nil {
-		s.upstreamSiteBalanceTokens = make(map[string]cachedWebAccountToken)
-	}
-	cached, ok := s.upstreamSiteBalanceTokens[key]
-	s.upstreamSiteBalanceTokenMu.Unlock()
-	if ok && cached.token != "" {
-		return cached.token, cached.userID, nil
-	}
-	// 复用已存在的网页登录会话，包括接近/已经到期但服务端尚接受的 access token。
-	s.webTokenMu.Lock()
-	cached, ok = s.webTokens[key]
-	s.webTokenMu.Unlock()
-	if ok && cached.token != "" {
-		s.upstreamSiteBalanceTokenMu.Lock()
-		s.upstreamSiteBalanceTokens[key] = cached
-		s.upstreamSiteBalanceTokenMu.Unlock()
-		return cached.token, cached.userID, nil
-	}
-	var token string
-	var userID int
-	var statusCode int
-	var reason string
-	var retryDelay time.Duration
-	if upstreamSiteProtocolForHost(mustUpstreamHost(baseURL)) == "newapi" {
-		token, userID, statusCode, reason, retryDelay = s.newAPIWebAccountAccessToken(ctx, account, baseURL, username, password, proxyURL, tlsProfile, now)
+func (s *UpstreamBillingProbeService) fetchSiteBalanceWithToken(ctx context.Context, account *Account, baseURL string, credential *ResolvedUpstreamSiteCredential, token string, userID int, proxyURL string, tlsProfile *tlsfingerprint.Profile, now time.Time) *UpstreamAccountBalanceSnapshot {
+	var result *UpstreamAccountBalanceSnapshot
+	if upstreamSiteProtocolForHost(credential.Host) == "newapi" {
+		result = s.fetchNewAPIAccountBalance(ctx, account, baseURL, token, userID, proxyURL, tlsProfile, now)
 	} else {
-		token, statusCode, reason, retryDelay = s.webAccountAccessToken(ctx, account, baseURL, username, password, proxyURL, tlsProfile, now)
+		result = s.fetchInnomAccountBalance(ctx, account, baseURL, token, proxyURL, tlsProfile, now)
 	}
-	_ = retryDelay
-	if reason != "" || token == "" {
-		return "", 0, &upstreamSiteBalanceProbeError{stage: "login", reason: reason, httpStatus: statusCode}
-	}
-	entry := cachedWebAccountToken{token: token, userID: userID}
-	if key != "" {
-		s.upstreamSiteBalanceTokenMu.Lock()
-		s.upstreamSiteBalanceTokens[key] = entry
-		s.upstreamSiteBalanceTokenMu.Unlock()
-	}
-	return token, userID, nil
-}
-
-func (s *UpstreamBillingProbeService) clearUpstreamSiteBalanceToken(baseURL, username string) {
-	key := webAccountTokenCacheKey(baseURL, username)
-	s.upstreamSiteBalanceTokenMu.Lock()
-	delete(s.upstreamSiteBalanceTokens, key)
-	s.upstreamSiteBalanceTokenMu.Unlock()
-	s.clearWebAccountToken(baseURL, username)
-}
-
-func (s *UpstreamBillingProbeService) fetchSiteBalanceWithToken(ctx context.Context, account *Account, baseURL, token string, userID int, proxyURL string, tlsProfile *tlsfingerprint.Profile, now time.Time) *UpstreamAccountBalanceSnapshot {
-	if upstreamSiteProtocolForHost(mustUpstreamHost(baseURL)) == "newapi" {
-		return s.fetchNewAPIAccountBalance(ctx, account, baseURL, token, userID, proxyURL, tlsProfile, now)
-	}
-	return s.fetchInnomAccountBalance(ctx, account, baseURL, token, proxyURL, tlsProfile, now)
+	s.stopRejectedSession(credential, result.HTTPStatus, result.LastError)
+	return result
 }
 
 func upstreamSiteBalanceFailureDelay(failureCount int, hasAPIKey bool, err error) time.Duration {
@@ -422,7 +355,7 @@ func safeUpstreamSiteBalanceFailure(err error) string {
 		// 只保留内部分类和状态码，不保存上游正文、凭据或任意错误文本。
 		switch probeErr.reason {
 		case "request_build_failed", "request_failed", "empty_response", "response_read_failed", "response_too_large",
-			"web_auth_failed", "web_forbidden", "http_error", "web_login_failed", "invalid_response":
+			"web_login_paused", "web_verification_required", "web_auth_failed", "web_forbidden", "http_error", "web_login_failed", "invalid_response":
 			reason = probeErr.reason
 		}
 		code := probeErr.stage + "_" + reason
@@ -441,16 +374,6 @@ func safeUpstreamSiteBalanceFailure(err error) string {
 	return "probe_failed"
 }
 
-func isUpstreamSiteBalanceLoginExpired(result *UpstreamAccountBalanceSnapshot) bool {
-	if result == nil {
-		return false
-	}
-	if result.HTTPStatus == http.StatusUnauthorized {
-		return true
-	}
-	return result.LastError == "web_auth_failed"
-}
-
 func isUpstreamSiteLoginExpired(statusCode int, body []byte) bool {
 	if statusCode == http.StatusUnauthorized {
 		return true
@@ -459,7 +382,7 @@ func isUpstreamSiteLoginExpired(statusCode int, body []byte) bool {
 	if json.Unmarshal(body, &root) != nil {
 		return false
 	}
-	if code, ok := numberFromAny(root["code"]); ok && int(code) == http.StatusUnauthorized {
+	if code, ok := numberFromAny(root["code"]); ok && (int(code) == http.StatusUnauthorized || int(code) == http.StatusForbidden) {
 		return true
 	}
 	for _, key := range []string{"message", "msg", "error"} {
