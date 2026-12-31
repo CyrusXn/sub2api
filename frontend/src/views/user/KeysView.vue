@@ -1352,6 +1352,7 @@ const routingEnabled = ref<boolean | null>(null)
 // 打开表单时复核，避免长期打开的页面在暂停后继续提供路由配置。
 watch(() => showCreateModal.value || showEditModal.value, async (open, _, onCleanup) => {
   if (!open) return
+  refreshGroupCatalog()
   routingEnabled.value = null
   let stale = false
   onCleanup(() => { stale = true })
@@ -1604,21 +1605,32 @@ const loadUsageStats = async (keyIds: number[], signal: AbortSignal) => {
   }
 }
 
+// 页面可能长时间未刷新；打开弹窗时重新读取，复用尚未结束的首次加载。
+let ratesLoading = false
+function refreshGroupCatalog() {
+  if (!groupsLoading.value) void loadGroups()
+  if (!ratesLoading) void loadUserGroupRates()
+}
+
 const loadGroups = async () => {
+  groupsLoading.value = true
   try {
     groups.value = await userGroupsAPI.getAvailable()
   } catch (error) {
-    console.error('Failed to load groups:', error)
+    appStore.showError(t('keys.route.catalogFailed'))
   } finally {
     groupsLoading.value = false
   }
 }
 
 const loadUserGroupRates = async () => {
+  ratesLoading = true
   try {
     userGroupRates.value = await userGroupsAPI.getUserGroupRates()
   } catch (error) {
     console.error('Failed to load user group rates:', error)
+  } finally {
+    ratesLoading = false
   }
 }
 

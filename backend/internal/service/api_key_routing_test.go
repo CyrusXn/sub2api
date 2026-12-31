@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/Wei-Shaw/sub2api/internal/domain"
 	"github.com/stretchr/testify/require"
 )
 
@@ -210,6 +211,82 @@ func TestKeyRoutingFilters(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestKeyRoutingIndependentPlatforms(t *testing.T) {
+	platforms := append(domain.ConcretePlatformIDs(), PlatformComposite)
+	for _, platform := range platforms {
+		t.Run(platform, func(t *testing.T) {
+			s, groups, accounts := routingFixture()
+			groups.groups[0].Platform = platform
+			accounts.pool[0].Platform = platform
+			if platform == PlatformComposite {
+				accounts.pool[0].Platform = PlatformOpenAI
+			}
+			// 同类平台放在一起，防止仅通过旧的国产 / 其他归类筛选。
+			peer := PlatformMiniMax
+			if platform == peer {
+				peer = PlatformDeepseek
+			}
+			groups.groups[1].Platform, accounts.pool[1].Platform = peer, peer
+			p := &APIKeyRouting{Mode: "smart", Preference: "balanced", Providers: []string{platform}}
+			preview, err := s.PreviewKeyRouting(t.Context(), 1, p)
+			require.NoError(t, err)
+			want := []int64{1}
+			if platform == PlatformOpenAI {
+				want = append(want, 3)
+			}
+			require.Equal(t, want, preview.GroupIDs)
+			key := &APIKey{UserID: 1, Routing: p}
+			selected, err := s.ResolveKeyRoute(t.Context(), key, KeyRouteRequest{Model: "demo-a", Path: "/v1/chat/completions"})
+			require.NoError(t, err)
+			require.Equal(t, int64(1), *selected.GroupID)
+			p.Providers = []string{platform, platform}
+			require.ErrorIs(t, validateKeyRoute(p), errRouteInvalid)
+		})
+	}
+}
+
+func TestKeyRoutingLegacyPlatformFilters(t *testing.T) {
+	for _, provider := range []string{"domestic", "other"} {
+		t.Run(provider, func(t *testing.T) {
+			s, groups, accounts := routingFixture()
+			platforms := []string{PlatformDeepseek, PlatformMiniMax, PlatformOpenAI}
+			if provider == "other" {
+				platforms = []string{PlatformGemini, PlatformGrok, PlatformOpenAI}
+			}
+			for i, platform := range platforms {
+				groups.groups[i].Platform, accounts.pool[i].Platform = platform, platform
+			}
+			p := &APIKeyRouting{Mode: "smart", Preference: "balanced", Providers: []string{provider}}
+			preview, err := s.PreviewKeyRouting(t.Context(), 1, p)
+			require.NoError(t, err)
+			require.Equal(t, []int64{1, 2}, preview.GroupIDs)
+		})
+	}
+}
+
+func TestKeyRoutingCrossModelPlatformFilters(t *testing.T) {
+	s, groups, accounts := routingFixture()
+	groups.groups[0].Platform, accounts.pool[0].Platform = PlatformDeepseek, PlatformDeepseek
+	groups.groups[1].Platform, accounts.pool[1].Platform = PlatformMiniMax, PlatformMiniMax
+	accounts.pool[0].Credentials["model_mapping"] = map[string]any{"deepseek-chat": "deepseek-chat"}
+	accounts.pool[1].Credentials["model_mapping"] = map[string]any{"MiniMax-M2": "MiniMax-M2"}
+	accounts.pool[0].Schedulable = false
+	p := &APIKeyRouting{Mode: "smart", Preference: "balanced", Providers: []string{PlatformDeepseek}, CrossModelFallback: true}
+	key := &APIKey{UserID: 1, Routing: p}
+	q := KeyRouteRequest{Model: "deepseek-chat", Path: "/v1/chat/completions", Cross: &CrossModelRequirements{InputBytes: 100}}
+	_, err := s.ResolveKeyRoute(t.Context(), key, q)
+	require.ErrorIs(t, err, errRouteEmpty)
+	p.Providers = []string{PlatformDeepseek, PlatformMiniMax}
+	selected, err := s.ResolveKeyRoute(t.Context(), key, q)
+	require.NoError(t, err)
+	require.Equal(t, int64(2), *selected.GroupID)
+	require.Equal(t, "MiniMax-M2", selected.RouteTargetModel)
+	// 原模型未在所选平台声明时，不因其他平台存在同名模型而触发扣费。
+	p.Providers = []string{PlatformMiniMax}
+	_, err = s.ResolveKeyRoute(t.Context(), key, q)
+	require.ErrorIs(t, err, errRouteEmpty)
 }
 
 func TestKeyRoutingMissingUpstreamCredentials(t *testing.T) {

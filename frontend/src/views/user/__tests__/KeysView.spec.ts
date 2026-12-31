@@ -756,7 +756,7 @@ describe('user KeysView column settings', () => {
   })
 
   describe('create provider selection', () => {
-    const platforms = ['anthropic', 'openai', 'kimi', 'zhipu', 'deepseek', 'minimax', 'gemini', 'grok', 'antigravity', 'composite', 'opencode_go', 'typesafe']
+    const platforms = ['anthropic', 'openai', 'kimi', 'zhipu', 'deepseek', 'minimax', 'gemini', 'grok', 'antigravity', 'composite', 'opencode_go', 'typesafe', 'command_code', 'cline', 'ollama_cloud']
     const availableGroups = platforms.map((platform, index) => ({
       id: index + 1,
       // Deliberately ambiguous names: classification must follow the platform.
@@ -918,7 +918,7 @@ describe('user KeysView column settings', () => {
       expect(wrapper.text()).toContain('keys.route.legacyHint')
       await wrapper.get('[data-test="upgrade-routing"]').trigger('click')
       expect(wrapper.find('[data-tour="route-cross-model"] [role="switch"]').exists()).toBe(false)
-      expect(wrapper.get('[data-tour="route-cross-model"]').text()).toContain('keys.route.alwaysOn')
+      expect(wrapper.get('[data-tour="route-cross-model"]').text()).not.toContain('keys.route.alwaysOn')
       if (policy.mode === 'smart') expect(wrapper.get('label[for="route-models"]').text()).toBe('keys.route.modelAllowlist')
       await wrapper.get('#key-form').trigger('submit')
       expect(updateKey.mock.calls[0][1].routing).toEqual({ ...policy, cross_model_fallback: true })
@@ -930,7 +930,7 @@ describe('user KeysView column settings', () => {
       })
       const wrapper = await openCreate(false)
       expect(wrapper.find('[data-tour="route-cross-model"] [role="switch"]').exists()).toBe(false)
-      expect(wrapper.get('[data-tour="route-cross-model"]').text()).toContain('keys.route.alwaysOn')
+      expect(wrapper.get('[data-tour="route-cross-model"]').text()).not.toContain('keys.route.alwaysOn')
       await vi.waitFor(() => expect(wrapper.text()).toContain('Shared group 1'))
       expect(wrapper.get('label[for="route-models"]').text()).toBe('keys.route.modelAllowlist')
       expect(wrapper.text()).toContain('keys.route.crossModelLimits')
@@ -992,21 +992,96 @@ describe('user KeysView column settings', () => {
       expect(wrapper.vm.$router.currentRoute.value.path).toBe('/keys')
     })
 
-    it('classifies all configured platforms and retains the complete table filter', async () => {
+    it('重新打开弹窗刷新分组和个人倍率，手动选择列出全部五个同平台组', async () => {
       const wrapper = await openCreate()
-      expect(wrapper.findAll('input[name="key-provider"]')).toHaveLength(4)
-      expect(optionIds(wrapper)).toHaveLength(12)
+      await wrapper.get('[data-test="close-dialog"]').trigger('click')
+      const fresh = [31, 32, 33, 34, 35].map(id => ({ ...availableGroups[4], id, name: `DS ${id}` }))
+      getAvailableGroups.mockResolvedValue([availableGroups[1], ...fresh])
+      getUserGroupRates.mockResolvedValue({ 31: 0.12 })
+      await wrapper.get('[data-tour="keys-create-btn"]').trigger('click')
+      await flushPromises()
+      await wrapper.get('[data-tour="route-manual"]').trigger('click')
+      await chooseProvider(wrapper, 'deepseek')
+      expect(optionIds(wrapper)).toEqual([31, 32, 33, 34, 35])
+      expect(groupSelect(wrapper).props('options')[0].label).toBe('DS 31 · 0.12×')
+    })
+
+    it('智能推荐可以展开全部匹配组，过滤无权限组并在切换平台后收起', async () => {
+      const fresh = [31, 32, 33, 34, 35].map(id => ({ ...availableGroups[4], id, name: `DS ${id}` }))
+      getAvailableGroups.mockResolvedValue([availableGroups[1], ...fresh])
+      vi.mocked(keysAPI.previewRouting).mockResolvedValue({ group_ids: [99, 31, 32, 33, 34, 35, 2], models: [] })
+      const wrapper = await openCreate(false)
+      await chooseProvider(wrapper, 'deepseek')
+      const rows = () => wrapper.findAll('[data-tour="key-form-group"] ol li').map(row => row.text())
+      await vi.waitFor(() => expect(rows()).toHaveLength(3))
+      await wrapper.get('[data-test="toggle-recommendations"]').trigger('click')
+      expect(rows()).toHaveLength(5)
+      expect(rows()[4]).toContain('DS 35')
+      await chooseProvider(wrapper, 'openai')
+      await vi.waitFor(() => expect(rows()).toHaveLength(3))
+    })
+
+    it('所有平台独立显示，支持分别多选且不影响列表筛选', async () => {
+      const wrapper = await openCreate()
+      const cards = wrapper.findAll('input[name="key-provider"]')
+      expect(cards.map(card => card.attributes('value')).sort()).toEqual([...platforms].sort())
+      expect(optionIds(wrapper)).toHaveLength(platforms.length)
       await chooseProvider(wrapper, 'openai')
       expect(optionIds(wrapper)).toEqual([2])
-      await chooseProvider(wrapper, 'domestic')
-      expect(optionIds(wrapper)).toEqual([2, 3, 4, 5, 6])
+      await chooseProvider(wrapper, 'deepseek')
+      expect(optionIds(wrapper)).toEqual([2, 5])
       await chooseProvider(wrapper, 'openai')
-      expect(optionIds(wrapper)).toEqual([3, 4, 5, 6])
-      await chooseProvider(wrapper, 'domestic')
-      expect(optionIds(wrapper)).toHaveLength(12)
-      await chooseProvider(wrapper, 'other')
-      expect(optionIds(wrapper)).toEqual([7, 8, 9, 10, 11, 12])
-      expect(wrapper.findAllComponents({ name: 'Select' })[0].props('options')).toHaveLength(14)
+      expect(optionIds(wrapper)).toEqual([5])
+      await chooseProvider(wrapper, 'deepseek')
+      expect(optionIds(wrapper)).toHaveLength(platforms.length)
+      for (const [index, platform] of platforms.entries()) {
+        await chooseProvider(wrapper, platform)
+        expect(optionIds(wrapper)).toEqual([index + 1])
+        await chooseProvider(wrapper, platform)
+      }
+      expect(wrapper.findAllComponents({ name: 'Select' })[0].props('options')).toHaveLength(platforms.length + 2)
+    })
+
+    it.each([false, true])('兜底说明位于路由内容之后，不作为独立设置卡片，手动模式：%s', async manual => {
+      const wrapper = await openCreate(manual)
+      const section = wrapper.get('[data-tour="key-form-group"]')
+      const note = wrapper.get('[data-tour="route-cross-model"]')
+      expect(section.element.lastElementChild).toBe(note.element)
+      expect(note.element.tagName).toBe('ASIDE')
+      expect(note.find('[role="switch"]').exists()).toBe(false)
+      expect(note.text()).toContain(manual ? 'keys.route.manualCrossModelHint' : 'keys.route.crossModelHint')
+      expect(note.get('details summary').text()).toContain('keys.route.crossModelDetails')
+    })
+
+    it.each(['deepseek', 'zhipu', 'kimi', 'minimax', 'grok', 'gemini'])('智能模式预览与创建均保存独立的 %s 平台', async platform => {
+      const id = platforms.indexOf(platform) + 1
+      vi.mocked(keysAPI.previewRouting).mockResolvedValue({ group_ids: [id], models: [] })
+      const wrapper = await openCreate(false)
+      await chooseProvider(wrapper, platform)
+      await vi.waitFor(() => expect(keysAPI.previewRouting).toHaveBeenLastCalledWith(
+        expect.objectContaining({ providers: [platform] }), expect.any(AbortSignal)
+      ))
+      vi.mocked(keysAPI.create).mockResolvedValue(createApiKey())
+      await wrapper.get('#key-form').trigger('submit')
+      expect(vi.mocked(keysAPI.create).mock.calls[0][8]).toMatchObject({ providers: [platform] })
+    })
+
+    it.each([
+      ['domestic', ['kimi', 'zhipu', 'deepseek', 'minimax'], [3, 4, 5, 6]],
+      ['other', ['gemini', 'grok', 'antigravity', 'composite', 'opencode_go', 'typesafe', 'command_code', 'cline', 'ollama_cloud'], [7, 8, 9, 10, 11, 12, 13, 14, 15]],
+    ] as const)('旧 %s 筛选回显为独立平台，只改名称不重写路由', async (provider, expected, ids) => {
+      const routing = { mode: 'smart', preference: 'balanced', providers: [provider], cross_model_fallback: true }
+      listKeys.mockResolvedValue({ items: [{ ...createApiKey(), group_id: ids[0], routing }], total: 1 })
+      const wrapper = await mountView()
+      await getButtonByText(wrapper, 'common.edit').trigger('click')
+      const checked = wrapper.findAll<HTMLInputElement>('input[name="key-provider"]').filter(input => input.element.checked)
+      expect(checked.map(input => input.element.value).sort()).toEqual([...expected].sort())
+      await wrapper.get('[data-tour="route-manual"]').trigger('click')
+      expect(optionIds(wrapper)).toEqual(ids.filter(id => id !== ids[0]))
+      await wrapper.get('[data-tour="route-smart"]').trigger('click')
+      await wrapper.get('[data-tour="key-form-name"]').setValue('Renamed')
+      await wrapper.get('#key-form').trigger('submit')
+      expect(updateKey.mock.calls[0][1]).not.toHaveProperty('routing')
     })
 
     it.each(['economy', 'balanced', 'fast'])('默认均衡，智能 %s 不要求手动分组', async preference => {
@@ -1031,7 +1106,8 @@ describe('user KeysView column settings', () => {
       expect(showError).toHaveBeenCalledWith('keys.groupRequired')
       await groupSelect(wrapper).vm.$emit('update:modelValue', 1)
       expect(optionIds(wrapper)).not.toContain(1)
-      await chooseProvider(wrapper, 'domestic')
+      await chooseProvider(wrapper, 'deepseek')
+      await chooseProvider(wrapper, 'zhipu')
       await groupSelect(wrapper).vm.$emit('update:modelValue', 5)
       await groupSelect(wrapper).vm.$emit('update:modelValue', 4)
       const order = () => wrapper.findAll('[data-route-id]').map(row => row.attributes('data-route-id'))
@@ -1117,7 +1193,7 @@ describe('user KeysView column settings', () => {
     it('默认全不选，禁用没有候选分组的平台', async () => {
       getAvailableGroups.mockResolvedValue([availableGroups[5]])
       const wrapper = await openCreate()
-      expect(wrapper.get<HTMLInputElement>('input[value="domestic"]').element.checked).toBe(false)
+      expect(wrapper.get<HTMLInputElement>('input[value="minimax"]').element.checked).toBe(false)
       expect(wrapper.get<HTMLInputElement>('input[value="anthropic"]').element.disabled).toBe(true)
       expect(optionIds(wrapper)).toEqual([6])
     })
@@ -1142,17 +1218,17 @@ describe('user KeysView column settings', () => {
 
     it('resets provider and group when reopening create, and preserves edit options', async () => {
       const wrapper = await openCreate()
-      await chooseProvider(wrapper, 'domestic')
+      await chooseProvider(wrapper, 'deepseek')
       await groupSelect(wrapper).vm.$emit('update:modelValue', 5)
       await wrapper.get('[data-test="close-dialog"]').trigger('click')
       await wrapper.get('[data-tour="keys-create-btn"]').trigger('click')
       await wrapper.get('[data-tour="route-manual"]').trigger('click')
-      expect(optionIds(wrapper)).toHaveLength(12)
+      expect(optionIds(wrapper)).toHaveLength(platforms.length)
       expect(groupSelect(wrapper).props('modelValue')).toBeNull()
       await wrapper.get('[data-test="close-dialog"]').trigger('click')
       await getButtonByText(wrapper, 'common.edit').trigger('click')
       expect(wrapper.find('[data-tour="key-form-provider"]').exists()).toBe(true)
-      expect(optionIds(wrapper)).toHaveLength(12)
+      expect(optionIds(wrapper)).toHaveLength(platforms.length)
     })
   })
 

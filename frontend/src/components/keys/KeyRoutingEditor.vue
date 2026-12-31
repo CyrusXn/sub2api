@@ -2,7 +2,7 @@
   <section data-tour="key-form-group" :aria-busy="pending" :data-valid="!validationError" class="space-y-4">
     <fieldset data-tour="key-form-provider">
       <legend class="input-label">{{ t('keys.route.platforms') }}</legend>
-      <div class="grid grid-cols-2 gap-2 sm:grid-cols-4">
+      <div class="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-4">
         <label
           v-for="provider in providers"
           :key="provider.value"
@@ -18,20 +18,13 @@
             class="peer sr-only"
           />
           <span
-            class="flex h-full flex-col items-center gap-2 rounded-xl border border-gray-200 bg-white px-2 py-3 text-center transition-colors peer-checked:border-indigo-500 peer-checked:bg-indigo-50/60 peer-checked:ring-1 peer-checked:ring-indigo-500 peer-focus-visible:outline peer-focus-visible:outline-2 peer-focus-visible:outline-offset-2 peer-focus-visible:outline-indigo-500 peer-disabled:opacity-40 dark:border-dark-600 dark:bg-dark-800 dark:peer-checked:border-indigo-500 dark:peer-checked:bg-indigo-500/10"
+            class="flex h-full items-center gap-2 rounded-xl border border-gray-200 bg-white px-3 py-2.5 pr-5 transition-colors peer-checked:border-indigo-500 peer-checked:bg-indigo-50/60 peer-checked:ring-1 peer-checked:ring-indigo-500 peer-focus-visible:outline peer-focus-visible:outline-2 peer-focus-visible:outline-offset-2 peer-focus-visible:outline-indigo-500 peer-disabled:opacity-40 dark:border-dark-600 dark:bg-dark-800 dark:peer-checked:border-indigo-500 dark:peer-checked:bg-indigo-500/10"
             :class="provider.count > 0 && 'hover:border-indigo-300 dark:hover:border-indigo-700'"
           >
-            <span class="flex h-8 items-center justify-center gap-1.5" aria-hidden="true">
-              <span
-                v-for="platform in KEY_GROUP_PROVIDER_ICONS[provider.value]"
-                :key="platform"
-                class="flex h-8 w-8 items-center justify-center rounded-lg"
-                :class="platformBadgeLightClass(platform)"
-              >
-                <PlatformIcon :platform="platform" size="lg" />
-              </span>
+            <span class="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg" :class="platformBadgeLightClass(provider.value)" aria-hidden="true">
+              <PlatformIcon :platform="provider.value" size="lg" />
             </span>
-            <span class="text-sm font-semibold text-gray-800 dark:text-gray-100">{{ provider.label }}</span>
+            <span class="min-w-0 break-words text-xs font-semibold text-gray-800 dark:text-gray-100 sm:text-sm">{{ provider.label }}</span>
           </span>
           <span
             v-if="selectedProviders.includes(provider.value)"
@@ -51,20 +44,6 @@
         @click="mode = tab">
         <Icon :name="tab === 'smart' ? 'sparkles' : 'dragHandle'" size="sm" />{{ t(`keys.route.${tab}`) }}
       </button>
-    </div>
-    <div data-tour="route-cross-model" class="rounded-xl border border-indigo-200 bg-indigo-50/70 px-3 py-2.5 dark:border-indigo-800 dark:bg-indigo-950/30">
-      <div class="flex items-center gap-2 text-sm font-semibold text-indigo-800 dark:text-indigo-200">
-        <span class="grid h-7 w-7 place-items-center rounded-lg bg-gradient-to-br from-indigo-500 to-violet-600 text-white shadow-sm">
-          <Icon name="sparkles" size="sm" :stroke-width="1.8" aria-hidden="true" />
-        </span>
-        <span>{{ t('keys.route.crossModelFallback') }}</span>
-        <span v-if="crossModel" class="ml-auto rounded-full bg-indigo-100 px-2 py-0.5 text-[11px] font-semibold text-indigo-700 dark:bg-indigo-900/70 dark:text-indigo-200">{{ t('keys.route.alwaysOn') }}</span>
-        <button v-else type="button" class="btn btn-primary ml-auto text-xs" data-test="upgrade-routing" @click="crossModel = true">{{ t('keys.route.upgrade') }}</button>
-      </div>
-      <div id="route-cross-model-info" class="mt-1.5 space-y-1 text-xs leading-5 text-gray-600 dark:text-gray-300">
-        <p>{{ t(crossModel ? 'keys.route.crossModelHint' : 'keys.route.legacyHint') }}</p>
-        <p class="text-amber-700 dark:text-amber-300">{{ t('keys.route.crossModelLimits') }}</p>
-      </div>
     </div>
     <div v-if="mode === 'smart'" class="space-y-3" role="tabpanel">
       <div class="grid grid-cols-3 gap-2">
@@ -120,7 +99,7 @@
       </details>
       <div class="rounded-xl bg-indigo-50/70 px-3 py-2.5 text-xs dark:bg-indigo-500/10" aria-live="polite">
         <div class="flex items-center justify-between font-medium text-indigo-700 dark:text-indigo-300">
-          {{ t('keys.route.preview') }}
+          {{ t('keys.route.preview', { count: picks.length }) }}
           <button type="button" :aria-label="t('common.refresh')" :disabled="pending" class="p-1" @click="revision++"><Icon name="refresh" size="sm" /></button>
         </div>
         <p v-if="validationError" class="text-red-600 dark:text-red-400">{{ validationError }}</p>
@@ -129,8 +108,14 @@
         <p v-else-if="!picks.length" class="text-gray-600 dark:text-gray-300">{{ t('keys.route.empty') }}</p>
         <p v-else-if="directoryOnly" class="mb-2 leading-5 text-amber-700 dark:text-amber-300">{{ t('keys.route.directoryOnly') }}</p>
         <ol v-if="!validationError && !pending && !failed" class="space-y-1 text-gray-700 dark:text-gray-200">
-          <li v-for="(id, index) in picks.slice(0, 3)" :key="id" class="flex gap-2"><span>{{ index + 1 }}.</span><span class="truncate">{{ label(id) }}</span><span v-if="id === fallback">{{ t('keys.route.fallback') }}</span></li>
+          <li v-for="(id, index) in expanded ? picks : picks.slice(0, 3)" :key="id" class="flex gap-2"><span>{{ index + 1 }}.</span><span class="min-w-0 break-words">{{ label(id) }}</span><span v-if="id === fallback">{{ t('keys.route.fallback') }}</span></li>
         </ol>
+        <button v-if="picks.length > 3 && !validationError && !pending && !failed" type="button"
+          data-test="toggle-recommendations" :aria-expanded="expanded" @click="expanded = !expanded"
+          class="mt-2 inline-flex items-center gap-1 font-medium text-indigo-700 dark:text-indigo-300">
+          {{ expanded ? t('common.collapse') : t('keys.route.expandAll') }}
+          <Icon name="chevronDown" size="xs" :class="{ 'rotate-180': expanded }" />
+        </button>
       </div>
     </div>
     <div v-else class="space-y-3" role="tabpanel">
@@ -156,6 +141,17 @@
         </div>
       </VueDraggable>
     </div>
+    <aside data-tour="route-cross-model" class="flex items-start gap-2 border-t border-gray-100 pt-3 text-xs leading-5 text-gray-500 dark:border-dark-600 dark:text-gray-400">
+      <Icon name="infoCircle" size="sm" class="mt-0.5 shrink-0" aria-hidden="true" />
+      <div id="route-cross-model-info" class="min-w-0 flex-1 space-y-1">
+        <p><span class="font-medium text-gray-600 dark:text-gray-300">{{ t('keys.route.crossModelFallback') }} · </span>{{ t(crossModel ? (mode === 'manual' ? 'keys.route.manualCrossModelHint' : 'keys.route.crossModelHint') : 'keys.route.legacyHint') }}</p>
+        <details v-if="crossModel">
+          <summary class="cursor-pointer hover:text-indigo-600 dark:hover:text-indigo-300">{{ t('keys.route.crossModelDetails') }}</summary>
+          <p class="mt-1 text-amber-700 dark:text-amber-300">{{ t('keys.route.crossModelLimits') }}</p>
+        </details>
+        <button v-else type="button" class="btn btn-primary text-xs" data-test="upgrade-routing" @click="crossModel = true">{{ t('keys.route.upgrade') }}</button>
+      </div>
+    </aside>
   </section>
 </template>
 
@@ -169,7 +165,7 @@ import PlatformIcon from '@/components/common/PlatformIcon.vue'
 import GroupOptionItem from '@/components/common/GroupOptionItem.vue'
 import Select, { type SelectOption } from '@/components/common/Select.vue'
 import { platformBadgeLightClass, platformLabel } from '@/utils/platformColors'
-import { KEY_GROUP_PROVIDERS, KEY_GROUP_PROVIDER_ICONS, compareKeyModels, getKeyGroupProvider, type KeyGroupProvider } from '@/utils/keyGroupProviders'
+import { listKeyGroupProviders, expandKeyGroupProviders, compareKeyModels } from '@/utils/keyGroupProviders'
 import type { ApiKey, Group, KeyRouting } from '@/types'
 import { routingPreferences } from './routingPreferences'
 
@@ -193,14 +189,14 @@ function label(id: number) {
   const g = byId.value.get(id)
   return g ? `${g.name} · ${props.rates[id] ?? g.rate_multiplier}×` : t('keys.route.unavailable')
 }
-const selectedProviders = ref<KeyGroupProvider[]>([...(smart?.providers ?? [])])
-const providers = computed(() => KEY_GROUP_PROVIDERS.map(value => ({
-  value, label: t(`keys.providers.${value}`),
-  count: props.groups.filter(g => getKeyGroupProvider(g.platform) === value).length
+const selectedProviders = ref(expandKeyGroupProviders(smart?.providers ?? []))
+const providers = computed(() => listKeyGroupProviders().map(value => ({
+  value, label: platformLabel(value),
+  count: props.groups.filter(g => g.platform === value).length
 })))
 // 候选只来自当前用户可绑定的分组，不能从旧密钥反向补回已撤销权限的组。
 const visibleGroups = computed(() => props.groups.filter(group => !selectedProviders.value.length ||
-  selectedProviders.value.includes(getKeyGroupProvider(group.platform))))
+  selectedProviders.value.includes(group.platform)))
 const options = computed(() => visibleGroups.value.map(group => ({ value: group.id, label: label(group.id), group })))
 const fallbackOptions = computed(() => options.value.filter(g => !excluded.value.includes(g.value)))
 const addOptions = computed(() => options.value.filter(o => !ordered.value.includes(o.value)))
@@ -261,6 +257,7 @@ watch(selectedProviders, () => {
   }
 })
 const directoryOnly = ref(false)
+const expanded = ref(false)
 const recommended = ref<number[]>([])
 const picks = computed(() => {
   const ids = new Set(visibleGroups.value.map(g => g.id))
@@ -278,6 +275,7 @@ const validationError = computed(() => {
   return ''
 })
 watch([routing, revision], ([policy], _, cleanup) => {
+  expanded.value = false
   pending.value = false
   recommended.value = []
   if (policy.mode !== 'smart' || badRange.value) return

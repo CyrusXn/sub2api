@@ -1,39 +1,23 @@
 import type { GroupPlatform } from '@/types'
+import { getPlatformSpec, listPlatformIds } from '@/constants/platformCatalog'
 import { compareModelVersions } from './testModelDefaults'
 
-export type KeyGroupProvider = 'anthropic' | 'openai' | 'domestic' | 'other'
+export type KeyGroupProvider = GroupPlatform | 'domestic' | 'other'
 
-export const KEY_GROUP_PROVIDERS = ['anthropic', 'openai', 'domestic', 'other'] as const
-
-// Classify by the configured upstream platform, never by a group's display name.
-const PROVIDER_BY_PLATFORM: Record<GroupPlatform, KeyGroupProvider> = {
-  anthropic: 'anthropic',
-  openai: 'openai',
-  kimi: 'domestic',
-  zhipu: 'domestic',
-  deepseek: 'domestic',
-  minimax: 'domestic',
-  gemini: 'other',
-  grok: 'other',
-  antigravity: 'other',
-  composite: 'other',
-  opencode_go: 'other',
-  typesafe: 'other',
-  command_code: 'other',
-  cline: 'other',
-  ollama_cloud: 'other'
+export function listKeyGroupProviders(): GroupPlatform[] {
+  return [...listPlatformIds(), 'composite']
 }
 
-export function getKeyGroupProvider(platform: GroupPlatform): KeyGroupProvider {
-  return PROVIDER_BY_PLATFORM[platform] ?? 'other'
-}
-
-// Collections use representative provider marks rather than an invented brand logo.
-export const KEY_GROUP_PROVIDER_ICONS: Record<KeyGroupProvider, GroupPlatform[]> = {
-  anthropic: ['anthropic'],
-  openai: ['openai'],
-  domestic: ['deepseek', 'kimi'],
-  other: ['gemini', 'grok']
+// 旧聚合筛选展开为独立卡片，避免编辑历史密钥时静默丢失平台限制。
+export function expandKeyGroupProviders(providers: readonly KeyGroupProvider[]): GroupPlatform[] {
+  return [...new Set(providers.flatMap(provider => {
+    if (provider !== 'domestic' && provider !== 'other') return [provider]
+    return listKeyGroupProviders().filter(platform => {
+      if (platform === 'anthropic' || platform === 'openai') return false
+      const domestic = !!getPlatformSpec(platform)?.cn_provider
+      return provider === 'domestic' ? domestic : !domestic
+    })
+  }))]
 }
 
 // 目录没有可靠的发布日期，先比较数值版本，再按同代系列和快照后缀排列。

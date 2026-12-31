@@ -85,7 +85,7 @@ func (s *APIKeyService) crossSourceDeclared(ctx context.Context, key *APIKey, gr
 	}
 	for i := range groups {
 		g := &groups[i]
-		if !g.IsActive() || (g.ClaudeCodeOnly && !q.ClaudeCode) || (p.Mode == "manual" && !slices.Contains(p.GroupIDs, g.ID)) || (len(p.Providers) > 0 && !slices.Contains(p.Providers, routeProvider(g.Platform))) || slices.Contains(p.ExcludedGroupIDs, g.ID) {
+		if !g.IsActive() || (g.ClaudeCodeOnly && !q.ClaudeCode) || (p.Mode == "manual" && !slices.Contains(p.GroupIDs, g.ID)) || !matchesRouteProviders(p.Providers, g.Platform) || slices.Contains(p.ExcludedGroupIDs, g.ID) {
 			continue
 		}
 		if g.ModelAllowlist.Allows(q.Model) && slices.Contains(s.router.directoryModels(ctx, g, catalog[g.ID]), q.Model) {

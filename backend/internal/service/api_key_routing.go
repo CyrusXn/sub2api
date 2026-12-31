@@ -131,7 +131,7 @@ func validRouteIDs(ids []int64) bool {
 	return true
 }
 
-// 与密钥弹窗的厂商卡片对应，按分组平台而非名称归类。
+// 仅兼容历史密钥保存的聚合筛选，新配置直接使用具体平台。
 func routeProvider(platform string) string {
 	switch {
 	case platform == PlatformOpenAI || platform == PlatformAnthropic:
@@ -141,6 +141,10 @@ func routeProvider(platform string) string {
 	default:
 		return "other"
 	}
+}
+
+func matchesRouteProviders(providers []string, platform string) bool {
+	return len(providers) == 0 || slices.Contains(providers, platform) || slices.Contains(providers, routeProvider(platform))
 }
 
 func validateKeyRoute(p *APIKeyRouting) error {
@@ -157,7 +161,7 @@ func validateKeyRoute(p *APIKeyRouting) error {
 		return errRouteInvalid
 	}
 	for i, provider := range p.Providers {
-		if !slices.Contains([]string{PlatformAnthropic, PlatformOpenAI, "domestic", "other"}, provider) || slices.Contains(p.Providers[:i], provider) {
+		if (!domain.IsGroupPlatform(provider) && provider != "domestic" && provider != "other") || slices.Contains(p.Providers[:i], provider) {
 			return errRouteInvalid
 		}
 	}
@@ -592,7 +596,7 @@ func (s *APIKeyService) routes(ctx context.Context, userID int64, groups []Group
 	ids := []int64{}
 	for i := range groups {
 		g := &groups[i]
-		if g.IsActive() && (len(p.Providers) == 0 || slices.Contains(p.Providers, routeProvider(g.Platform))) {
+		if g.IsActive() && matchesRouteProviders(p.Providers, g.Platform) {
 			byID[g.ID] = g
 			ids = append(ids, g.ID)
 		}
