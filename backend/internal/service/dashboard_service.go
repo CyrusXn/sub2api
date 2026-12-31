@@ -102,21 +102,15 @@ func (s *DashboardService) GetLast24HourUsage(ctx context.Context, now time.Time
 }
 
 func (s *DashboardService) GetRealtimeMetrics(ctx context.Context) (*DashboardRealtimeMetrics, error) {
-	stats, err := s.GetDashboardStats(ctx)
+	// 高频刷新只读并发索引，避免仪表盘缓存过期时触发全量用量聚合。
+	if s.concurrencyReader == nil {
+		return nil, errors.New("并发读取器不可用")
+	}
+	active, err := s.concurrencyReader.GetTotalActiveConcurrency(ctx)
 	if err != nil {
 		return nil, err
 	}
-	result := &DashboardRealtimeMetrics{
-		RequestsPerMinute:   stats.Rpm,
-		TokensPerMinute:     stats.Tpm,
-		AverageResponseTime: stats.AverageDurationMs,
-	}
-	if s.concurrencyReader != nil {
-		if active, readErr := s.concurrencyReader.GetTotalActiveConcurrency(ctx); readErr == nil {
-			result.ActiveRequests = active
-		}
-	}
-	return result, nil
+	return &DashboardRealtimeMetrics{ActiveRequests: active}, nil
 }
 
 func NewDashboardService(usageRepo UsageLogRepository, aggRepo DashboardAggregationRepository, cache DashboardStatsCache, cfg *config.Config) *DashboardService {

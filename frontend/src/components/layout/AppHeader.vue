@@ -23,7 +23,7 @@
 
       <!-- 窄屏独占工具栏下方一行，复用同一指标组件避免重复请求。 -->
       <div v-if="authStore.isAdmin" class="order-last flex w-full min-w-0 items-center justify-center border-t border-gray-200/50 py-2 dark:border-dark-700/50 xl:order-none xl:w-auto xl:flex-1 xl:border-0 xl:py-0">
-        <AdminRealtimeStatus @refresh-dashboard-metrics="handleAdminMetricsRefresh" />
+        <AdminRealtimeStatus />
       </div>
 
       <!-- Right: Announcements + Docs + Language + Subscriptions + Balance + User Dropdown -->
@@ -287,9 +287,6 @@ const appStore = useAppStore()
 const authStore = useAuthStore()
 const adminSettingsStore = useAdminSettingsStore()
 const onboardingStore = useOnboardingStore()
-const emit = defineEmits<{
-  'refresh-admin-metrics': []
-}>()
 
 const user = computed(() => authStore.user)
 const dropdownOpen = ref(false)
@@ -389,10 +386,6 @@ async function handleLogout() {
 function handleReplayGuide() {
   closeDropdown()
   onboardingStore.replay()
-}
-
-function handleAdminMetricsRefresh() {
-  emit('refresh-admin-metrics')
 }
 
 function formatHeaderMoney(value: number) {

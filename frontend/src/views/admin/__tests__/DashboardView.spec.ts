@@ -99,9 +99,7 @@ const createDashboardStats = (): DashboardStats => ({
   today_cost: 0,
   today_actual_cost: 0,
   average_duration_ms: 0,
-  uptime: 0,
-  rpm: 0,
-  tpm: 0
+  uptime: 0
 })
 
 describe('admin DashboardView', () => {
@@ -143,13 +141,7 @@ describe('admin DashboardView', () => {
       daily: []
     })
     getSystemMetricsTrend.mockResolvedValue({ points: [], source: 'host' })
-    getRealtimeMetrics.mockResolvedValue({
-      active_requests: 3,
-      requests_per_minute: 12,
-      tokens_per_minute: 1200,
-      average_response_time: 500,
-      error_rate: 0
-    })
+    getRealtimeMetrics.mockResolvedValue({ active_requests: 3 })
   })
 
   afterEach(() => {
@@ -209,13 +201,8 @@ describe('admin DashboardView', () => {
     }))
   })
 
-  it('uses dashboard RPM and TPM as compatibility values for older realtime responses', async () => {
-    const dashboardStats = createDashboardStats()
-    dashboardStats.rpm = 18
-    dashboardStats.tpm = 4567
-    getSnapshotV2.mockResolvedValue({ stats: dashboardStats, trend: [], models: [] })
-
-    mount(DashboardView, {
+  it('仅显示共享的当前并发，刷新时不重新请求仪表盘快照', async () => {
+    const wrapper = mount(DashboardView, {
       global: {
         stubs: {
           AppLayout: { template: '<div><slot /></div>' },
@@ -233,8 +220,14 @@ describe('admin DashboardView', () => {
 
     await flushPromises()
 
-    expect(useAdminRealtimeMetricsStore().metrics?.requests_per_minute).toBe(18)
-    expect(useAdminRealtimeMetricsStore().metrics?.tokens_per_minute).toBe(4567)
+    expect(wrapper.text()).not.toMatch(/RPM|TPM/)
+    expect(wrapper.get('[data-test="dashboard-concurrency"]').text()).toBe('--')
+    await useAdminRealtimeMetricsStore().refresh()
+    expect(wrapper.get('[data-test="dashboard-concurrency"]').text()).toBe('3')
+    getRealtimeMetrics.mockResolvedValue({ active_requests: 0 })
+    await useAdminRealtimeMetricsStore().refresh()
+    expect(wrapper.get('[data-test="dashboard-concurrency"]').text()).toBe('0')
+    expect(getSnapshotV2).toHaveBeenCalledTimes(1)
   })
 
   it('does not request retired host metric trends from the business dashboard', async () => {
@@ -338,7 +331,7 @@ describe('admin DashboardView', () => {
     expect(wrapper.get('[data-test="upstream-recharge-total"]').text()).toBe('$8,932.97')
   })
 
-  it('shows today and last 24 hour consumption and refreshes the whole top metric block', async () => {
+  it('shows today and last 24 hour consumption', async () => {
     const dashboardStats = createDashboardStats()
     dashboardStats.today_tokens = 1234
     dashboardStats.last_24_hour_tokens = 5678
@@ -349,10 +342,7 @@ describe('admin DashboardView', () => {
     const wrapper = mount(DashboardView, {
       global: {
         stubs: {
-          AppLayout: {
-            emits: ['refresh-admin-metrics'],
-            template: '<div><button data-testid="dashboard-top-metrics-refresh" @click="$emit(\'refresh-admin-metrics\')" /><slot /></div>'
-          },
+          AppLayout: { template: '<div><slot /></div>' },
           LoadingSpinner: true,
           Icon: true,
           DateRangePicker: true,
@@ -372,18 +362,7 @@ describe('admin DashboardView', () => {
     expect(wrapper.text()).toContain('$12.34')
     expect(wrapper.text()).toContain('$56.78')
 
-    const refreshButton = wrapper.get('[data-testid="dashboard-top-metrics-refresh"]')
-    await refreshButton.trigger('click')
-    await flushPromises()
-
-    expect(getSnapshotV2).toHaveBeenCalledTimes(2)
-    expect(getSnapshotV2).toHaveBeenLastCalledWith(expect.objectContaining({
-      include_stats: true,
-      include_trend: false,
-      include_model_stats: false,
-      include_group_stats: false,
-      include_users_trend: false
-    }))
+    expect(getSnapshotV2).toHaveBeenCalledTimes(1)
   })
 
   it('shows a placeholder when the online backend has not returned 24-hour tokens yet', async () => {

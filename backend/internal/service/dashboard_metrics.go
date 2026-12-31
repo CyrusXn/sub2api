@@ -150,11 +150,7 @@ type DashboardConcurrencyReader interface {
 }
 
 type DashboardRealtimeMetrics struct {
-	ActiveRequests      int     `json:"active_requests"`
-	RequestsPerMinute   int64   `json:"requests_per_minute"`
-	TokensPerMinute     int64   `json:"tokens_per_minute"`
-	AverageResponseTime float64 `json:"average_response_time"`
-	ErrorRate           float64 `json:"error_rate"`
+	ActiveRequests int `json:"active_requests"`
 }
 
 // BusinessUserEntry 是经营报表明细，不暴露兑换码或外部收款凭据。

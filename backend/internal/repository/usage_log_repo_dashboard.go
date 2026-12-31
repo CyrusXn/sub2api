@@ -4,7 +4,6 @@ import (
 	"context"
 	"database/sql"
 	"errors"
-	"fmt"
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/timezone"
@@ -12,31 +11,13 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/service"
 )
 
-// getPerformanceStats 获取 RPM 和 TPM（近5分钟平均值，可选按用户过滤）
-func (r *usageLogRepository) getPerformanceStats(ctx context.Context, userID int64, adminViews ...bool) (rpm, tpm int64, err error) {
-	fiveMinutesAgo := time.Now().Add(-5 * time.Minute)
-	fromClause := "usage_logs"
-	tokenExpr := "COALESCE(SUM(input_tokens + output_tokens), 0)"
-	createdAtColumn := "created_at"
-	userIDColumn := "user_id"
-	if len(adminViews) > 0 && adminViews[0] {
-		fromClause = "usage_logs ul LEFT JOIN users u ON u.id = ul.user_id LEFT JOIN groups g ON g.id = ul.group_id"
-		tokenExpr = adminScaledTokenSum("ul.input_tokens") + " + " + adminScaledTokenSum("ul.output_tokens")
-		createdAtColumn = "ul.created_at"
-		userIDColumn = "ul.user_id"
-	}
-	query := fmt.Sprintf(`
-		SELECT
-			COUNT(*) as request_count,
-			%s as token_count
-		FROM %s
-		WHERE %s >= $1`, tokenExpr, fromClause, createdAtColumn)
-	args := []any{fiveMinutesAgo}
-	if userID > 0 {
-		query += " AND " + userIDColumn + " = $2"
-		args = append(args, userID)
-	}
-
+// getUserPerformanceStats 仅用于个人仪表盘，按用户统计近五分钟均值。
+func (r *usageLogRepository) getUserPerformanceStats(ctx context.Context, userID int64) (rpm, tpm int64, err error) {
+	const query = `
+		SELECT COUNT(*), COALESCE(SUM(input_tokens + output_tokens), 0)
+		FROM usage_logs
+		WHERE created_at >= $1 AND user_id = $2`
+	args := []any{time.Now().Add(-5 * time.Minute), userID}
 	var requestCount int64
 	var tokenCount int64
 	if err := scanSingleRow(ctx, r.sql, query, args, &requestCount, &tokenCount); err != nil {
@@ -101,13 +82,6 @@ func (r *usageLogRepository) GetDashboardStats(ctx context.Context) (*DashboardS
 		return nil, err
 	}
 
-	rpm, tpm, err := r.getPerformanceStats(ctx, 0, true)
-	if err != nil {
-		return nil, err
-	}
-	stats.Rpm = rpm
-	stats.Tpm = tpm
-
 	return stats, nil
 }
 
@@ -128,13 +102,6 @@ func (r *usageLogRepository) GetDashboardStatsWithRange(ctx context.Context, sta
 	if err := r.fillDashboardUsageStatsFromUsageLogs(ctx, stats, startUTC, endUTC, todayStart, now); err != nil {
 		return nil, err
 	}
-
-	rpm, tpm, err := r.getPerformanceStats(ctx, 0, true)
-	if err != nil {
-		return nil, err
-	}
-	stats.Rpm = rpm
-	stats.Tpm = tpm
 
 	return stats, nil
 }
@@ -477,8 +444,8 @@ func (r *usageLogRepository) GetUserDashboardStats(ctx context.Context, userID i
 	}
 	stats.TodayTokens = stats.TodayInputTokens + stats.TodayOutputTokens + stats.TodayCacheCreationTokens + stats.TodayCacheReadTokens
 
-	// 性能指标：RPM 和 TPM（最近1分钟，仅统计该用户的请求）
-	rpm, tpm, err := r.getPerformanceStats(ctx, userID, false)
+	// 性能指标：RPM 和 TPM（最近5分钟，仅统计该用户的请求）
+	rpm, tpm, err := r.getUserPerformanceStats(ctx, userID)
 	if err != nil {
 		return nil, err
 	}

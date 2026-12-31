@@ -3,11 +3,9 @@
     <span class="font-semibold text-gray-800 dark:text-gray-100">
       {{ t('admin.dashboard.realtimePerformance') }}
     </span>
-    <span class="whitespace-nowrap">RPM <strong class="text-red-700 dark:text-red-300">{{ formatMetric(metricsStore.metrics?.requests_per_minute) }}</strong></span>
-    <span class="whitespace-nowrap">TPM <strong class="text-red-700 dark:text-red-300">{{ formatMetric(metricsStore.metrics?.tokens_per_minute) }}</strong></span>
     <span class="whitespace-nowrap">
       {{ t('admin.dashboard.currentConcurrency') }}
-      <strong class="text-red-600 dark:text-red-400">{{ formatMetric(metricsStore.metrics?.active_requests) }}</strong>
+      <strong class="text-red-600 dark:text-red-400">{{ metricsStore.metrics?.active_requests?.toLocaleString() ?? '--' }}</strong>
     </span>
     <button
       type="button"
@@ -49,10 +47,6 @@ import Select from '@/components/common/Select.vue'
 import { useAutoRefresh } from '@/composables/useAutoRefresh'
 import { useAdminRealtimeMetricsStore } from '@/stores/adminRealtimeMetrics'
 
-const emit = defineEmits<{
-  'refresh-dashboard-metrics': []
-}>()
-
 const route = useRoute()
 const { t } = useI18n()
 const metricsStore = useAdminRealtimeMetricsStore()
@@ -91,15 +85,6 @@ onMounted(() => {
   if (autoRefreshEnabled.value) autoRefresh.start()
 })
 
-const formatMetric = (value: number | null | undefined): string => {
-  if (value === null || value === undefined || !Number.isFinite(Number(value))) return '--'
-  const safeValue = Number(value)
-  if (Math.abs(safeValue) >= 1_000_000_000) return `${(safeValue / 1_000_000_000).toFixed(2)}B`
-  if (Math.abs(safeValue) >= 1_000_000) return `${(safeValue / 1_000_000).toFixed(2)}M`
-  if (Math.abs(safeValue) >= 1_000) return `${(safeValue / 1_000).toFixed(2)}K`
-  return safeValue.toLocaleString()
-}
-
 // 即使关闭自动刷新，管理员切换页面时仍读取一次最新值。
 watch(() => route.fullPath, () => {
   void metricsStore.refresh()
@@ -108,8 +93,5 @@ watch(() => route.fullPath, () => {
 const handleRefresh = async () => {
   await metricsStore.refresh()
   if (autoRefreshEnabled.value) autoRefresh.resetCountdown()
-  if (route.path === '/admin/dashboard') {
-    emit('refresh-dashboard-metrics')
-  }
 }
 </script>

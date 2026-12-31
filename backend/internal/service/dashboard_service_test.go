@@ -14,6 +14,41 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+type dashboardConcurrencyStub struct {
+	active int
+	err    error
+}
+
+func (r dashboardConcurrencyStub) GetTotalActiveConcurrency(context.Context) (int, error) {
+	return r.active, r.err
+}
+
+func TestDashboardRealtimeMetricsOnlyReadsConcurrency(t *testing.T) {
+	repo := &usageRepoStub{err: errors.New("不应查询用量"), rangeErr: errors.New("不应查询区间用量")}
+	svc := NewDashboardService(repo, nil, nil, nil)
+	ctx := context.Background()
+	_, err := svc.GetRealtimeMetrics(ctx)
+	require.Error(t, err)
+
+	readErr := errors.New("并发读取失败")
+	svc.SetConcurrencyReader(dashboardConcurrencyStub{err: readErr})
+	_, err = svc.GetRealtimeMetrics(ctx)
+	require.ErrorIs(t, err, readErr)
+
+	for _, n := range []int{17, 0} {
+		svc.SetConcurrencyReader(dashboardConcurrencyStub{active: n})
+		metrics, err := svc.GetRealtimeMetrics(ctx)
+		require.NoError(t, err)
+		data, err := json.Marshal(metrics)
+		require.NoError(t, err)
+		var fields map[string]int
+		require.NoError(t, json.Unmarshal(data, &fields))
+		require.Equal(t, map[string]int{"active_requests": n}, fields)
+	}
+	require.Zero(t, repo.calls)
+	require.Zero(t, repo.rangeCalls)
+}
+
 type usageRepoStub struct {
 	UsageLogRepository
 	stats        *usagestats.DashboardStats

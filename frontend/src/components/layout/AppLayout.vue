@@ -15,7 +15,7 @@
       :class="[sidebarCollapsed ? 'lg:ml-[72px]' : 'lg:ml-64', viewportFit && 'app-content-fit']"
     >
       <!-- Header -->
-      <AppHeader :menu-title="menuTitle" @refresh-admin-metrics="emit('refresh-admin-metrics')" />
+      <AppHeader :menu-title="menuTitle" />
 
       <!-- Main Content -->
       <main class="p-4 md:p-6 lg:p-8">
@@ -83,9 +83,6 @@ const { replayTour } = useOnboardingTour({
 })
 
 const onboardingStore = useOnboardingStore()
-const emit = defineEmits<{
-  'refresh-admin-metrics': []
-}>()
 
 onMounted(() => {
   onboardingStore.setReplayCallback(replayTour)

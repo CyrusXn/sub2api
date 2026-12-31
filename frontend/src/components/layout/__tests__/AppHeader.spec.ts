@@ -91,13 +91,7 @@ describe('AppHeader 管理员实时性能', () => {
     authStore.isAdmin = true
     authStore.user.role = 'admin'
     getRealtimeMetrics.mockReset()
-    getRealtimeMetrics.mockResolvedValue({
-      active_requests: 3,
-      requests_per_minute: 12,
-      tokens_per_minute: 1200,
-      average_response_time: 500,
-      error_rate: 0
-    })
+    getRealtimeMetrics.mockResolvedValue({ active_requests: 3 })
   })
 
   afterEach(() => {
@@ -109,8 +103,7 @@ describe('AppHeader 管理员实时性能', () => {
     const { router, wrapper } = await mountHeader()
 
     expect(wrapper.text()).toContain('admin.dashboard.realtimePerformance')
-    expect(wrapper.text()).toContain('RPM')
-    expect(wrapper.text()).toContain('TPM')
+    expect(wrapper.text()).not.toMatch(/RPM|TPM/)
     expect(wrapper.text()).toContain('admin.dashboard.currentConcurrency')
     expect(getRealtimeMetrics).toHaveBeenCalledTimes(1)
 
@@ -140,14 +133,16 @@ describe('AppHeader 管理员实时性能', () => {
     expect(getRealtimeMetrics).not.toHaveBeenCalled()
   })
 
-  it('仪表盘顶部刷新会通知页面刷新整块统计', async () => {
+  it('仪表盘顶部手动刷新只更新并发，不触发整块统计', async () => {
     const { wrapper } = await mountHeader('/admin/dashboard')
+    getRealtimeMetrics.mockResolvedValue({ active_requests: 1401 })
 
     await wrapper.get('[data-testid="admin-realtime-refresh"]').trigger('click')
     await flushPromises()
 
     expect(getRealtimeMetrics).toHaveBeenCalledTimes(2)
-    expect(wrapper.emitted('refresh-admin-metrics')).toHaveLength(1)
+    expect(wrapper.emitted('refresh-admin-metrics')).toBeUndefined()
+    expect(wrapper.text()).toContain((1401).toLocaleString())
   })
 
   it('顶部自动刷新独立设置周期，关闭后停止请求', async () => {
@@ -180,12 +175,12 @@ describe('AppHeader 管理员实时性能', () => {
   it('恢复顶部刷新配置并更新当前并发，卸载后不再请求', async () => {
     localStorage.setItem('admin-realtime-auto-refresh', JSON.stringify({ enabled: true, interval_seconds: 5 }))
     const { wrapper } = await mountHeader('/admin/dashboard')
-    getRealtimeMetrics.mockResolvedValue({ active_requests: 19, requests_per_minute: 42, tokens_per_minute: 5678 })
+    getRealtimeMetrics.mockResolvedValue({ active_requests: 19 })
 
     await vi.advanceTimersByTimeAsync(5000)
     expect(getRealtimeMetrics).toHaveBeenCalledTimes(2)
     expect(wrapper.text()).toContain('19')
-    expect(wrapper.text()).toContain('42')
+    expect(wrapper.text()).not.toMatch(/RPM|TPM/)
     expect(wrapper.emitted('refresh-admin-metrics')).toBeUndefined()
 
     wrapper.unmount()

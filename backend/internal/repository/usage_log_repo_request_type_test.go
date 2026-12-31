@@ -1087,14 +1087,14 @@ func TestUsageLogRepositoryAdminAggregatesReadSettledValues(t *testing.T) {
 		require.NoError(t, mock.ExpectationsWereMet())
 	})
 
-	t.Run("dashboard_tpm", func(t *testing.T) {
+	t.Run("user_dashboard_rates", func(t *testing.T) {
 		db, mock := newSQLMock(t)
 		repo := &usageLogRepository{sql: db}
-		mock.ExpectQuery(`(?s)COUNT\(\*\).*` + multiplierPattern + `.*FROM usage_logs ul LEFT JOIN users u ON u\.id = ul\.user_id LEFT JOIN groups g ON g\.id = ul\.group_id`).
-			WithArgs(sqlmock.AnyArg()).
+		mock.ExpectQuery(`(?s)COUNT\(\*\).*SUM\(input_tokens \+ output_tokens\).*FROM usage_logs\s+WHERE created_at >= \$1 AND user_id = \$2`).
+			WithArgs(sqlmock.AnyArg(), int64(7)).
 			WillReturnRows(sqlmock.NewRows([]string{"request_count", "token_count"}).AddRow(int64(120), int64(300)))
 
-		rpm, tpm, err := repo.getPerformanceStats(context.Background(), 0, true)
+		rpm, tpm, err := repo.getUserPerformanceStats(context.Background(), 7)
 		require.NoError(t, err)
 		require.Equal(t, int64(24), rpm)
 		require.Equal(t, int64(60), tpm)

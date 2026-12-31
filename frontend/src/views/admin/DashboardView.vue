@@ -1,5 +1,5 @@
 <template>
-  <AppLayout @refresh-admin-metrics="refreshTopMetrics">
+  <AppLayout>
     <div class="space-y-6">
       <!-- Loading State -->
       <div v-if="loading" class="flex items-center justify-center py-12">
@@ -181,30 +181,15 @@
             </div>
           </div>
 
-          <!-- Performance (RPM/TPM) -->
+          <!-- 当前并发 -->
           <div class="card p-4">
             <div class="flex items-center gap-3">
               <div class="rounded-lg bg-violet-100 p-2 dark:bg-violet-900/30">
                 <Icon name="bolt" size="md" class="text-violet-600 dark:text-violet-400" :stroke-width="2" />
               </div>
               <div class="min-w-0 flex-1">
-                <div class="grid grid-cols-2 divide-x divide-gray-200 dark:divide-dark-600">
-                  <div class="pr-3">
-                    <p class="text-xs font-medium text-gray-500 dark:text-gray-400">{{ t('admin.dashboard.performance') }}</p>
-                    <div class="flex items-baseline gap-2">
-                      <p class="text-xl font-bold text-gray-900 dark:text-white">{{ formatTokens(realtimeMetricsStore.metrics?.requests_per_minute ?? stats.rpm) }}</p>
-                      <span class="text-xs text-gray-500 dark:text-gray-400">RPM</span>
-                    </div>
-                    <div class="flex items-baseline gap-2">
-                      <p class="text-sm font-semibold text-violet-600 dark:text-violet-400">{{ formatTokens(realtimeMetricsStore.metrics?.tokens_per_minute ?? stats.tpm) }}</p>
-                      <span class="text-xs text-gray-500 dark:text-gray-400">TPM</span>
-                    </div>
-                  </div>
-                  <div class="pl-3">
-                    <p class="text-xs font-medium text-gray-500 dark:text-gray-400">{{ t('admin.dashboard.currentConcurrency') }}</p>
-                    <p class="text-xl font-bold text-red-600 dark:text-red-400">{{ realtimeMetricsStore.metrics?.active_requests ?? 0 }}</p>
-                  </div>
-                </div>
+                <p class="text-xs font-medium text-gray-500 dark:text-gray-400">{{ t('admin.dashboard.currentConcurrency') }}</p>
+                <p data-test="dashboard-concurrency" class="text-xl font-bold text-red-600 dark:text-red-400">{{ realtimeMetricsStore.metrics?.active_requests?.toLocaleString() ?? '--' }}</p>
               </div>
             </div>
           </div>
@@ -475,7 +460,6 @@ const userTrendLoading = ref(false)
 const rankingLoading = ref(false)
 const rankingError = ref(false)
 const businessLoading = ref(false)
-const topMetricsLoading = ref(false)
 const businessSummary = ref<DashboardBusinessSummary | null>(null)
 const businessError = ref(false)
 
@@ -751,42 +735,12 @@ const onDateRangeChange = (range: {
 
 const rangeParams = () => ({ start_date: startDate.value, end_date: endDate.value })
 
-const applyDashboardStats = (nextStats: DashboardStats) => {
-  stats.value = nextStats
-  realtimeMetricsStore.seedDashboardRates(nextStats.rpm, nextStats.tpm)
-}
-
 const loadBusinessSummary = async () => {
   businessLoading.value = true
   businessError.value = false
   try { businessSummary.value = await adminAPI.dashboard.getBusinessSummary(rangeParams()) }
   catch (error) { console.error('读取历史经营汇总失败:', error); businessError.value = true }
   finally { businessLoading.value = false }
-}
-
-// 顶部刷新只读取指标快照，不重复加载趋势图和消费榜。
-const loadTopMetricStats = async () => {
-  const response = await adminAPI.dashboard.getSnapshotV2({
-    include_stats: true,
-    include_trend: false,
-    include_model_stats: false,
-    include_group_stats: false,
-    include_users_trend: false
-  })
-  if (response.stats) applyDashboardStats(response.stats)
-}
-
-const refreshTopMetrics = async () => {
-  if (topMetricsLoading.value) return
-  topMetricsLoading.value = true
-  try {
-    await loadTopMetricStats()
-  } catch (error) {
-    console.error('刷新仪表盘顶部指标失败:', error)
-    appStore.showError(t('admin.dashboard.failedToLoad'))
-  } finally {
-    topMetricsLoading.value = false
-  }
 }
 
 // Load data
@@ -809,7 +763,7 @@ const loadDashboardSnapshot = async (includeStats: boolean) => {
     })
     if (currentSeq !== chartLoadSeq) return
     if (includeStats && response.stats) {
-      applyDashboardStats(response.stats)
+      stats.value = response.stats
     }
     trendData.value = response.trend || []
     modelStats.value = response.models || []

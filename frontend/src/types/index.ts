@@ -2144,10 +2144,6 @@ export interface DashboardStats {
   // 系统运行统计
   average_duration_ms: number // 平均响应时间
   uptime: number // 系统运行时间(秒)
-
-  // 性能指标
-  rpm: number // 近5分钟平均每分钟请求数
-  tpm: number // 近5分钟平均每分钟Token数
 }
 
 export interface UsageStatsResponse {

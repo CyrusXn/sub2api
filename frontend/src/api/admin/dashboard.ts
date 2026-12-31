@@ -25,16 +25,8 @@ export async function getStats(): Promise<DashboardStats> {
   return data
 }
 
-/**
- * Get real-time metrics
- * @returns Real-time system metrics
- */
 export interface DashboardRealtimeMetrics {
   active_requests: number
-  requests_per_minute: number
-  tokens_per_minute: number
-  average_response_time: number
-  error_rate: number
 }
 
 export async function getRealtimeMetrics(): Promise<DashboardRealtimeMetrics> {

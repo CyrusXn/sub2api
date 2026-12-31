@@ -152,10 +152,6 @@ func (h *DashboardHandler) GetStats(c *gin.Context) {
 		"average_duration_ms": stats.AverageDurationMs,
 		"uptime":              uptime,
 
-		// 性能指标
-		"rpm": stats.Rpm,
-		"tpm": stats.Tpm,
-
 		// 预聚合新鲜度
 		"hourly_active_users": stats.HourlyActiveUsers,
 		"stats_updated_at":    stats.StatsUpdatedAt,
@@ -215,7 +211,7 @@ func (h *DashboardHandler) BackfillAggregation(c *gin.Context) {
 func (h *DashboardHandler) GetRealtimeMetrics(c *gin.Context) {
 	metrics, err := h.dashboardService.GetRealtimeMetrics(c.Request.Context())
 	if err != nil {
-		response.InternalError(c, "读取实时性能指标失败")
+		response.InternalError(c, "读取当前并发失败")
 		return
 	}
 	response.Success(c, metrics)
