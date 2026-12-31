@@ -90,6 +90,7 @@ COPY --from=frontend-builder /app/backend/internal/web/dist ./internal/web/dist
 # Build the binary (BuildType=release for CI builds, embed frontend)
 # Version precedence: build arg VERSION > exact git tag > cmd/server/VERSION
 # 发布时链接器已用 -w 丢弃调试信息，编译阶段也不生成 DWARF，并串行处理包内函数以降低峰值内存。
+# 仅对两个超大包禁用内联，降低 3 GiB 构建器的内存压力；最后匹配的参数需保留上面的限制。
 RUN --mount=type=cache,id=sub2api-gomod,target=/go/pkg/mod \
     --mount=type=cache,id=sub2api-gobuild,target=/root/.cache/go-build \
     VERSION_VALUE="${VERSION}" && \
@@ -97,6 +98,8 @@ RUN --mount=type=cache,id=sub2api-gomod,target=/go/pkg/mod \
     DATE_VALUE="${DATE:-$(date -u +%Y-%m-%dT%H:%M:%SZ)}" && \
     CGO_ENABLED=0 GOOS=${TARGETOS:-linux} GOARCH=${TARGETARCH} go build \
     -gcflags='all=-dwarf=false -c=1' \
+    -gcflags='github.com/Wei-Shaw/sub2api/ent=-dwarf=false -c=1 -l' \
+    -gcflags='github.com/Wei-Shaw/sub2api/internal/service=-dwarf=false -c=1 -l' \
     -tags embed \
     -ldflags="-s -w -X main.Version=${VERSION_VALUE} -X main.Commit=${COMMIT} -X main.Date=${DATE_VALUE} -X main.BuildType=${BUILD_TYPE} -X main.Edition=${EDITION}" \
     -trimpath \
