@@ -932,6 +932,17 @@ func (s *OpenAIGatewayService) handleCompatErrorResponse(
 	writeError compatErrorWriter,
 	requestedModel ...string,
 ) (*OpenAIForwardResult, error) {
+	return s.handleCompatErrorResponseWithCode(resp, c, account, writeError, nil, requestedModel...)
+}
+
+func (s *OpenAIGatewayService) handleCompatErrorResponseWithCode(
+	resp *http.Response,
+	c *gin.Context,
+	account *Account,
+	writeError compatErrorWriter,
+	writeCodedError func(*gin.Context, int, string, string, string),
+	requestedModel ...string,
+) (*OpenAIForwardResult, error) {
 	body := s.readUpstreamErrorBody(resp)
 	body = s.redactAgentIdentitySensitiveBody(context.Background(), account, body)
 
@@ -1014,6 +1025,16 @@ func (s *OpenAIGatewayService) handleCompatErrorResponse(
 
 	// Check custom error codes — if the account does not handle this status,
 	// return a generic error without exposing upstream details.
+	// 参数错误会提前返回，必须和普通 400 出口共用同一套公开错误码白名单。
+	writeClientError := func(status int, kind, message string) {
+		if writeCodedError != nil && resp.StatusCode == http.StatusBadRequest && !safeguardHit && !openAISafetyHit {
+			if code := publicCompatBadRequestCode(body); code != "" {
+				writeCodedError(c, status, kind, message, code)
+				return
+			}
+		}
+		writeError(c, status, kind, message)
+	}
 	if isOpenAIRequestError(resp.StatusCode, upstreamMsg, body) ||
 		(resp.StatusCode == http.StatusNotFound && !isUpstreamInsufficientBalanceError(resp.StatusCode, body)) {
 		appendOpsUpstreamError(c, OpsUpstreamErrorEvent{
@@ -1035,7 +1056,7 @@ func (s *OpenAIGatewayService) handleCompatErrorResponse(
 		if isOpenAIDeterministicClientError(clientStatus) || safeguardHit {
 			MarkOpsRequestScopedError(c, errType)
 		}
-		writeError(c, clientStatus, errType, upstreamMsg)
+		writeClientError(clientStatus, errType, upstreamMsg)
 		return nil, fmt.Errorf("upstream rejected client request: %s", upstreamMsg)
 	}
 	if !account.ShouldHandleErrorCode(resp.StatusCode) {
@@ -1123,6 +1144,23 @@ func (s *OpenAIGatewayService) handleCompatErrorResponse(
 	}
 
 	SetUpstreamRateLimitRetryAfter(c, resp.StatusCode, resp.Header, body, s.cfg)
-	writeError(c, clientStatus, errType, upstreamMsg)
+	writeClientError(clientStatus, errType, upstreamMsg)
 	return nil, fmt.Errorf("upstream error: %d %s", resp.StatusCode, upstreamMsg)
+}
+
+// Only expose known error categories. A message prefix or an arbitrary
+// provider-specific string is not a structured client error code.
+func publicCompatBadRequestCode(body []byte) string {
+	if !gjson.ValidBytes(body) {
+		return ""
+	}
+	field := gjson.GetBytes(body, "error.code")
+	if field.Type != gjson.String {
+		return ""
+	}
+	code := strings.TrimSpace(field.Str)
+	if code == "upstream_error" || code == "invalid_function_parameters" || isOpenAIStreamDeterministicClientErrorCode(code) {
+		return code
+	}
+	return ""
 }

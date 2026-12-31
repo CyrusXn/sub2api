@@ -82,7 +82,7 @@
           <div class="select-options" ref="optionsListRef">
             <div
               v-for="(option, index) in filteredOptions"
-              :key="option?.optionKey ?? `${typeof getOptionValue(option)}:${String(getOptionValue(option) ?? '')}`"
+              :key="option?.optionKey ?? `${option?._creatable ? 'creatable' : 'opt'}:${typeof getOptionValue(option)}:${String(getOptionValue(option) ?? '')}`"
               role="option"
               :aria-selected="isSelected(option)"
               :aria-disabled="isOptionDisabled(option)"
@@ -216,7 +216,7 @@ let remoteSearchTimer: ReturnType<typeof setTimeout> | null = null
 const isSearchable = computed(() => {
   // 远程搜索模式始终显示搜索框（选项只是服务端结果的一页）。
   if (props.remote) return true
-  if (props.searchable === 'auto') return props.options.length > 5
+  if (props.searchable === 'auto') return props.creatable || props.options.length > 5
   return props.searchable
 })
 
@@ -318,8 +318,12 @@ const filteredOptions = computed(() => {
     const query = searchQuery.value.toLowerCase()
     // 搜索保留命中项所属的标题，空分组不单独出现。
     let header: SelectOption | undefined
-    const matches = (opt: SelectOption) => getOptionLabel(opt).toLowerCase().includes(query) ||
-      String(opt.description ?? '').toLowerCase().includes(query)
+    const matches = (opt: SelectOption) => {
+      const value = getOptionValue(opt)
+      return getOptionLabel(opt).toLowerCase().includes(query) ||
+        (typeof value === 'string' && value.toLowerCase().includes(query)) ||
+        String(opt.description ?? '').toLowerCase().includes(query)
+    }
     const results = []
     let showHeader = false
     for (const opt of opts) {

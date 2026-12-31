@@ -1082,27 +1082,9 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 				wsPath,
 				account.ProxyID != nil && account.Proxy != nil,
 			)
-			var dialErr *openAIWSDialError
-			if failoverErr, ok := s.openAIWSHandshakeFailoverError(ctx, account, canonicalModel, acquireErr); ok {
-				return nil, failoverErr
-			}
-			if errors.As(acquireErr, &dialErr) && dialErr != nil && isOpenAIRequestError(dialErr.StatusCode, extractUpstreamErrorMessage(dialErr.ResponseBody), dialErr.ResponseBody) {
-				return nil, NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, "upstream rejected the request", acquireErr)
-			}
-			s.handleOpenAIWSDialTransientFailure(ctx, account, canonicalModel, acquireErr)
-			if errors.Is(acquireErr, errOpenAIWSPreferredConnUnavailable) {
-				return nil, NewOpenAIWSClientCloseError(
-					coderws.StatusPolicyViolation,
-					"upstream continuation connection is unavailable; please restart the conversation",
-					acquireErr,
-				)
-			}
-			if errors.Is(acquireErr, context.DeadlineExceeded) || errors.Is(acquireErr, errOpenAIWSConnQueueFull) {
-				return nil, NewOpenAIWSClientCloseError(
-					coderws.StatusTryAgainLater,
-					"upstream websocket is busy, please retry later",
-					acquireErr,
-				)
+			allowCrossAccountFailover := turn == 1 && !forcePreferredConn
+			if mappedErr, handled := s.handleOpenAIWSIngressDialFailure(ctx, c, account, canonicalModel, acquireErr, allowCrossAccountFailover, false); handled {
+				return nil, mappedErr
 			}
 			return nil, acquireErr
 		}

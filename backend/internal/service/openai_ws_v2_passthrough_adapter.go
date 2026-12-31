@@ -990,14 +990,9 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 			statusCode,
 			truncateOpenAIWSLogValue(err.Error(), openAIWSLogValueMaxLen),
 		)
-		var upstreamDialErr *openAIWSDialError
-		if failoverErr, ok := s.openAIWSHandshakeFailoverError(ctx, account, capturedSessionModel, dialErr); ok {
-			return failoverErr
+		if mappedErr, handled := s.handleOpenAIWSIngressDialFailure(ctx, c, account, capturedSessionModel, dialErr, true, true); handled {
+			return mappedErr
 		}
-		if errors.As(dialErr, &upstreamDialErr) && upstreamDialErr != nil && isOpenAIRequestError(statusCode, extractUpstreamErrorMessage(upstreamDialErr.ResponseBody), upstreamDialErr.ResponseBody) {
-			return NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, "upstream rejected the request", dialErr)
-		}
-		s.handleOpenAIWSDialTransientFailure(ctx, account, capturedSessionModel, dialErr)
 		return s.mapOpenAIWSPassthroughDialError(err, statusCode, handshakeHeaders)
 	}
 	defer func() {

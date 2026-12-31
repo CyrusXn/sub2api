@@ -40,7 +40,7 @@ type monitorRunnerSvc interface {
 //
 // 设计：
 //   - 每个 enabled monitor 对应一个独立 goroutine + ticker（按各自 IntervalSeconds）
-//   - Start 时一次性加载所有 enabled monitor 并为每个建立任务
+//   - Start 加载所有 enabled monitor，失败时后台重试至首次成功
 //   - Service 在 Create/Update/Delete 后通过 MonitorScheduler 接口回调，
 //     即时重建/取消对应任务（无需轮询 DB）
 //   - 实际 HTTP 检测交给 pond 池（容量 monitorWorkerConcurrency），
@@ -62,6 +62,8 @@ type ChannelMonitorRunner struct {
 	wg      sync.WaitGroup
 	started bool
 	stopped bool
+	// 启动加载完成前被 CRUD 更新过的任务优先于启动快照（包括已删除的任务）。
+	startupOverrides map[int64]struct{}
 
 	// inFlight 跟踪正在执行的 monitor.ID。fire 调度前会检查避免重复提交，
 	// 防止单次检测耗时 > interval 时同一 monitor 被并发执行。
@@ -172,21 +174,50 @@ func (r *ChannelMonitorRunner) Start() {
 		return
 	}
 	r.started = true
+	r.startupOverrides = make(map[int64]struct{})
+	r.wg.Add(1)
 	r.mu.Unlock()
 
-	ctx, cancel := context.WithTimeout(context.Background(), monitorStartupLoadTimeout)
+	if r.loadEnabled() {
+		r.wg.Done()
+		return
+	}
+	go func() {
+		defer r.wg.Done()
+		for delay := 5 * time.Second; ; delay = min(2*delay, time.Minute) {
+			select {
+			case <-r.parentCtx.Done():
+				return
+			case <-time.After(delay):
+				if r.loadEnabled() {
+					return
+				}
+			}
+		}
+	}()
+}
+
+func (r *ChannelMonitorRunner) loadEnabled() bool {
+	ctx, cancel := context.WithTimeout(r.parentCtx, monitorStartupLoadTimeout)
 	defer cancel()
 	enabled, err := r.svc.ListEnabledMonitors(ctx)
 	if err != nil {
-		slog.Error("channel_monitor: load enabled monitors failed at startup", "error", err)
-	} else {
-		for _, m := range enabled {
-			r.schedule(m, false)
+		if r.parentCtx.Err() == nil {
+			slog.Error("channel_monitor: load enabled monitors failed at startup, will retry", "error", err)
 		}
+		return false
 	}
-	slog.Info("channel_monitor: runner started", "scheduled_tasks", len(enabled))
+	for _, m := range enabled {
+		r.schedule(m, false)
+	}
+	r.mu.Lock()
+	r.startupOverrides = nil
+	count := len(r.tasks)
+	r.mu.Unlock()
+	slog.Info("channel_monitor: runner started", "scheduled_tasks", count)
 	r.wg.Add(1)
 	go r.reconcileLoop()
+	return true
 }
 
 // reconcileLoop 定期从数据库对账，解决管理请求落到 api_only 节点时进程内回调无法抵达 primary 的问题。
@@ -209,7 +240,7 @@ func (r *ChannelMonitorRunner) reconcileEnabledMonitors() {
 	if r == nil || r.svc == nil {
 		return
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), monitorStartupLoadTimeout)
+	ctx, cancel := context.WithTimeout(r.parentCtx, monitorStartupLoadTimeout)
 	defer cancel()
 	enabled, err := r.svc.ListEnabledMonitors(ctx)
 	if err != nil {
@@ -255,7 +286,9 @@ func (r *ChannelMonitorRunner) schedule(m *ChannelMonitor, forceFirst bool) {
 		return
 	}
 	if !m.Enabled || m.APIKeyDecryptFailed {
-		r.Unschedule(m.ID)
+		if forceFirst {
+			r.Unschedule(m.ID)
+		}
 		return
 	}
 	interval := time.Duration(m.IntervalSeconds) * time.Second
@@ -286,6 +319,14 @@ func (r *ChannelMonitorRunner) schedule(m *ChannelMonitor, forceFirst bool) {
 			"monitor_id", m.ID, "name", m.Name)
 		return
 	}
+	if r.startupOverrides != nil {
+		if forceFirst {
+			r.startupOverrides[m.ID] = struct{}{}
+		} else if _, overridden := r.startupOverrides[m.ID]; overridden {
+			r.mu.Unlock()
+			return
+		}
+	}
 	if existing, ok := r.tasks[m.ID]; ok {
 		existing.cancel()
 	}
@@ -312,6 +353,9 @@ func (r *ChannelMonitorRunner) Unschedule(id int64) {
 		return
 	}
 	r.mu.Lock()
+	if r.startupOverrides != nil {
+		r.startupOverrides[id] = struct{}{}
+	}
 	task, ok := r.tasks[id]
 	if ok {
 		delete(r.tasks, id)

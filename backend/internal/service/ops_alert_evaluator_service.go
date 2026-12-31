@@ -442,13 +442,9 @@ func (s *OpsAlertEvaluatorService) evaluateOnce(interval time.Duration) {
 
 			// Scoped silencing: if a matching silence exists, skip creating a firing event.
 			if s.opsService != nil {
-				platform := strings.TrimSpace(scopePlatform)
-				region := scopeRegion
-				if platform != "" {
-					if ok, err := s.opsService.IsAlertSilenced(ctx, rule.ID, platform, scopeGroupID, region, now); err == nil && ok {
-						s.recordDatabaseSilencedAlertEmails(ctx, rule, strings.TrimSpace(rule.Name), strings.TrimSpace(rule.Severity), platform, nil, nil, now)
-						continue
-					}
+				if ok, err := s.opsService.IsAlertSilenced(ctx, rule.ID, scopePlatform, scopeGroupID, scopeRegion, now); err == nil && ok {
+					s.recordDatabaseSilencedAlertEmails(ctx, rule, strings.TrimSpace(rule.Name), strings.TrimSpace(rule.Severity), strings.TrimSpace(scopePlatform), nil, nil, now)
+					continue
 				}
 			}
 

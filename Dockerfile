@@ -42,7 +42,8 @@ RUN --mount=type=cache,id=sub2api-pnpm-store,target=/root/.local/share/pnpm/stor
 COPY frontend/ ./
 COPY docs/legal/ /app/docs/legal/
 # vue-tsc 已触及默认 2 GiB 堆上限，在 3 GiB 构建器内为非堆内存及其他进程留出空间。
-RUN NODE_OPTIONS=--max-old-space-size=2304 pnpm run build
+# 限制新生代和老生代的总峰值，给 pnpm、原生依赖和 BuildKit 留出余量。
+RUN NODE_OPTIONS="--max-old-space-size=2176 --max-semi-space-size=4" pnpm run build
 
 # -----------------------------------------------------------------------------
 # Stage 2: Backend Builder
